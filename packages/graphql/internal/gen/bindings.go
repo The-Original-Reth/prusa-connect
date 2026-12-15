@@ -265,6 +265,7 @@ const (
 	absentHostDecides            = "it is what the host decided for one HTTP caller, and the wire answers no equivalent"
 	absentObjectsNotPorted       = "the objects a print can skip are read from the REST jobs route; this module does not map them yet"
 	absentOutcomeNotPorted       = "how a print ended is read from the REST jobs route; this module does not map it yet"
+	absentFilamentNotPorted      = "a print's filament is read from the REST jobs route; this module does not map it yet"
 	absentSizeNotPorted          = "the printed file's size is read from the REST jobs route; this module does not map it yet"
 )
 
@@ -313,11 +314,13 @@ var objects = []objectBinding{
 			"started", "ended",
 		},
 		Absent: map[string]string{
-			"device_id":    absentNotOnWire,
-			"object_count": absentObjectsNotPorted,
-			"objects":      absentObjectsNotPorted,
-			"outcome":      absentOutcomeNotPorted,
-			"size":         absentSizeNotPorted,
+			"device_id":        absentNotOnWire,
+			"filament_used_mm": absentFilamentNotPorted,
+			"object_count":     absentObjectsNotPorted,
+			"objects":          absentObjectsNotPorted,
+			"outcome":          absentOutcomeNotPorted,
+			"size":             absentSizeNotPorted,
+			"slicer":           absentFilamentNotPorted,
 		},
 	},
 	{
