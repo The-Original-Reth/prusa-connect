@@ -82,8 +82,8 @@ var Keys = map[string]Key{
 		See:       "certificates/",
 	},
 	"core.api.allowed_origins": {
-		Doc: "Browser origins that may call this API from a page this server did not serve itself. " +
-			"A wildcard is refused.",
+		Doc: "Browser origins that may call this API from a page this server did not serve. " +
+			"The Settings list and switched-on extensions add to it. A wildcard is refused.",
 		See: "using-the-api-from-a-page/",
 	},
 	"core.api.request_timeout": {
@@ -92,6 +92,10 @@ var Keys = map[string]Key{
 	"core.api.stream_timeout": {
 		Doc: "The same limit for the routes that stream events or transfer a file. " +
 			"It may not be shorter than request_timeout.",
+	},
+	"core.api.max_upload_size": {
+		Doc: "The largest file, in bytes, one upload to a storage or a printer may be, " +
+			"from 1 MiB to just under 4 GiB. A reverse proxy has its own limit.",
 	},
 	"core.log.level": {
 		Doc:     "How much the process writes to its log: debug, info, warn or error.",
@@ -124,14 +128,9 @@ var Keys = map[string]Key{
 		Choices:   []string{"system", "light", "dark"},
 		DependsOn: "core.frontend.enabled",
 	},
-	"core.frontend.skin": {
-		Doc:       "The brand style of the web app: prusa, slicer or prusapro.",
-		Choices:   []string{"prusa", "slicer", "prusapro"},
-		DependsOn: "core.frontend.enabled",
-	},
 	"core.frontend.printer_address": {
-		Doc: "The origin printers dial, such as http://192.168.1.50:8080, written into the add-printer " +
-			"page's settings file. Not a loopback name. Empty uses the page's own address.",
+		Doc: "The origin printers dial, such as http://192.168.1.50:8080. It wins over an address stored in Settings. " +
+			"Not a loopback name. Empty lets the address follow the server.",
 		DependsOn: "core.frontend.enabled",
 		See:       "printer-configuration/",
 	},
@@ -145,9 +144,14 @@ var Keys = map[string]Key{
 		Doc:       "Where the app's Support link points. Empty keeps the assistant on the beta portal.",
 		DependsOn: "core.frontend.enabled",
 	},
+	"core.frontend.content_security_policy": {
+		Doc: "How the browser treats the app page's Content-Security-Policy. enforce refuses what it forbids. " +
+			"report-only loads it and logs the violation in the console.",
+		DependsOn: "core.frontend.enabled",
+	},
 	"core.dashboards.enabled": {
-		Doc: "Serve the dashboards the home page draws. Off, the home page is the printer list, or the " +
-			"printer's page when there is one. `make build` leaves them out.",
+		Doc: "Serve the dashboards the home page draws. Off, the home page is the printer list, or " +
+			"one printer's page under Automatic. `make build` leaves them out.",
 		Default:   "`true`",
 		DependsOn: "core.frontend.enabled",
 		See:       "dashboards/",
@@ -157,8 +161,8 @@ var Keys = map[string]Key{
 			"it out. The minimal build never carries it. With no sign-in, off unless true.",
 	},
 	"core.diagnostics.send_url": {
-		Doc: "The portal Settings sends the diagnostics bundle to. The browser uploads it, never the " +
-			"server. Empty hides Send to Prusa.",
+		Doc: "The portal the browser sends the diagnostics bundle to. Empty hides Send to Prusa. The host " +
+			"is letters, digits, hyphens and dots, in punycode if not ASCII, compared in lowercase.",
 		DependsOn: "core.diagnostics.enabled",
 	},
 	"core.discovery.enabled": {
@@ -250,7 +254,7 @@ var Keys = map[string]Key{
 		See:     "upgrade-back-up-and-uninstall/",
 	},
 	"core.upgrade.server": {
-		Doc:     "The Beta Portal base URL used for device pairing, online release discovery and downloads.",
+		Doc:     "The Beta Portal base URL used for device pairing, and for release discovery and downloads while paired.",
 		Default: "`https://beta.prusa3d.com`",
 	},
 	"core.upgrade.allow_unsigned": {
@@ -275,7 +279,8 @@ var Keys = map[string]Key{
 		Default: "`1m`",
 	},
 	"core.upgrade.release_repository": {
-		Doc: "A legacy GitHub owner and repository used instead of core.upgrade.server when explicitly configured.",
+		Doc: "A GitHub owner and repository this server takes releases from, even while paired with the Beta Portal. " +
+			"Empty: a paired server reads core.upgrade.server and any other server reads prusa3d/prusa-connect.",
 	},
 	"core.principal": {
 		Doc: "The first administrator, and the user every request runs as while nobody signs in. " +

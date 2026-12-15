@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
 
   import { t } from '../../i18n';
+  import { Card, CardContent, CardHeader, CardTitle } from '../../primitives';
   import { getSlotContext } from '../context';
   import { matchesDevice } from '../device-selector';
   import { matchesFileRef } from '../file-types';
   import type { SectionSlot } from '../generated';
   import type { SlotOutletProps } from './types';
 
-  // Kept whole rather than destructured: `deviceId`, `fileRef` and `camera` each sit on
+  // Kept whole rather than destructured: `deviceId`, `fileRef`, `camera` and `jobId` each sit on
   // only some members of the `SectionOutletTarget` union `SlotOutletProps`
   // extends, and reading them needs the 'in' narrowing below.
   const props: SlotOutletProps = $props();
@@ -19,17 +20,31 @@
 
   // The layout of each section slot is a closed record: a new section slot is
   // a type error here until someone decides how it draws.
-  type Layout = 'pane' | 'section' | 'line' | 'tab' | 'bare';
+  type Layout =
+    'pane' | 'section' | 'card' | 'line' | 'tab' | 'bare' | 'inline';
   const LAYOUT = {
     settings: 'pane',
     'device-card': 'line',
     'device-section': 'section',
+    // A card with its title, as each of the core's own on the Printer tab
+    // (ADR-20261124-e2e).
+    'device-info-section': 'card',
     'device-tab': 'tab',
     'print-section': 'section',
     'file-view': 'section',
     'file-tab': 'tab',
     'camera-section': 'bare',
     'camera-view': 'bare',
+    'camera-overlay': 'bare',
+    // No frame and no heading of the host's: the component is the whole
+    // box, so a module that draws nothing leaves nothing on the screen
+    // (ADR-20261112-62y).
+    'device-header': 'inline',
+    'device-row': 'inline',
+    // A table cell is the frame, and the column's heading is the title the
+    // manifest names, so the value is drawn alone.
+    'job-column': 'inline',
+    'job-section': 'card',
   } as const satisfies Record<SectionSlot, Layout>;
 
   // An entry that names file types is drawn only for a file of one of them
@@ -50,6 +65,7 @@
     if ('deviceId' in props) return { deviceId: props.deviceId };
     if ('fileRef' in props) return { fileRef: props.fileRef };
     if ('camera' in props) return { camera: props.camera };
+    if ('jobId' in props) return { jobId: props.jobId };
 
     return {};
   });
@@ -57,8 +73,16 @@
   // Activation is lazy: the bundle is imported when its first slot first
   // renders (ADR-20260911-4p6 rule 25). The loader runs once however many outlets
   // ask, so every outlet on the screen may call this.
-  onMount(() => {
-    void loaderInUse?.activate();
+  // An outlet that names one module imports that module's bundle and no
+  // other. The effect runs again when the name changes, and the loader skips
+  // a module it has already tried.
+  $effect(() => {
+    const only = props.namespace;
+    untrack(() => {
+      void (only === undefined
+        ? loaderInUse?.activate()
+        : loaderInUse?.activateFor([only]));
+    });
   });
 
   const dropped = (namespace: string, error: unknown) => {
@@ -89,6 +113,24 @@
         <h3 class="text-sm font-semibold">{row.title}</h3>
         <Row {...subject} />
       </section>
+    {:else if LAYOUT[props.name] === 'card'}
+      <!-- A card whose component drew nothing, such as a module section about
+           a print the module knows nothing of, is hidden with its title. -->
+      <div
+        class={['module-card', props.class]}
+        data-slot={props.name}
+        data-module={row.namespace}
+        data-section={row.id}
+      >
+        <Card>
+          <CardHeader>
+            <CardTitle><h2 class="contents">{row.title}</h2></CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Row {...subject} />
+          </CardContent>
+        </Card>
+      </div>
     {:else if LAYOUT[props.name] === 'bare'}
       <!-- Drawn under every camera, and most modules feed only some of them,
            so there is no heading: the module draws its own, and a section
@@ -123,12 +165,23 @@
       >
         <Row {...subject} />
       </div>
+    {:else if LAYOUT[props.name] === 'inline'}
+      <!-- `contents` draws no box, so the component's own root is the item
+           of whatever layout the screen puts the outlet in. -->
+      <div
+        class="contents"
+        data-slot={props.name}
+        data-module={row.namespace}
+        data-section={row.id}
+      >
+        <Row {...subject} />
+      </div>
     {:else}
       <!-- One line, cut rather than wrapped or grown: several registrations
            would otherwise push the card's height around as each loads. -->
       <div
         class={[
-          'h-5 overflow-hidden text-sm text-muted-foreground [&>*]:truncate',
+          'h-lh overflow-hidden text-sm text-muted-foreground [&>*]:truncate',
           props.class,
         ]}
         data-slot={props.name}
@@ -156,3 +209,11 @@
        but the bundle has not, or never will. -->
   <p class="text-sm text-muted-foreground">{t('modulePage.failed')}</p>
 {/if}
+
+<style>
+  /* A card whose component drew nothing hides with its title. The content is
+     the Card's own element, so the selector reaches it through :global. */
+  .module-card:has(:global([data-slot='card-content']:empty)) {
+    display: none;
+  }
+</style>

@@ -2,8 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
-import { Modules } from '@prusa/connect-ui/data';
-import { type ModuleContributes, SlotRegistry } from '@prusa/connect-ui/slots';
+import { Fleet, Modules } from '@prusa/connect-ui/data';
+import {
+  createModuleLoader,
+  type ModuleContributes,
+  SlotRegistry,
+} from '@prusa/connect-ui/slots';
 
 import { appContext } from '../../test/app-context';
 import {
@@ -99,8 +103,8 @@ const openMenu = async (name: string) => {
 // drawn once whatever the width of the test's window.
 beforeEach(() => {
   localStorage.setItem(
-    'listing.settings-extensions',
-    JSON.stringify({ view: 'rows' }),
+    'listing.settings-extension-modules',
+    JSON.stringify({ picks: true, view: 'rows' }),
   );
 });
 
@@ -167,9 +171,56 @@ describe('the Extensions room', () => {
       .element(page.getByText('library-mismatch'))
       .toBeInTheDocument();
   });
+
+  // The room lists and removes modules, so it never runs one: a module that
+  // misbehaves cannot hide its own row here.
+  it('reads the listing for refusals without importing any module bundle', async () => {
+    const { client } = stubClient({
+      'GET /api/v1/resources': json(200, {
+        items: [
+          instance(),
+          {
+            ...instance(),
+            name: 'old',
+            namespace: `${NAMESPACE}.old`,
+            ui: { ...instance().ui, library: '>=9.0.0 <10.0.0' },
+          },
+        ],
+      }),
+      'GET /api/v1/principal': json(200, { principal: 'user:demo' }),
+    });
+    const registry = new SlotRegistry();
+    const importModule = vi.fn(() => Promise.resolve({ default: vi.fn() }));
+    const loader = createModuleLoader({
+      client,
+      registry,
+      fleet: new Fleet(client),
+      importModule,
+      storage: null,
+    });
+
+    await render(WithSlots, {
+      props: {
+        registry,
+        loader,
+        screen: Extensions,
+        ctx: appContext(
+          { 'GET /api/v1/modules/index': json(200, { items: [] }) },
+          { modules: await listed([instance()]) },
+        ),
+      },
+    });
+
+    await expect
+      .element(page.getByText('library-mismatch'))
+      .toBeInTheDocument();
+    expect(importModule).not.toHaveBeenCalled();
+  });
 });
 
 const PARTS = 'github.com/prusa3d/parts';
+const INSTALL_LOCKED =
+  'Only an organization administrator can install and update extensions.';
 const PARTS_NAMESPACE = 'com.github.aux.prusa3d.parts';
 
 const partsOffer = (over: Record<string, unknown> = {}) => ({
@@ -228,7 +279,7 @@ describe('the catalogue on the Extensions room', () => {
     await expect.element(row).toHaveAttribute('data-state', 'available');
     await expect.element(row.getByText('Parts')).toBeVisible();
     await expect.element(row.getByText('Prusa Research')).toBeVisible();
-    await expect.element(row.getByText('0.2.0')).toBeVisible();
+    await expect.element(row.getByText('0.2.0', { exact: true })).toBeVisible();
     await expect.element(row.getByText('Marketplace')).toBeVisible();
     await expect.element(row.getByText('Not installed')).toBeVisible();
     await expect
@@ -269,7 +320,7 @@ describe('the catalogue on the Extensions room', () => {
     await expect.element(row).toHaveAttribute('data-state', 'update');
     await expect.element(row.getByText('Update available')).toBeVisible();
     await expect
-      .element(row.getByRole('button', { name: 'Update to 0.2.0' }))
+      .element(row.getByRole('button', { name: 'Update', exact: true }))
       .toBeVisible();
 
     await openMenu('Parts');
@@ -562,25 +613,29 @@ describe('the catalogue on the Extensions room', () => {
     });
 
     await rowOf(PARTS);
-    await expect.element(page.getByText('Marketplace on')).toBeVisible();
-    await openSettings();
+    const headerSwitch = page.getByRole('switch', {
+      name: 'Marketplace',
+      exact: true,
+    });
+    await expect.element(headerSwitch).toHaveAttribute('aria-checked', 'true');
+    await headerSwitch.click();
 
-    const toggle = page.getByRole('switch', { name: 'Read the marketplace' });
-    await expect.element(toggle).toHaveAttribute('aria-checked', 'true');
-    await toggle.click();
-
-    await expect.element(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect.element(headerSwitch).toHaveAttribute('aria-checked', 'false');
     expect(sent).toEqual([{ enabled: false }]);
     await expect
       .poll(() => document.querySelector(`[data-extension="${PARTS}"]`))
       .toBeNull();
+
+    await openSettings();
+    await expect
+      .element(page.getByRole('switch', { name: 'Read the marketplace' }))
+      .toHaveAttribute('aria-checked', 'false');
     await expect
       .element(page.getByText(/Switched off\. Only the extensions/u))
       .toBeVisible();
     expect(
       page.getByRole('link', { name: 'Browse the marketplace' }).elements(),
     ).toHaveLength(0);
-    await expect.element(page.getByText('Marketplace off')).toBeVisible();
   });
 
   // A person comes here for the modules, so the marketplace settings are
@@ -1022,7 +1077,7 @@ describe('the install confirmation', () => {
     await (
       await rowOf(PARTS)
     )
-      .getByRole('button', { name: 'Update to 0.2.0' })
+      .getByRole('button', { name: 'Update', exact: true })
       .click();
     await expect
       .element(dialog().getByText(/Your earlier decisions stay/u))
@@ -1270,8 +1325,62 @@ describe('what a person may do on the Extensions room', () => {
       .element(page.getByRole('switch', { name: 'Read the marketplace' }))
       .toBeDisabled();
     await expect
-      .element(page.getByText(/Only an organization administrator/u))
+      .element(
+        page.getByText(
+          'Only an organization administrator can switch the marketplace.',
+        ),
+      )
       .toBeVisible();
+  });
+
+  // Installing takes an organization administrator whatever kind the person
+  // manages, so a sink manager sees Install greyed and is told why.
+  it('greys install for a kind manager who is no organization administrator', async () => {
+    await openCatalogue({
+      'GET /api/v1/modules/index': json(200, {
+        items: [partsOffer()],
+        marketplace: marketplace(),
+      }),
+      'POST /api/v1/access/check': accessFor(['sink']),
+    });
+
+    const row = await rowOf(PARTS);
+    await expect
+      .element(row.getByRole('button', { name: 'Install' }))
+      .toBeDisabled();
+    await expect.element(page.getByText(INSTALL_LOCKED)).toBeVisible();
+  });
+
+  it('locks the install switch of a local offer for a kind manager who is no organization administrator', async () => {
+    await openCatalogue({
+      'GET /api/v1/modules/index': json(200, {
+        items: [partsOffer({ origin: 'local', source: '/srv/releases/parts' })],
+      }),
+      'POST /api/v1/access/check': accessFor(['sink']),
+    });
+
+    const row = await rowOf(PARTS);
+    await expect.element(row.getByRole('switch')).toBeDisabled();
+    await expect
+      .element(
+        row.getByText('Only an organization administrator can install it.'),
+      )
+      .toBeVisible();
+  });
+
+  it('says once that a read-only person may not install', async () => {
+    await openCatalogue({
+      'GET /api/v1/modules/index': json(200, {
+        items: [partsOffer()],
+        marketplace: marketplace(),
+      }),
+      'POST /api/v1/access/check': accessFor([]),
+    });
+
+    await expect
+      .element(page.getByText(/Only an administrator can install/u))
+      .toBeVisible();
+    expect(document.querySelector('[data-part="install-locked"]')).toBeNull();
   });
 });
 
@@ -1334,6 +1443,28 @@ describe('a link from the marketplace', () => {
       .toBeVisible();
   });
 
+  it('says when the link names an older release than the one installed, and asks nothing', async () => {
+    await openLink(`?install=${encodeURIComponent(PARTS)}&version=1.0.0`, {
+      'GET /api/v1/modules/index': json(200, {
+        items: [
+          partsOffer({
+            version: '2.0.0',
+            installed: true,
+            installed_version: '2.0.0',
+          }),
+        ],
+        marketplace: marketplace(),
+      }),
+    });
+
+    await expect
+      .element(
+        page.getByText(/asks for release 1.0.0 of Parts, which is older/u),
+      )
+      .toBeVisible();
+    expect(page.getByRole('alertdialog').elements()).toHaveLength(0);
+  });
+
   it('says when this server offers no such module', async () => {
     const go = await openLink('?install=github.com%2Fnobody%2Fnothing');
 
@@ -1343,6 +1474,32 @@ describe('a link from the marketplace', () => {
       )
       .toBeVisible();
     expect(go).toHaveBeenCalledWith('/settings/extensions', { replace: true });
+  });
+
+  it('asks nothing of a kind manager who is no organization administrator', async () => {
+    await openLink(`?install=${encodeURIComponent(PARTS)}`, {
+      'POST /api/v1/access/check': accessFor(['sink']),
+    });
+
+    await expect
+      .element(page.getByText(/The link asks to install/u))
+      .toBeVisible();
+    expect(page.getByRole('alertdialog').elements()).toHaveLength(0);
+  });
+
+  it('tells a kind manager a release is installed rather than refusing', async () => {
+    await openLink(`?install=${encodeURIComponent(PARTS)}&version=0.2.0`, {
+      'GET /api/v1/modules/index': json(200, {
+        items: [partsOffer({ installed: true, installed_version: '0.2.0' })],
+        marketplace: marketplace(),
+      }),
+      'POST /api/v1/access/check': accessFor(['sink']),
+    });
+
+    await expect
+      .element(page.getByText(/is already installed in the release/u))
+      .toBeVisible();
+    expect(page.getByRole('alertdialog').elements()).toHaveLength(0);
   });
 
   it('asks nothing of a person who may not install', async () => {
@@ -1949,16 +2106,6 @@ describe('the dependencies between extensions', () => {
 describe('the Extensions room re-reading memory', () => {
   const MIB = 1_048_576;
 
-  // The memory column is hidden until a reader picks it.
-  beforeEach(() => {
-    localStorage.setItem(
-      'listing.settings-extensions',
-      JSON.stringify({
-        view: 'rows',
-        fields: ['module', 'author', 'version', 'source', 'state', 'memory'],
-      }),
-    );
-  });
   const withMemory = (used?: number) => ({
     ...instance(),
     runtime: 'service',
@@ -1992,6 +2139,15 @@ describe('the Extensions room re-reading memory', () => {
       });
       const modules = new Modules(client);
       await modules.load();
+      // Memory is a field a reader has to ask for.
+      localStorage.setItem(
+        'listing.settings-extension-modules',
+        JSON.stringify({
+          picks: true,
+          view: 'rows',
+          fields: ['module', 'version', 'state', 'memory', 'actions'],
+        }),
+      );
       await open(new SlotRegistry(), modules);
 
       await expect.element(page.getByText('Unknown / 128 MiB')).toBeVisible();

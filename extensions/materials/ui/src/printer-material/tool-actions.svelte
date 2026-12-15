@@ -1,28 +1,25 @@
 <!--
   The buttons of a tool. Assign, or Change when a material is
-  assigned, while the printer is connected. Unload on a print head of a
-  connected printer that reports a material; the parent says which heads may,
-  as the printer unloads the active one. Unassign on a slot, or on any tool of
-  a printer that is not connected. Add to Materials for an NFC spool the
-  module does not hold yet.
+  assigned, while the printer is connected. Unload and Unassign as toolOffer
+  decides, which a spool row on a material's page also uses. Add to Materials
+  for an NFC spool the module does not hold yet. A material or spool picked
+  during a load shows above them while it waits, and after the module
+  discarded it, with the reason.
 
-  A button the rules refuse is disabled, and one info mark beside the buttons
-  says why, each reason once.
+  A button the rules refuse is disabled; the tile says why.
 -->
 <script lang="ts">
   import { Button } from '@prusa/connect-ui/primitives';
 
   import type { PrinterTools } from '../api';
   import { heldHost } from '../host';
-  import TapTooltip from '../tap-tooltip.svelte';
-  import { reasonText } from './reasons';
-  import ToolIcon from './tool-icon.svelte';
+  import { reasonText, selectableLoad } from './reasons';
+  import { toolOffer } from './tool-offer';
   import type { ToolView } from './tool-view';
 
   let {
     view,
     printer,
-    unloadable,
     working,
     stacked,
     onassign,
@@ -32,8 +29,6 @@
   }: {
     view: ToolView;
     printer: PrinterTools;
-    /** Whether this tool is a print head the printer would unload. */
-    unloadable: boolean;
     /** A change is in flight on some tool. */
     working: boolean;
     /** Full-width buttons one under another, as on a tile. */
@@ -48,45 +43,32 @@
 
   const tool = $derived(view.tool);
   const operate = $derived(printer.may_operate);
-  const reported = $derived(tool.reported?.abbreviation ?? '');
-
-  const showUnload = $derived(
-    printer.connected && unloadable && view.circle !== '',
+  const offer = $derived(toolOffer(t, printer, tool, true));
+  /** A choice made during a load that waits, or that the module discarded. */
+  const pending = $derived(
+    tool.pending?.state === 'assigned' ? undefined : tool.pending,
   );
-  const showUnassign = $derived(
-    tool.assignment !== null && (!printer.connected || tool.kind === 'slot'),
+  const pendingName = $derived(
+    pending?.spool_id === undefined
+      ? pending?.material_name
+      : `${pending.material_name} · ${t('materials.printer.spool', { id: pending.spool_id })}`,
+  );
+  const pendingReason = $derived(
+    pending?.reason
+      ? reasonText(
+          t,
+          pending.reason,
+          'assign',
+          printer.state,
+          tool.reported?.abbreviation ?? '',
+        )
+      : undefined,
   );
   /** An NFC spool the printer read that Materials does not hold yet. */
   const showAdd = $derived(
     tool.from_nfc &&
       (tool.reported?.instance_uuid ?? '') !== '' &&
       tool.assignment?.spool_id === undefined,
-  );
-
-  const assignWhy = $derived(
-    reasonText(t, tool.assign, 'assign', printer.state, reported),
-  );
-  const unloadWhy = $derived(
-    tool.unassign === 'printing'
-      ? t('materials.tools.unloadPrinting')
-      : reasonText(t, tool.unassign, 'unassign', printer.state, reported),
-  );
-  const unassignWhy = $derived(
-    reasonText(t, tool.unassign, 'unassign', printer.state, reported),
-  );
-
-  const reasons = $derived(
-    operate
-      ? [
-          ...new Set(
-            [
-              printer.connected ? assignWhy : undefined,
-              showUnload ? unloadWhy : undefined,
-              showUnassign ? unassignWhy : undefined,
-            ].filter((r) => r !== undefined),
-          ),
-        ]
-      : [t('materials.printer.notOperator')],
   );
 </script>
 
@@ -97,11 +79,31 @@
     : 'flex flex-wrap items-center gap-2'}
 >
   <div class={stacked ? 'flex flex-1 flex-col gap-1' : 'contents'}>
+    {#if pending}
+      <p
+        data-part="pending"
+        role="status"
+        class="w-full text-xs text-muted-foreground"
+      >
+        <span class="block"
+          >{pending.state === 'waiting'
+            ? t('materials.load.tileWaiting', { name: pendingName ?? '' })
+            : t('materials.load.tileDiscarded', {
+                name: pendingName ?? '',
+              })}</span
+        >
+        {#if pendingReason}
+          <span class="block">{pendingReason}</span>
+        {/if}
+      </p>
+    {/if}
     {#if printer.connected}
       <Button
         size="sm"
         variant="secondary"
-        disabled={!operate || tool.assign !== '' || working}
+        disabled={!operate ||
+          (tool.assign !== '' && !selectableLoad(printer, tool)) ||
+          working}
         onclick={onassign}
       >
         {view.name === undefined
@@ -109,21 +111,21 @@
           : t('materials.printer.change')}
       </Button>
     {/if}
-    {#if showUnload}
+    {#if offer.unload}
       <Button
         size="sm"
         variant="secondary"
-        disabled={!operate || tool.unassign !== '' || working}
+        disabled={offer.refused || working}
         onclick={onunload}
       >
         {t('materials.tools.unload')}
       </Button>
     {/if}
-    {#if showUnassign}
+    {#if offer.unassign}
       <Button
         size="sm"
         variant="secondary"
-        disabled={!operate || tool.unassign !== '' || working}
+        disabled={offer.refused || working}
         onclick={onunassign}
       >
         {t('materials.printer.unassign')}
@@ -140,11 +142,4 @@
       </Button>
     {/if}
   </div>
-  {#if reasons.length > 0}
-    <TapTooltip text={reasons}>
-      <span data-part="reasons" class="inline-flex text-primary">
-        <ToolIcon name="info" class="size-4" />
-      </span>
-    </TapTooltip>
-  {/if}
 </div>

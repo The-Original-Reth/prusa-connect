@@ -44,10 +44,12 @@ const moduleIndexName = "index.json"
 // claiming otherwise is refused rather than held in memory.
 const maxIndexBytes = 4 << 20
 
-// moduleGraph is the authorization graph as the installer asks it. It is the
-// one question this type asks: may this caller configure that resource kind.
+// moduleGraph is the authorization graph as the installer asks it: may this
+// caller configure that resource kind, and does this caller administer the
+// organization, which reading the grants written on it answers.
 type moduleGraph interface {
 	Can(ctx context.Context, who authz.Subject, action authz.Action, object authz.Object) (bool, error)
+	Grants(ctx context.Context, who authz.Subject, object authz.Object) ([]authz.Tuple, error)
 }
 
 // runningModules is the supervision plane as the installer asks it: stop one
@@ -60,6 +62,8 @@ type moduleGraph interface {
 // running are two different facts and the caller asked about the second.
 type runningModules interface {
 	Stop(instance ref.Ref) bool
+	// Restart rebuilds a running instance from its declaration.
+	Restart(instance ref.Ref) bool
 	Status(instance ref.Ref) (httpapi.ResourceStatus, bool)
 	// Database is what a running module reported about its own database
 	// when it started: the schema version and the migrations it applied.
@@ -97,10 +101,8 @@ type moduleInstaller struct {
 	// module's grants into. Nil is a caller with no graph in this process,
 	// which is a test, and the install then writes no grant.
 	//
-	// An install writes as the caller. The caller may hold configure_resource
-	// on one resource kind and nothing on the organization, and a grant written
-	// for them as the configuration's principal would hand their module more
-	// than they hold themselves.
+	// An install writes as the caller, who holds the admin role on the
+	// organization, so the graph still refuses a grant beyond what they hold.
 	writer grantWriter
 	// market is the marketplace the index reads and an install with no
 	// address resolves against. Nil is a deployment that reads none.
@@ -180,8 +182,10 @@ func newModuleInstaller(
 }
 
 // Install is httpapi.ModuleInstaller. It runs exactly what `module add` runs,
-// with one check added: the graph decides whether this caller may declare an
-// instance of the kind the manifest names, before anything is written.
+// with two checks added. The caller holds the admin role on the organization,
+// because a module runs as this server. The graph also decides whether they may
+// declare an instance of the kind the manifest names, before anything is
+// written.
 //
 // The grants an approved install writes are the ones the command writes, through
 // the same plan and the same writes. Without them a module switched on here
@@ -198,8 +202,24 @@ func (m *moduleInstaller) Install(
 		return httpapi.ModuleInstallation{}, err
 	}
 
+	if err = m.mayInstall(ctx, who); err != nil {
+		return httpapi.ModuleInstallation{}, err
+	}
+
 	source, err := m.addressOf(ctx, release)
 	if err != nil {
+		return httpapi.ModuleInstallation{}, err
+	}
+
+	return m.installFrom(ctx, who, release, source)
+}
+
+// installFrom installs a release whose source the catalogue has already
+// resolved.
+func (m *moduleInstaller) installFrom(
+	ctx context.Context, who authz.Subject, release httpapi.ModuleRelease, source releaseSource,
+) (httpapi.ModuleInstallation, error) {
+	if err := modulesRefused(m.core); err != nil {
 		return httpapi.ModuleInstallation{}, err
 	}
 
@@ -249,6 +269,7 @@ func (m *moduleInstaller) Install(
 		grants:       m.grantsOf(who),
 		replacing:    func(instance ref.Ref) { m.stopInstance(instance) },
 		keepPrevious: true,
+		noDowngrade:  !release.AllowDowngrade,
 	}
 	operation.dependencies = m.dependenciesFor(release.Dependencies, true, operation)
 
@@ -269,6 +290,7 @@ func (m *moduleInstaller) Install(
 	// the facts the answer carries about this server are read from the plane
 	// that has just acted on it.
 	restart := m.converge(ctx, "install")
+	m.reopenSameRelease(held)
 	started := m.startOf(ctx, held.instance, held.enabled, restart, m.settleFor(held))
 
 	if err = m.settleUpdate(ctx, who, strings.TrimSpace(release.Module), held, started); err != nil {
@@ -386,6 +408,20 @@ func (m *moduleInstaller) stopInstance(instance ref.Ref) bool {
 	}
 
 	return m.plane.Stop(instance)
+}
+
+// reopenSameRelease rebuilds the instance an install of its own version
+// replaced. The declaration is unchanged, so the store plans nothing, and the
+// running instance would keep serving from the directory this install deleted:
+// its browser bundle answered 404 until the next start.
+func (m *moduleInstaller) reopenSameRelease(held moduleReport) {
+	declared := held.replaced
+	if m.plane == nil || declared.Ref.IsZero() || declared.Spec.Module == nil ||
+		declared.Spec.Module.Version != held.version {
+		return
+	}
+
+	m.plane.Restart(held.instance)
 }
 
 // converge makes the overlay this call has just written take effect, and
@@ -612,9 +648,39 @@ func (m *moduleInstaller) Index(ctx context.Context, _ string) (httpapi.ModuleIn
 	return httpapi.ModuleIndex{Items: listed, Marketplace: market}, nil
 }
 
+// mayInstall refuses a caller who holds no admin role on this server's
+// organization. A module runs as this server, so installing one is the
+// organization administrator's act. With no graph to ask, nobody may.
+func (m *moduleInstaller) mayInstall(ctx context.Context, who authz.Subject) error {
+	if m.graph == nil {
+		return httpfault.Unexpected("ask the authorization graph who may install a module")
+	}
+
+	org, err := authz.NewObject(authz.TypeOrg, bootstrapOrg)
+	if err != nil {
+		return httpfault.Unexpected("name this server's organization")
+	}
+
+	if _, err = m.graph.Grants(ctx, who, org); err == nil {
+		return nil
+	}
+
+	if raised, ok := errors.AsType[*fault.Fault](err); ok && raised.Code() == authz.CodeAccessDenied() {
+		return fault.New(authz.CodeAccessDenied(),
+			"this caller holds no admin role on the organization, so it may not install a module").With(
+			fault.StringParam("object", org.String()))
+	}
+
+	return httpfault.Unexpected("ask the authorization graph who may install a module")
+}
+
 // mayConfigure asks the graph whether this caller administers one resource
 // kind's configuration, which is what declaring an instance of it is.
 func (m *moduleInstaller) mayConfigure(ctx context.Context, who authz.Subject, kind ref.Kind) error {
+	if m.graph == nil {
+		return httpfault.Unexpected("ask the authorization graph who may declare a " + kind.String())
+	}
+
 	object, err := authz.NewObject(authz.TypeResourceKind, kind.String())
 	if err != nil {
 		return httpfault.Unexpected("name the " + kind.String() + " resource kind")
@@ -647,44 +713,6 @@ func declarationOfNamespace(
 	}
 
 	return resource.Declaration{}, false
-}
-
-// moduleIndexFile is the document an index is written as: one row per module,
-// under a key that says what the list is.
-type moduleIndexFile struct {
-	Modules []moduleIndexRow `json:"modules"`
-}
-
-// moduleIndexRow is one offer as the file spells it. The request keys are
-// pointers because a row that states none is a row whose requests are unknown,
-// and one that states an empty list asks for nothing.
-type moduleIndexRow struct {
-	// The file types the release claims.
-	fileTypeClaims
-
-	Module            string               `json:"module"`
-	Name              string               `json:"name"`
-	Description       string               `json:"description"`
-	Version           string               `json:"version"`
-	Source            string               `json:"source"`
-	Kind              string               `json:"kind"`
-	Author            string               `json:"author"`
-	Permissions       *[]string            `json:"permissions,omitempty"`
-	Checks            *[]string            `json:"checks,omitempty"`
-	Events            *map[string]string   `json:"events,omitempty"`
-	CheckAbsentPeople *bool                `json:"check_absent_people,omitempty"`
-	ListPeople        *bool                `json:"list_people,omitempty"`
-	Calls             *[]string            `json:"calls,omitempty"`
-	RecordsMiB        *int                 `json:"records_mib,omitempty"`
-	MemoryMiB         *int                 `json:"memory_mib,omitempty"`
-	Listen            *[]install.ListenAsk `json:"listen,omitempty"`
-	Data              *bool                `json:"data,omitempty"`
-	Database          *bool                `json:"database,omitempty"`
-
-	// The release's require, suggest and conflict, in Composer's shape.
-	Require  map[string]string `json:"require,omitempty"`
-	Suggest  map[string]string `json:"suggest,omitempty"`
-	Conflict map[string]string `json:"conflict,omitempty"`
 }
 
 // manifestIn reads the manifest of a release directory.
@@ -761,58 +789,6 @@ func localManifest(source string) (manifest.Manifest, bool) {
 	}
 
 	return declared, true
-}
-
-// readModuleIndex reads the index file, and answers an empty list for a
-// deployment that has none.
-//
-// A file that is not there is not a failure. A server with nothing to offer is
-// the ordinary case, and a marketplace page that had to handle an error to show
-// an empty screen would show the error instead.
-func readModuleIndex(path string) ([]httpapi.ModuleOffer, error) {
-	body, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return []httpapi.ModuleOffer{}, nil
-	}
-
-	if err != nil {
-		return nil, httpfault.Unexpected("read the module index")
-	}
-
-	if len(body) > maxIndexBytes {
-		return nil, httpfault.Unexpected("read the module index, which is larger than this server reads")
-	}
-
-	var document moduleIndexFile
-
-	if err = json.Unmarshal(body, &document); err != nil {
-		return nil, httpfault.Unexpected("read the module index, which is not the document this server reads")
-	}
-
-	offers := make([]httpapi.ModuleOffer, 0, len(document.Modules))
-
-	for _, row := range document.Modules {
-		if strings.TrimSpace(row.Module) == "" {
-			continue
-		}
-
-		offer := httpapi.ModuleOffer{
-			Module:      row.Module,
-			Name:        row.Name,
-			Description: row.Description,
-			Version:     row.Version,
-			Source:      row.Source,
-			Kind:        row.Kind,
-			Author:      row.Author,
-		}
-
-		requestsOf(&offer, row)
-		dependenciesOf(&offer, row)
-
-		offers = append(offers, offer)
-	}
-
-	return offers, nil
 }
 
 // installFault renders what the install machinery reported. A fault it raised

@@ -11,6 +11,8 @@ rewrite:
 
 Modules add pages, cards and services to the server. The Extensions page lists
 the ones on the Prusa marketplace, and installs a module with one click.
+Installing or updating a module takes an organization administrator, because
+the module runs as the server.
 `core.marketplace.enabled` turns the listing off, and the server then fetches
 nothing from it. `core.marketplace.url` names a marketplace of your own.
 

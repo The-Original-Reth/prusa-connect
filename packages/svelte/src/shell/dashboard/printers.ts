@@ -55,10 +55,6 @@ export const needsPerson = (view: PrinterView): boolean =>
     view.severity === 'warning' ||
     view.severity === 'error');
 
-/** The printers a tile may show: every one the fleet holds that is not retired. */
-export const activeOf = (devices: readonly Device[]): Device[] =>
-  devices.filter((device) => device.retired === undefined);
-
 /**
  * True when a card of many printers shows this one: it is one of the printers
  * the person chose, or they chose none, and it carries the tag asked for.

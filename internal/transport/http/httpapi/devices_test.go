@@ -64,6 +64,12 @@ func (noPrinters) Send(
 	return DeviceTransfer{}, noSuchPrinter(id)
 }
 
+func (noPrinters) SendBody(
+	_ context.Context, _ string, id string, _ DeviceFileBody, _ io.Reader,
+) (DeviceTransfer, error) {
+	return DeviceTransfer{}, noSuchPrinter(id)
+}
+
 func (noPrinters) Transfers(_ context.Context, _ string, id string) ([]DeviceTransfer, error) {
 	return nil, noSuchPrinter(id)
 }
@@ -154,6 +160,7 @@ type fakeFleet struct {
 	listed   []string
 	picture  StorageThumbnail
 	sent     []DeviceUpload
+	bodies   []sentBody
 	created  []string
 	removed  []string
 
@@ -273,6 +280,31 @@ func (f *fakeFleet) Send(
 
 	return DeviceTransfer{TransferID: "01TRANSFER", Storage: upload.Storage,
 		Source: upload.Source, Path: upload.Path, State: "done"}, nil
+}
+
+// SendBody refuses before it reads any of the body, and otherwise records the
+// upload and what the body held.
+func (f *fakeFleet) SendBody(
+	_ context.Context, _ string, id string, upload DeviceFileBody, body io.Reader,
+) (DeviceTransfer, error) {
+	if id != f.printer.ID {
+		return DeviceTransfer{}, fault.PrinterNotFound.New("no connected printer answers to that id").
+			With(fault.StringParam("device_id", id))
+	}
+
+	if f.refuse != nil {
+		return DeviceTransfer{}, f.refuse
+	}
+
+	got, err := io.ReadAll(body)
+	if err != nil {
+		return DeviceTransfer{}, err
+	}
+
+	f.record(func() { f.bodies = append(f.bodies, sentBody{upload: upload, body: string(got)}) })
+
+	return DeviceTransfer{TransferID: "01TRANSFER", Path: upload.Path, BytesTotal: upload.Size,
+		BytesSent: int64(len(got)), State: "done"}, nil
 }
 
 func (f *fakeFleet) Transfers(_ context.Context, _ string, id string) ([]DeviceTransfer, error) {
@@ -493,7 +525,7 @@ func printThrough(
 	out := DevicePrintResult{Path: request.Path}
 
 	if request.Storage != "" {
-		transfer, err := fleet.Send(ctx, principal, id, DeviceUpload(request))
+		transfer, err := fleet.Send(ctx, principal, id, request.Upload())
 		if err != nil {
 			return DevicePrintResult{}, err
 		}
@@ -589,7 +621,7 @@ func TestTheFleetListingCarriesThePageTheCallerAskedFor(t *testing.T) {
 	listed := call(t, handler, http.MethodGet, devicesPath+"?limit=25&offset=75", "")
 	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
 
-	require.Equal(t, []DeviceQuery{{Page: Page{Limit: 25, Offset: 75}}}, fleet.queries,
+	require.Equal(t, []DeviceQuery{{Limit: 25, Offset: 75}}, fleet.queries,
 		"the page the caller asked for never reached the fleet")
 
 	var body DevicePage
@@ -803,7 +835,7 @@ func (noStorages) FileExtent(context.Context, string, string, string) (FileExten
 	return FileExtent{}, noSuchStorageHere()
 }
 
-func (noStorages) Save(context.Context, string, string, string, io.Reader) (SaveResult, error) {
+func (noStorages) Save(context.Context, string, string, string, io.Reader, bool) (SaveResult, error) {
 	return SaveResult{}, noSuchStorageHere()
 }
 
@@ -825,10 +857,16 @@ func (noStorages) CreateFolder(context.Context, string, string, string) error {
 	return noSuchStorageHere()
 }
 
-func (noStorages) Move(context.Context, string, string, string, string) error {
+func (noStorages) Move(context.Context, string, string, string, string, bool) error {
 	return noSuchStorageHere()
 }
 
 func noSuchStorageHere() error {
 	return fault.StorageNotFound.New("no storage of that name is serving")
+}
+
+// sentBody is one upload straight to a printer, as the fake fleet took it.
+type sentBody struct {
+	upload DeviceFileBody
+	body   string
 }

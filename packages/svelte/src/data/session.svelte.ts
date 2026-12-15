@@ -45,6 +45,21 @@ const isRefusal = (thrown: unknown): boolean =>
   thrown instanceof Error &&
   typeof (thrown as { status?: unknown }).status === 'number';
 
+/** Whether the server answered 401, which is "nobody" and nothing else. */
+const isUnauthorized = (thrown: unknown): boolean =>
+  // The same one-field read as isRefusal, for the same reason.
+  thrown instanceof Error && (thrown as { status?: unknown }).status === 401;
+
+/**
+ * Whether the server refused the name this page was opened by. An open server
+ * answers a name it cannot tell from a DNS rebinding with this, and no sign-in
+ * gets past it, so the page shows the refusal rather than an empty form.
+ */
+const isHostRefused = (thrown: unknown): boolean =>
+  // The same narrowing read as `isRefusal`, of the code this time.
+  thrown instanceof Error &&
+  (thrown as { code?: unknown }).code === 'core.auth/HOST_REFUSED';
+
 /**
  * A shared store, so a class (svelte-5.md). The client comes in through the
  * constructor, which is what lets a test hand it one built on a fake and what
@@ -57,6 +72,7 @@ export class Session {
   #principal = $state.raw<ModulePrincipal | undefined>(undefined);
   #error = $state<Error | undefined>(undefined);
   #busy = $state(false);
+  #cookieLost = $state(false);
   // The first run. It is here and not in a store of its own because it is the
   // same question the session asks: what this server does about identity, and
   // who this browser is once it has been answered.
@@ -84,6 +100,17 @@ export class Session {
   /** Why the sign-in is showing. Read-only by design. */
   get ended(): SessionEnd {
     return this.#ended;
+  }
+
+  /**
+   * True when a sign-in was accepted and the read straight after it was
+   * answered 401. The server sets a Secure cookie and a browser on a page it
+   * reached over plain http drops it, so the form comes back with nothing to
+   * say why. A read that succeeds clears it, and so does the next sign-in.
+   * Read-only by design.
+   */
+  get cookieLost(): boolean {
+    return this.#cookieLost;
   }
 
   /** The signed-in person and what they hold, or `undefined` while nobody is. */
@@ -204,15 +231,26 @@ export class Session {
   /**
    * Asks the core who this browser is. A refusal is the answer "nobody", not
    * a failure to show: it is the only way a page with an HttpOnly cookie can
-   * learn whether the cookie is still accepted.
+   * learn whether the cookie is still accepted. The one refusal kept is an
+   * open server refusing the name the page was opened by, because its text
+   * says what to do and no sign-in would.
    */
   async read(): Promise<void> {
+    await this.#read();
+  }
+
+  /**
+   * The read itself. It answers true when the core said 401, so `signIn` can
+   * tell a dropped session from a read that failed for another reason.
+   */
+  async #read(): Promise<boolean> {
     this.#busy = true;
     try {
       const principal = await whoami(this.#client);
       this.#principal = principal;
       this.#status = 'signed-in';
       this.#error = undefined;
+      this.#cookieLost = false;
       // Asked now, so the account screen knows whether the person has a
       // password here, and a sign-out later has the answer and does not keep
       // the fleet on screen while it waits for the network.
@@ -229,10 +267,15 @@ export class Session {
       if (wasSignedIn && this.#ended === 'never' && isRefusal(thrown)) {
         this.#ended = 'refused';
       }
+      if (isHostRefused(thrown)) this.#error = asError(thrown);
       await this.#leave();
+
+      return isUnauthorized(thrown);
     } finally {
       this.#busy = false;
     }
+
+    return false;
   }
 
   /** True while a password change is in flight. Read-only by design. */
@@ -288,6 +331,7 @@ export class Session {
   async signIn(username: string, password: string): Promise<void> {
     this.#busy = true;
     this.#error = undefined;
+    this.#cookieLost = false;
     try {
       await signIn(this.#client, username, password);
     } catch (thrown) {
@@ -297,7 +341,7 @@ export class Session {
     }
     this.#busy = false;
     this.#ended = 'never';
-    await this.read();
+    this.#cookieLost = await this.#read();
   }
 
   /**

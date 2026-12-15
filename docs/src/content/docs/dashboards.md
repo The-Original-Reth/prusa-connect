@@ -33,8 +33,18 @@ The home page shows the first of these that exists:
 The written dashboard is not stored. It is stored the first time somebody
 presses **Edit** on it.
 
-If you prefer a page of printers, choose it in **Settings, Appearance, Home
-page**. The **Dashboards** entry in the navigation still opens the dashboards.
+If you prefer a page of printers, choose it in **Settings, Appearance, Start
+page**. **All printers** always opens the list of printers. **Automatic** looks
+at how many printers you can see. With one or two, it opens the printer you
+looked at last, or the first one if that printer is gone. With more, it opens
+the list. The **Dashboards** entry in the navigation still opens the
+dashboards.
+
+With **Automatic** and one or two printers, the **Printers** entry in the
+navigation opens that printer, and its page has links to **Add printer** and
+**Retired printers**. The list is still there. Open it at `/printers?retired=1`,
+through a link with a tag or another filter, or by staying on it while the
+count falls to two.
 
 ## Make and change a dashboard
 
@@ -92,11 +102,14 @@ For a screen on a wall:
 2. Sign the screen in once with that account.
 3. Open the wall screen address.
 
-The wall view keeps the screen on, and hides the pointer and its two buttons
-after a few seconds. A change saved on another device shows on the wall as
-soon as it is saved. Press Escape to leave the wall view. A card of many
-printers that has more printers than fit shows how many more there are under
-the list, because nobody scrolls a wall.
+The wall view keeps the screen on, and hides the pointer and its buttons
+after a few seconds. Where the browser allows it, the **Full screen** button
+puts the wall over the whole screen, and full screen ends when the wall view
+closes. A change saved on another device shows on the wall as soon as it is
+saved. Press Escape to leave the wall view. In full screen the first Escape
+may only leave full screen, and a second Escape leaves the wall view. A card
+of many printers that has more printers than fit shows how many more there
+are under the list, because nobody scrolls a wall.
 
 ## Cards from modules
 

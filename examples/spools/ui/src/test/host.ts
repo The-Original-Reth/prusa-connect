@@ -68,7 +68,7 @@ const answered = ({ status, body, contentType }: Answer): Response =>
 export const stubHost = (
   answers: readonly Answer[],
   principal = 'user:demo',
-  namespace = 'com.github.aux.prusa.spools',
+  namespace = 'com.github.aux.acme.spools',
 ): Stub => {
   // What the loader does before it imports a bundle: it reads the module's
   // own `locales/en.json` and merges it under the namespace
@@ -122,6 +122,9 @@ export const stubHost = (
       set: () => undefined,
       delete: () => undefined,
       keys: () => [],
+      loaded: true,
+      error: undefined,
+      ready: () => Promise.resolve(),
     },
     // The loader hands a module `translateFor(<its namespace>)`, so the stub
     // hands the same function under the namespace this module is mounted at.
@@ -130,6 +133,8 @@ export const stubHost = (
     t: translateFor(namespace),
     // A test never ends the module's time on the page, so nothing aborts it.
     signal: new AbortController().signal,
+    namespace,
+    self: 'sink:test',
     pageHref: (path) => modulePageHref(namespace, path),
     // This module draws no other module's component.
     components: noComponents,

@@ -234,6 +234,9 @@ type SetupMQTT struct {
 	URL      string
 	Username string
 	Password string
+	// ReadPrinters is the person's own yes to the sink reading every printer.
+	// Without it the sink is declared and holds no grant.
+	ReadPrinters bool
 }
 
 // SetupModuleChoice is one module the decision switches.
@@ -280,6 +283,8 @@ type setupMQTTBody struct {
 	URL      string `json:"url"                doc:"The broker, such as tcp://broker.local:1883. ssl:// or mqtts:// connects over TLS." maxLength:"2048" minLength:"1"`
 	Username string `json:"username,omitempty" doc:"The user the server signs in to the broker as."                                     maxLength:"256"`
 	Password string `json:"password,omitempty" doc:"That user's password."                                                              maxLength:"1024"`
+
+	ReadPrinters bool `json:"read_printers,omitempty" doc:"Whether the person allowed the sink to read every printer, which is what lets it send their state. Without it the sink is declared and is granted nothing."`
 }
 
 // setupPrintersBody is the printers' own listener.
@@ -366,7 +371,7 @@ func registerSetupState(api huma.API, cfg Config) {
 	}, func(ctx context.Context, _ *struct{}) (*setupStateOutput, error) {
 		state, err := cfg.Setup.State(ctx)
 		if err != nil {
-			return nil, setupFault(err, "read whether this server has been set up")
+			return nil, serverFault(err, "read whether this server has been set up")
 		}
 
 		if state.Modules == nil {
@@ -420,7 +425,7 @@ func registerRecordSetup(api huma.API, cfg Config) {
 
 		result, err := cfg.Setup.Record(ctx, decision)
 		if err != nil {
-			return nil, withRetryAfter(setupFault(err, "record what this server does about identity"))
+			return nil, withRetryAfter(serverFault(err, "record what this server does about identity"))
 		}
 
 		out := &setupOutput{Status: http.StatusOK}
@@ -513,7 +518,10 @@ func setupDecisionOf(body setupBody) (SetupDecision, error) {
 				"nothing, or configuration beside it", "a sink is declared by the restart the wizard asks for")
 		}
 
-		decision.MQTT = &SetupMQTT{URL: body.MQTT.URL, Username: body.MQTT.Username, Password: body.MQTT.Password}
+		decision.MQTT = &SetupMQTT{
+			URL: body.MQTT.URL, Username: body.MQTT.Username, Password: body.MQTT.Password,
+			ReadPrinters: body.MQTT.ReadPrinters,
+		}
 	}
 
 	if body.Printers != nil {
@@ -569,18 +577,6 @@ func withRetryAfter(err error) error {
 	return huma.ErrorWithHeaders(err, http.Header{"Retry-After": []string{wait.String()}})
 }
 
-// setupFault keeps a refusal the implementation raised and turns anything else
-// into this server's own failure. An overlay that could not be written is not
-// the caller's mistake, and reporting it as one sends them rewriting a password
-// that was fine.
-func setupFault(err error, doing string) error {
-	if raised, ok := errors.AsType[*fault.Fault](err); ok {
-		return raised
-	}
-
-	return httpfault.Unexpected(doing)
-}
-
 // setupOpenOperations are the operations a pending install still answers. They
 // are the probes an orchestrator sends whatever the process is doing, and the
 // first run itself. Everything else answers SETUP_PENDING, because this server
@@ -589,9 +585,9 @@ func setupFault(err error, doing string) error {
 // The frontend at the origin root is not here: it is a mount and not an
 // operation, so it is served whatever this reports, and a person can reach the
 // page that records the decision. get-ui-settings is here because the page
-// reads the title, the language, the theme and the skin before its first
-// paint. A pending server that refused it would draw the setup screen with no
-// name and in the wrong colours.
+// reads the title, the language and the theme before its first paint. A
+// pending server that refused it would draw the setup screen with no name and
+// in the wrong colours.
 //
 //nolint:gochecknoglobals // a lookup table, read-only after init.
 var setupOpenOperations = map[string]bool{

@@ -22,8 +22,9 @@ var (
 	// saved Membership, and it came through the same Endpoint.
 	ErrDifferentParent = errors.New("a node with a different identity answered on the same endpoint")
 	// ErrHasChildren means this node has admitted at least one node below it,
-	// and the grant has another ParentIdentity than the saved Membership. Such
-	// a node must stay under the node that granted its Node Path.
+	// so it must not join under a node other than the one that granted its
+	// Node Path. For a root that is every node, because no node granted its
+	// path.
 	ErrHasChildren = errors.New("a node that has nodes below it must not join under a different node")
 	// ErrUnusableGrant means the grant is missing a required field.
 	ErrUnusableGrant = errors.New("the grant is unusable")
@@ -115,6 +116,11 @@ func Decide(s Situation) Decision {
 		Extensions:     runsOnly(s.Grant.Extensions, s.Extensions),
 	}
 	if !s.Joined {
+		// No node granted the Node Path of a node that never joined: it is a
+		// root. With nodes below it, it must not take another path.
+		if s.HasChildren {
+			return refuse(fmt.Errorf("%w: it holds its node path from no node", ErrHasChildren))
+		}
 		return Decision{Action: ActionAdopt, Membership: fresh}
 	}
 	if s.Held.ParentIdentity == s.Grant.ParentIdentity {

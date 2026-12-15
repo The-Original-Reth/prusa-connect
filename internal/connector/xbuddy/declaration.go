@@ -160,7 +160,19 @@ func doc() extension.Doc {
 					"keeps its connection healthy, so this is the only thing that ends that wait. A " +
 					"G-code command is answered when the printer accepts it, and the printer refuses " +
 					"every other command until it finishes, so this also bounds how long the next " +
-					"command is held while a G-code command runs.",
+					"command is held while a G-code command runs. A filament load or unload is " +
+					"answered only when the printer finishes it, and waits ten minutes or this " +
+					"deadline, whichever is longer.",
+			},
+			{
+				Key:     "start_print_deadline",
+				Type:    extension.OptionDuration,
+				Default: DefaultStartPrintDeadline.String(),
+				Summary: "How long a print start waits for the printer to answer it. The firmware answers " +
+					"only once it has taken the start, and sends nothing until then, so the connection is " +
+					"not ended for that silence while the start waits. Raise it when a printer is " +
+					"logged answering a start late and close to this value. A value under " +
+					"command_deadline takes command_deadline.",
 			},
 		},
 	}

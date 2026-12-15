@@ -42,14 +42,20 @@ signature. Use either name.
 | `0.2` | the newest `0.2.x` release |
 | `0` | the newest `0.x.x` release |
 | `latest` | the newest release |
+| `beta` | the newest prerelease, such as `0.2.0-beta.1` or `0.2.0-rc.1` |
 
-A prerelease, such as `0.2.0-beta.1`, gets only its own tag. Name an exact version, so the server
-changes only when you change the version.
+A prerelease gets its own tag and moves `beta`, never `0.2`, `0` or `latest`. Those appear with the
+first stable release. A stable release leaves `beta` where it is, so `beta` can be older than
+`latest`. Name an exact version, so the server changes only when you change the version.
+
+The examples on this page write `<version>`. Put a version from the
+[releases page](https://github.com/prusa3d/prusa-connect/releases) in its place: the release's
+tag without its leading `v`, in the image tag and in the address of `config.yaml` alike.
 
 Download the image with the version of the release you install:
 
 ```bash
-docker pull ghcr.io/prusa3d/prusa-connect:0.2.0
+docker pull ghcr.io/prusa3d/prusa-connect:<version>
 ```
 
 ### Start it with Docker Compose
@@ -60,14 +66,14 @@ folder, download the release's `config.yaml` into it, and save the example below
 
 ```bash
 mkdir prusa-connect && cd prusa-connect
-curl -fLO https://github.com/prusa3d/prusa-connect/releases/download/v0.2.0/config.yaml
+curl -fLO https://github.com/prusa3d/prusa-connect/releases/download/v<version>/config.yaml
 ```
 
 ```yaml
 services:
   prusa-connect:
     # An exact version. Change it here to upgrade.
-    image: ghcr.io/prusa3d/prusa-connect:0.2.0
+    image: ghcr.io/prusa3d/prusa-connect:<version>
     container_name: prusa_connect
     restart: unless-stopped
     ports:
@@ -131,18 +137,57 @@ rest of this page and on
 [Upgrade, back up and uninstall](./upgrade-back-up-and-uninstall.md#upgrade-in-docker) work for
 both. A server you built before keeps its data when you move to the published image.
 
+### When config.yaml is not readable
+
+The container runs as uid `10001` and gid `10001` and reads `config.yaml` through the mount, so
+the file has to be readable by that user. A file readable only by its owner, as a NAS can save it,
+stops the server at start, and `docker compose logs` shows:
+
+```text
+prusa-connect core: config: invalid configuration: read config/config.yaml: open config/config.yaml: permission denied
+```
+
+Make the file readable to other users:
+
+```bash
+chmod 644 config.yaml
+```
+
+Once the file holds a password, such as the one in `persistence.postgres.dsn`, give it to the
+container's group instead. You can still edit it, and other accounts on the host cannot read it:
+
+```bash
+sudo chgrp 10001 config.yaml && chmod 640 config.yaml
+```
+
+Under rootless Docker the container's group is a different group on the host, so use `chmod 644`
+there, and keep other accounts out of the folder with `chmod 700` on it.
+
 ### Verify the image signature
 
 Every image is signed with [cosign](https://docs.sigstore.dev/), with no key of its own. The
 signature names the workflow file that built the image and the tag or branch it ran from. A release
 is published from its tag. A release that was out before images were published, such as
-`0.1.0-beta.1`, was published later from `main`. With cosign installed:
+`0.1.0-beta.1`, was published later from `main`. Check an image with cosign 3.1.6 or later. cosign
+2.6.2 and older, such as 2.5, does not find the signature and answers `no signatures found`, though
+the image is signed. With cosign installed:
 
 ```bash
-cosign verify ghcr.io/prusa3d/prusa-connect:0.2.0 \
+cosign verify ghcr.io/prusa3d/prusa-connect:<version> \
   --certificate-identity-regexp '^https://github\.com/prusa3d/prusa-connect/\.github/workflows/container-image\.yml@refs/(tags/v.+|heads/main)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+Without installing cosign, run it from its own image, which is cosign 3:
+
+```bash
+docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.6 verify ghcr.io/prusa3d/prusa-connect:<version> \
+  --certificate-identity-regexp '^https://github\.com/prusa3d/prusa-connect/\.github/workflows/container-image\.yml@refs/(tags/v.+|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The binary inside the image is built again, so it is not the same file as the release's binary and
+`SHA256SUMS` does not match it. Check the image with cosign, not with `SHA256SUMS`.
 
 The image also carries its build provenance and an SBOM, a software bill of materials: the list of
 the packages inside the image. `docker buildx imagetools inspect` reads both.
@@ -193,7 +238,7 @@ pcl-beta-test-core Up 40 seconds (healthy)
 $ curl -s http://127.0.0.1:18097/api/v1/health
 {"status":"ok","version":"0.1.0"}
 $ docker logs pcl-beta-test-core 2>&1 | head -1
-time=2026-09-29T13:52:12.828Z level=INFO msg=starting version=0.1.0 config=config/config.yaml overlay=config/config.d/resources.json
+time=2026-09-29T13:52:12.828Z level=INFO msg=starting version=0.1.0 config=/config/config.yaml overlay=config/config.d/resources.json
 ```
 
 The server writes its database and your print files into named volumes, which stay when you run
@@ -226,7 +271,7 @@ file in it answers the same document, so reloading a page inside the app works.
 | Working directory | `/` |
 | Runtime user | `prusa`, uid `10001`, gid `10001`, no home, `/usr/sbin/nologin` |
 | Config path | `/config/config.yaml`, the default `config/config.yaml` relative to `/` |
-| Extensions | read-only folders in `/opt/modules`: `parts`, `fleet-stats`, `buddy-debug-logs`, `threemf`, `server-slicing`, `materials`, `fractal` |
+| Extensions | read-only folders in `/opt/modules`, one for each extension in the list below |
 
 The uid is fixed at build time rather than assigned by `useradd`, so a host directory mounted over
 one of the data paths can be chowned to a known number. Both `APP_UID` and `APP_GID` are build args.
@@ -247,7 +292,10 @@ core:
     github.com/prusa3d/threemf: /opt/modules/threemf
     github.com/prusa3d/server-slicing: /opt/modules/server-slicing
     github.com/prusa3d/materials: /opt/modules/materials
+    github.com/prusa3d/buddy3d-camera: /opt/modules/buddy3d-camera
+    github.com/prusa3d/easyprint: /opt/modules/easyprint
     github.com/prusa3d/fractal-link: /opt/modules/fractal
+    github.com/prusa3d/simple-queue: /opt/modules/simple-queue
 ```
 
 Settings → Extensions then offers each one. Switching it on installs a copy into `core.modules`,
@@ -264,9 +312,34 @@ the module's README in `packages/fractal` says. It also opens the NATS ports its
 and its `files` port, `8443` unless you choose another. Publish the ones a server outside the
 container needs.
 
-The server-slicing extension carries no PrusaSlicer, and GitHub publishes no Linux build of it. In the
-image, name a manifest of builds you host in its `manifest_url` setting, or mount a PrusaSlicer
-command line and name it in `local_binaries`. Its README says how.
+The server-slicing extension carries no PrusaSlicer. GitHub publishes Linux builds of it only up to
+version 2.8.1. For a newer version, name a manifest of builds you host in the extension's
+`manifest_url` setting, or mount a PrusaSlicer command line and name it in `local_binaries`.
+Its README says how.
+
+### PrusaSlicer needs system libraries
+
+PrusaSlicer for Linux loads GTK, WebKit and OpenGL libraries from the system. The published image has none of them. A PrusaSlicer build started in the image stops at once with exit status 127 and a message such as `error while loading shared libraries: libGL.so.1`. The Slicer page shows this as "the executable did not name a PrusaSlicer version: exit status 127".
+
+To fix it, build your own image that starts from the published one. The libraries make the image about 550 MB larger, so the published image does not carry them.
+
+```dockerfile
+FROM ghcr.io/prusa3d/prusa-connect:<tag>
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libgtk-3-0t64 libwebkit2gtk-4.1-0 libgl1 libx11-6 libcairo2 libdbus-1-3 \
+      libfontconfig1 libgdk-pixbuf-2.0-0 libglib2.0-0t64 libpango-1.0-0 \
+      libpangocairo-1.0-0 libsoup-3.0-0 libjavascriptcoregtk-4.1-0 \
+ && rm -rf /var/lib/apt/lists/*
+USER prusa
+```
+
+Replace `<tag>` with the version you run. Build it with `docker build -t prusa-connect-slicing .` and use that image name in your Compose file or Kubernetes manifest.
+
+These libraries are the ones the PrusaSlicer 2.8.1 AppImage for newer distributions needs on Debian 13, which the image is based on. It is the build the extension takes from GitHub on Linux x86-64. The list was checked on x86-64 only, so an arm64 build may need other libraries. The AppImage for older distributions needs a WebKit version that Debian 13 does not have, so it cannot run in this image.
+
+A build that you host or mount may need other libraries. Run `ldd` on its executable inside the image to list the ones that are missing.
 
 ## Ports
 
@@ -290,9 +363,18 @@ The Prusa printer logs extension, `buddy-debug-logs`, listens on its own UDP por
 them: `13514` for log lines and `8514` for metrics, or the ports you chose. Publish them with the
 protocol, as `-p 13514:13514/udp -p 8514:8514/udp`.
 
+The Buddy3D camera extension, `buddy3d-camera`, listens on TCP `9443` for the cameras' pictures
+once you approve it. Publish it, as `-p 9443:9443`. The cameras dial the host's address, so set the extension's
+`address` to it: the container's own address is not one the cameras reach.
+
 Nearby needs host networking. mDNS packets stay on the container's bridge, so
 the printers page lists nearby printers only with `network_mode: host`. The
 server then ignores the interfaces Docker makes for other containers.
+
+The bridge warning at startup and on the Network page appears only when the container's one
+interface is a veth link. Host networking on a Linux host does not show it. A container engine that
+runs inside its own VM or container does: host networking there still gives a veth link. Docker
+Desktop and OrbStack run this way, and so do kind and LXC nodes.
 
 A printer listener may be put below port 1024; see
 [Port 80 without capabilities](#port-80-without-capabilities).
@@ -340,18 +422,27 @@ at startup and nothing re-reads it. There is no `SIGHUP` handler and no file wat
 the ConfigMap needs `kubectl rollout restart deployment/prusa-connect` whichever way it is
 mounted. The mount mode decides only what the next start finds on disk.
 
-Set `core.overlay` and `core.authz.database` to absolute paths under a writable volume whenever the
-file is mounted anywhere other than `/config`. Both keys derive from the directory holding the
-configuration file when they are left unset, and that directory is the read-only mount.
+Set `core.overlay`, `core.modules` and `core.authz.database` to absolute paths under a writable
+volume whenever the file is mounted anywhere other than `/config`. All three keys derive from the
+directory holding the configuration file when they are left unset, and that directory is the
+read-only mount. With `core.modules` left there, the core starts and every extension install
+fails. With `core.auth.local: true`, `core.auth.accounts` derives from that directory too. It names
+an account file from an earlier build. The core only reads that file, so it needs no writable
+volume. When the configuration file is mounted anywhere other than `/config`, set the key to
+that file's absolute path, such as `/config/config.d/accounts.json`.
 
 ### Credentials arrive as mounted files
 
-A key that needs a credential holds a path to it, never the credential. `core.api.tls.certificate`,
-`core.api.tls.key` and `core.authz.database` are all filenames, and the core has no key that holds
-a secret value.
+A certificate, a key and the account file are filenames: `core.api.tls.certificate`,
+`core.api.tls.key` and `core.authz.database` each hold a path, never the credential. A few keys
+carry a secret in the value instead: `core.auth.client_secret` and the Postgres connection strings
+`persistence.postgres.dsn`, `persistence.postgres.module_admin_dsn`, `core.upgrade.rehearsal_dsn`
+and a module's `service.database.dsn`. Keep a `config.yaml` that sets one of them away from other
+accounts on the host, as [When config.yaml is not readable](#when-configyaml-is-not-readable)
+shows.
 
-That is what makes a hosted tenant work. Mount a Kubernetes Secret as a volume and point the key at
-a file inside it:
+A key that holds a path is what makes a hosted tenant work. Mount a Kubernetes Secret as a volume
+and point the key at a file inside it:
 
 ```yaml
 volumes:
@@ -390,7 +481,7 @@ use volumes rather than variables, so the same fix reaches it without moving the
 
 | Path | Contents | Config key |
 |---|---|---|
-| `/config/config.d` | the resource overlay the API writes, and the authorization graph | `core.overlay`, `core.authz.database` |
+| `/config/config.d` | the resource overlay, the authorization graph, the installed extensions, and an earlier build's account file | `core.overlay`, `core.authz.database`, `core.modules`, `core.auth.accounts` |
 | `/storage` | the `local` storage instance | `resources.storage.local.config.root` |
 | `/data`, `/files` | created by the image and mounted by compose. The shipped configuration writes nothing there | |
 | `/tmp` | scratch space, because the root filesystem is read-only | |
@@ -403,8 +494,8 @@ prusa-connect core: create the directory for the authorization graph:
 mkdir config/config.d: read-only file system
 ```
 
-Give it a volume, or point `core.overlay` and `core.authz.database` at a path under `/data` if one
-mutable path per instance suits the deployment better.
+Give it a volume, or point `core.overlay`, `core.authz.database` and `core.modules` at a path under
+`/data` if one mutable path per instance suits the deployment better.
 
 `/config/config.d`, `/data`, `/files` and `/storage` are created in the image owned by
 `prusa:prusa`, mode `0750`.
@@ -596,6 +687,7 @@ on a single-board host once a real workload has been measured.
 | `x509: certificate signed by unknown authority` in the marketplace or sign-in message | an image with no CA bundle. Copy in `/etc/ssl/certs/ca-certificates.crt`, as `docker/server/Dockerfile` does |
 | `listen tcp 0.0.0.0:80: bind: permission denied` | Runtime keeps the traditional privileged range; see [Port 80 without capabilities](#port-80-without-capabilities) |
 | `exec /prusa_connect: operation not permitted` | A file capability was added to the binary and falls outside the bounding set |
+| `read config/config.yaml: open config/config.yaml: permission denied` | `config.yaml` not readable by uid `10001`; see [When config.yaml is not readable](#when-configyaml-is-not-readable) |
 | `permission denied` opening a file under `/storage` | Bind mount not chowned to `10001:10001` |
 | `read-only file system` | A write path with no volume; add one |
 | Container stuck `starting` past 30s | Readiness is false. `curl /api/v1/readiness` and read `blocked` |

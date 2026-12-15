@@ -42,7 +42,11 @@ func wait(t *testing.T, i *Importer) Status {
 	return Status{}
 }
 
-func catalogueZip(t *testing.T) Fetch {
+// none is a report nobody reads.
+func none(int64, int64) {}
+
+// catalogueBytes is a ZIP holding one brand and one material.
+func catalogueBytes(t *testing.T) []byte {
 	t.Helper()
 
 	var buf bytes.Buffer
@@ -55,8 +59,16 @@ func catalogueZip(t *testing.T) Fetch {
 	_, _ = m.Write([]byte("data_hash: h1\n"))
 	_ = w.Close()
 
-	return func(context.Context) (io.ReaderAt, int64, error) {
-		return bytes.NewReader(buf.Bytes()), int64(buf.Len()), nil
+	return buf.Bytes()
+}
+
+func catalogueZip(t *testing.T) Fetch {
+	t.Helper()
+
+	b := catalogueBytes(t)
+
+	return func(context.Context, Report) (io.ReaderAt, int64, error) {
+		return bytes.NewReader(b), int64(len(b)), nil
 	}
 }
 
@@ -64,16 +76,16 @@ func TestTheImporterRunsOneAtATime(t *testing.T) {
 	i, _ := newImporter(t)
 	release := make(chan struct{})
 
-	err := i.Start(func(context.Context) (io.ReaderAt, int64, error) {
+	err := i.Start(func(context.Context, Report) (io.ReaderAt, int64, error) {
 		<-release
 
 		return nil, 0, errors.New("stop")
-	})
+	}, StepDownload)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err = i.Start(nil); !errors.Is(err, ErrRunning) {
+	if err = i.Start(nil, StepDownload); !errors.Is(err, ErrRunning) {
 		t.Fatalf("got %v", err)
 	}
 
@@ -85,12 +97,12 @@ func TestClosingTheImporterCancelsTheRunAndWaitsForIt(t *testing.T) {
 	i, _ := newImporter(t)
 	started := make(chan struct{})
 
-	err := i.Start(func(ctx context.Context) (io.ReaderAt, int64, error) {
+	err := i.Start(func(ctx context.Context, _ Report) (io.ReaderAt, int64, error) {
 		close(started)
 		<-ctx.Done()
 
 		return nil, 0, ctx.Err()
-	})
+	}, StepDownload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +119,7 @@ func TestAClosedImporterStartsNothing(t *testing.T) {
 	i, _ := newImporter(t)
 	i.Close()
 
-	if err := i.Start(catalogueZip(t)); !errors.Is(err, ErrClosed) {
+	if err := i.Start(catalogueZip(t), StepDownload); !errors.Is(err, ErrClosed) {
 		t.Fatalf("got %v", err)
 	}
 
@@ -119,7 +131,7 @@ func TestAClosedImporterStartsNothing(t *testing.T) {
 func TestTheImporterLoadsTheCatalogue(t *testing.T) {
 	i, store := newImporter(t)
 
-	if err := i.Start(catalogueZip(t)); err != nil {
+	if err := i.Start(catalogueZip(t), StepDownload); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,16 +146,17 @@ func TestTheImporterLoadsTheCatalogue(t *testing.T) {
 func TestTheImporterReportsAFailure(t *testing.T) {
 	i, store := newImporter(t)
 
-	if err := i.Start(catalogueZip(t)); err != nil {
+	if err := i.Start(catalogueZip(t), StepDownload); err != nil {
 		t.Fatal(err)
 	}
 
 	wait(t, i)
 
 	if err := i.Start(
-		func(context.Context) (io.ReaderAt, int64, error) {
+		func(context.Context, Report) (io.ReaderAt, int64, error) {
 			return nil, 0, errors.New("dial /home/op/secret: offline")
 		},
+		StepDownload,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +179,7 @@ func TestDownloadRefusesABodyOverTheCap(t *testing.T) {
 
 	tmp := t.TempDir()
 
-	if _, _, err := Download(srv.Client(), srv.URL, 10, tmp)(context.Background()); err == nil {
+	if _, _, err := Download(srv.Client(), srv.URL, 10, tmp)(context.Background(), none); err == nil {
 		t.Fatal("want an error")
 	}
 
@@ -174,7 +187,7 @@ func TestDownloadRefusesABodyOverTheCap(t *testing.T) {
 		t.Fatalf("a refused body left %v", left)
 	}
 
-	r, n, err := Download(srv.Client(), srv.URL, 20, tmp)(context.Background())
+	r, n, err := Download(srv.Client(), srv.URL, 20, tmp)(context.Background(), none)
 	if err != nil || n != 20 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
@@ -192,7 +205,7 @@ func TestDownloadRefusesPlainHTTP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 
-	if _, _, err := Download(srv.Client(), srv.URL, 10, t.TempDir())(context.Background()); err == nil {
+	if _, _, err := Download(srv.Client(), srv.URL, 10, t.TempDir())(context.Background(), none); err == nil {
 		t.Fatal("want an error")
 	}
 }
@@ -206,7 +219,7 @@ func TestDownloadRefusesARedirectToPlainHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, _, err := Download(srv.Client(), srv.URL, 10, t.TempDir())(context.Background()); err == nil {
+	if _, _, err := Download(srv.Client(), srv.URL, 10, t.TempDir())(context.Background(), none); err == nil {
 		t.Fatal("want an error")
 	}
 }
@@ -220,10 +233,258 @@ func TestSweepRemovesOnlyTheDownloadsLeftBehind(t *testing.T) {
 		}
 	}
 
-	Sweep(dir)
+	Sweep(dir, "")
 
 	left, err := os.ReadDir(dir)
 	if err != nil || len(left) != 1 || left[0].Name() != "materials.db" {
 		t.Fatalf("left %v, %v", left, err)
+	}
+}
+
+func TestTheImporterReportsTheStepItIsOn(t *testing.T) {
+	i, _ := newImporter(t)
+	release := make(chan struct{})
+	zip := catalogueZip(t)
+
+	err := i.Start(func(ctx context.Context, report Report) (io.ReaderAt, int64, error) {
+		<-release
+
+		return zip(ctx, report)
+	}, StepDownload)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if st := i.Status(); st.Step != StepDownload {
+		t.Errorf("a run waiting for its ZIP is at step %q", st.Step)
+	}
+
+	close(release)
+
+	if st := wait(t, i); st.Phase != Idle || st.Step != "" || st.Done != 0 || st.Total != 0 {
+		t.Fatalf("a finished run reads %+v", st)
+	}
+}
+
+func TestAReportFromTheFetchReachesTheStatus(t *testing.T) {
+	i, _ := newImporter(t)
+	reported, release := make(chan struct{}), make(chan struct{})
+
+	err := i.Start(func(_ context.Context, report Report) (io.ReaderAt, int64, error) {
+		report(7, 9)
+		close(reported)
+		<-release
+
+		return nil, 0, errors.New("stop")
+	}, StepDownload)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	<-reported
+
+	if st := i.Status(); st.Step != StepDownload || st.Done != 7 || st.Total != 9 {
+		t.Errorf("after a report of 7 of 9 the status reads %+v", st)
+	}
+
+	close(release)
+	wait(t, i)
+}
+
+func TestDownloadReportsBytesWithoutALength(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// A flush before the end sends the body chunked, with no length.
+		_, _ = w.Write([]byte("12345"))
+		w.(http.Flusher).Flush()
+		_, _ = w.Write([]byte("678"))
+	}))
+	defer srv.Close()
+
+	var reports [][2]int64
+
+	r, n, err := Download(srv.Client(), srv.URL, 100, t.TempDir())(context.Background(), func(done, total int64) {
+		reports = append(reports, [2]int64{done, total})
+	})
+	if err != nil || n != 8 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+
+	defer r.(io.Closer).Close()
+
+	if len(reports) == 0 || reports[len(reports)-1] != [2]int64{8, 0} {
+		t.Fatalf("the download reported %v", reports)
+	}
+
+	for k := 1; k < len(reports); k++ {
+		if reports[k][0] < reports[k-1][0] || reports[k][1] != 0 {
+			t.Fatalf("the download reported %v", reports)
+		}
+	}
+}
+
+func TestFileReadsAFileAndKeepsIt(t *testing.T) {
+	i, _ := newImporter(t)
+	path := filepath.Join(t.TempDir(), "catalogue.zip")
+
+	if err := os.WriteFile(path, catalogueBytes(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := i.Start(File(path, 1<<20), StepRead); err != nil {
+		t.Fatal(err)
+	}
+
+	if st := wait(t, i); st.Phase != Idle || st.Last == nil || st.Last.Brands != 1 {
+		t.Fatalf("status %+v", st)
+	}
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the operator's file is gone: %v", err)
+	}
+}
+
+func TestFileRefusesAMissingOrLargeFile(t *testing.T) {
+	dir := t.TempDir()
+	small := filepath.Join(dir, "small.zip")
+
+	if err := os.WriteFile(small, []byte("1234"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, fetch := range map[string]Fetch{
+		"missing":   File(filepath.Join(dir, "missing.zip"), 1<<20),
+		"too large": File(small, 3),
+	} {
+		i, _ := newImporter(t)
+
+		if err := i.Start(fetch, StepRead); err != nil {
+			t.Fatal(err)
+		}
+
+		if st := wait(t, i); st.Phase != Failed || st.Reason != ReasonDownload {
+			t.Errorf("a %s file ended %+v", name, st)
+		}
+	}
+}
+
+// staged writes the catalogue where the host stages a body, and answers the
+// data directory and the path relative to it.
+func staged(t *testing.T) (string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "staged"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "staged", "BODY"), catalogueBytes(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return dir, filepath.Join("staged", "BODY")
+}
+
+// adopted is the files in dir that a sweep would remove.
+func adopted(t *testing.T, dir string) []string {
+	t.Helper()
+
+	left, err := filepath.Glob(filepath.Join(dir, tempPattern))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return left
+}
+
+func TestAdoptMovesTheStagedFileAndTheRunRemovesIt(t *testing.T) {
+	i, _ := newImporter(t)
+	dir, body := staged(t)
+
+	fetch, _, err := Adopt(dir, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = os.Stat(filepath.Join(dir, body)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the staged file is still there: %v", err)
+	}
+
+	if err = i.Start(fetch, StepRead); err != nil {
+		t.Fatal(err)
+	}
+
+	if st := wait(t, i); st.Phase != Idle || st.Last == nil || st.Last.Brands != 1 {
+		t.Fatalf("status %+v", st)
+	}
+
+	if left := adopted(t, dir); len(left) != 0 {
+		t.Fatalf("the run left %v", left)
+	}
+}
+
+func TestDiscardRemovesTheAdoptedFile(t *testing.T) {
+	dir, body := staged(t)
+
+	_, discard, err := Adopt(dir, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	discard()
+
+	if left := adopted(t, dir); len(left) != 0 {
+		t.Fatalf("discard left %v", left)
+	}
+}
+
+// An operator may keep the catalogue_path file in the data directory under
+// a name the sweep matches: it is the operator's only copy.
+func TestSweepKeepsTheConfiguredFile(t *testing.T) {
+	dir := t.TempDir()
+	kept := filepath.Join(dir, "materials-catalogue-2026.zip")
+
+	for _, path := range []string{kept, filepath.Join(dir, "materials-catalogue-1.zip")} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	Sweep(dir, kept)
+
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) != 1 || left[0].Name() != "materials-catalogue-2026.zip" {
+		t.Fatalf("left %v, %v", left, err)
+	}
+}
+
+// The log is where an operator of a server with no screen sees that the file
+// at start held nothing new. Not parallel: it swaps standard error.
+func TestTheImporterLogsAnUnchangedCatalogue(t *testing.T) {
+	i, _ := newImporter(t)
+
+	log, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stderr := os.Stderr
+	os.Stderr = log //nolint:reassign // the log under test is the process's own standard error.
+
+	t.Cleanup(func() { os.Stderr = stderr }) //nolint:reassign // put back if the test fails early.
+
+	for range 2 {
+		if err = i.Start(catalogueZip(t), StepRead); err != nil {
+			t.Fatal(err)
+		}
+
+		wait(t, i)
+	}
+
+	os.Stderr = stderr //nolint:reassign // put back before the log is read.
+
+	written, _ := os.ReadFile(log.Name())
+	if !bytes.Contains(written, []byte("imported the catalogue")) ||
+		!bytes.Contains(written, []byte("catalogue is unchanged")) {
+		t.Fatalf("the log reads %q", written)
 	}
 }

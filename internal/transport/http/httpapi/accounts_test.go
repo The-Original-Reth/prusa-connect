@@ -1,9 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -336,6 +340,79 @@ func TestAPasswordLoginSetsTheCredentialAsACookie(t *testing.T) {
 	require.Equal(t, []string{"owner@example.com"}, accounts.loggedIn)
 }
 
+// TestALoginFromAnHTTPPageIsLoggedAsOneThatWillNotStick is the log line for a
+// browser on a plain-http page in front of a server that marks its cookie
+// Secure, which a reverse proxy that ends https for the server produces. The
+// login answers 200 and the browser throws the cookie away, so without the
+// line nothing on the server side says why the form came back.
+func TestALoginFromAnHTTPPageIsLoggedAsOneThatWillNotStick(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		origin   string
+		insecure bool
+		warns    bool
+	}{
+		"a plain-http page with a Secure cookie": {origin: "http://connect.example.lan", warns: true},
+		"an https page":                          {origin: "https://connect.example.lan"},
+		"localhost, which browsers trust":        {origin: "http://localhost:8080"},
+		"a loopback address":                     {origin: "http://127.0.0.1:8080"},
+		"no origin at all":                       {},
+		"a deployment that is plain http":        {origin: "http://connect.example.lan", insecure: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var logged bytes.Buffer
+
+			server, err := New(Config{
+				Version:         "test",
+				Logger:          slog.New(slog.NewJSONHandler(&logged, nil)),
+				Principals:      fixedPrincipal("user:operator"),
+				Resources:       seededStore(),
+				Presets:         seededPresets(),
+				Endpoints:       seededEndpoints(),
+				Grants:          &fakeGrantStore{},
+				Sessions:        newFakeSessions(),
+				Accounts:        &fakeAccounts{info: AuthInfo{Provider: "local", Credentials: true}},
+				Readiness:       &fakeReadiness{report: readyReport()},
+				Devices:         noPrinters{},
+				Stores:          noStorages{},
+				Events:          noEvents{},
+				InsecureCookies: tc.insecure,
+			})
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, loginPath,
+				strings.NewReader(`{"username":"owner@example.com","password":"correct horse battery"}`))
+			req.Header.Set("Content-Type", "application/json")
+
+			if tc.origin != "" {
+				// A proxy forwards the Host the browser used, which is what
+				// keeps the write from reading as cross-origin.
+				page, perr := url.Parse(tc.origin)
+				require.NoError(t, perr)
+
+				req.Host = page.Host
+				req.Header.Set("Origin", tc.origin)
+			}
+
+			rec := httptest.NewRecorder()
+			server.Handler().ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+			if tc.warns {
+				require.Contains(t, logged.String(), "session cookie is Secure")
+				require.Contains(t, logged.String(), `"origin":"`+tc.origin+`"`,
+					"an admin with several proxies needs to know which one")
+				require.NotContains(t, logged.String(), "correct horse battery")
+			} else {
+				require.NotContains(t, logged.String(), "session cookie is Secure")
+			}
+		})
+	}
+}
+
 // TestARefusedPasswordLoginSetsNoCredential is the fail-closed half at the
 // transport. A refusal must not leave a cookie behind, and must not say which
 // half of the pair was wrong.
@@ -366,8 +443,8 @@ func TestAWrongPasswordAndAnUnknownUserReadTheSame(t *testing.T) {
 	t.Parallel()
 
 	handler := serverWithAccounts(t, &oneGoodAccount{
-		fakeAccounts: fakeAccounts{info: AuthInfo{Provider: "local", Credentials: true}},
-		username:     "owner@example.com",
+		info:     AuthInfo{Provider: "local", Credentials: true},
+		username: "owner@example.com",
 	}, &fakeGrantStore{}).Handler()
 
 	cases := map[string]string{

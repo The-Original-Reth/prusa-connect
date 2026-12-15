@@ -5,14 +5,17 @@ import type { components, PrusaConnect, StreamEvent } from '@prusa/connect';
 import { untrack } from 'svelte';
 
 import type { Device } from '../domain/command';
+import { isHeaterPath } from '../domain/state-paths';
 import {
   asError,
   deviceIdOf,
+  FLEET_HEATER_WINDOW_MS,
   FLEET_JOB_EVENTS,
   FLEET_TRANSFER_EVENTS,
   readingOf,
   withReading,
 } from './fleet.svelte';
+import { HeldReadings, withHeldReadings } from './held-readings';
 import { DEVICE_FILES_EVENTS } from './services/device';
 
 type DeviceFilter = components['schemas']['DeviceFilter'];
@@ -54,6 +57,7 @@ const SORT_FIELDS: Record<SortField, true> = {
   state: true,
   last_seen: true,
   id: true,
+  camera: true,
 };
 
 const isSortField = (value: string | undefined): value is SortField =>
@@ -90,6 +94,8 @@ export class FleetListing {
   });
   #abort: AbortController | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #heaters = new HeldReadings();
+  #heatersDue: ReturnType<typeof setTimeout> | undefined;
   #started = false;
 
   constructor(client: FleetListingClient, options: FleetListingOptions = {}) {
@@ -182,9 +188,12 @@ export class FleetListing {
     }
   }
 
-  /** Cancels a pending refetch and an in-flight read. */
+  /** Cancels a pending refetch, an in-flight read and the held heaters. */
   close(): void {
     this.#cancelTimer();
+    clearTimeout(this.#heatersDue);
+    this.#heatersDue = undefined;
+    this.#heaters.take();
     this.#abort?.abort();
     this.#abort = undefined;
     this.#loading = false;
@@ -199,6 +208,16 @@ export class FleetListing {
     const id = deviceIdOf(event);
     const reading = readingOf(event.payload);
     if (id === undefined || reading === undefined) return;
+
+    if (isHeaterPath(reading.path)) {
+      this.#heaters.hold(id, reading);
+      this.#heatersDue ??= setTimeout(() => {
+        this.#heatersDue = undefined;
+        this.#items = withHeldReadings(this.#items, this.#heaters.take());
+      }, FLEET_HEATER_WINDOW_MS);
+
+      return;
+    }
 
     const at = this.#items.findIndex((row) => row.id === id);
     const row = this.#items[at];

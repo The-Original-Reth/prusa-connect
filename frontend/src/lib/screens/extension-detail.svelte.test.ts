@@ -4,8 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
-import { Modules } from '@prusa/connect-ui/data';
-import { type ModuleContributes, SlotRegistry } from '@prusa/connect-ui/slots';
+import { Fleet, Modules } from '@prusa/connect-ui/data';
+import {
+  createModuleLoader,
+  type ModuleContributes,
+  SlotRegistry,
+} from '@prusa/connect-ui/slots';
 
 import { appContext } from '../../test/app-context';
 import PlainPane from '../../test/plain-pane.svelte';
@@ -60,6 +64,66 @@ const open = async (
   });
 
   return ctx;
+};
+
+const INSTALL_LOCKED =
+  'Only an organization administrator can install and update extensions.';
+
+/**
+ * The Ports tab of an installed module the index offers a newer release of,
+ * for a person who may configure the kinds `allowed` names and is no
+ * organization administrator.
+ */
+const openUpdate = async (allowed: readonly string[]) => {
+  const offer = {
+    module: 'github.com/acme/spools',
+    name: 'spools',
+    namespace: NAMESPACE,
+    kind: 'sink',
+    version: '2.0.0',
+    origin: 'local',
+    source: '/srv/releases/spools',
+    installed: true,
+    installed_version: '1.0.0',
+    instance: 'sink:spools',
+    requests_known: true,
+    permissions: ['observe'],
+  };
+  const access = (call: Call) => {
+    const { object_id: kind } = JSON.parse(call.body ?? '{}') as {
+      object_id: string;
+    };
+
+    return json(200, {
+      allowed: allowed.includes(kind),
+      actions: [],
+      authorization_epoch: 1,
+    });
+  };
+  const ctx = await open(
+    new SlotRegistry(),
+    [
+      {
+        ...instance,
+        ui: undefined,
+        module: {
+          ...instance.module,
+          asked: {
+            permissions: ['observe'],
+            listen: [
+              { name: 'syslog', network: 'udp', port: 5514, why: 'logs' },
+            ],
+          },
+        },
+      },
+    ],
+    { namespace: NAMESPACE, tab: 'ports' },
+    {
+      'GET /api/v1/modules/index': json(200, { items: [offer] }),
+      'POST /api/v1/access/check': access,
+    },
+  );
+  await ctx.moduleCatalogue.load();
 };
 
 describe('the page of one extension', () => {
@@ -138,7 +202,7 @@ describe('the page of one extension', () => {
       .element(page.getByText('Blocked by a constraint'))
       .toBeVisible();
     await expect
-      .element(page.getByText('Required by these installed extensions:'))
+      .element(page.getByText('Required by these installed extensions'))
       .toBeVisible();
     await expect
       .element(page.getByRole('button', { name: 'Remove' }))
@@ -208,6 +272,44 @@ describe('the page of one extension', () => {
     expect(document.body.textContent).not.toContain('config.yaml');
   });
 
+  // Updating and saving ports install a release, which takes an organization
+  // administrator whatever kind the person manages.
+  it('greys update and locks the ports for a kind manager who is no organization administrator', async () => {
+    await openUpdate(['sink']);
+
+    await expect
+      .element(page.getByRole('button', { name: /Update to 2.0.0/u }))
+      .toBeDisabled();
+    await expect.element(page.getByText(INSTALL_LOCKED)).toBeVisible();
+    await expect
+      .element(
+        page
+          .getByRole('tabpanel')
+          .getByText(
+            /Only an organization administrator can change the ports/u,
+          ),
+      )
+      .toBeVisible();
+  });
+
+  // A person who may not configure the kind is offered no update at all, so
+  // nothing explains a button that is not there.
+  it('says nothing about updating to a person who may not configure the kind', async () => {
+    await openUpdate([]);
+
+    await expect
+      .element(
+        page
+          .getByRole('tabpanel')
+          .getByText('You may not change this extension.'),
+      )
+      .toBeVisible();
+    expect(
+      page.getByRole('button', { name: /Update to/u }).elements(),
+    ).toHaveLength(0);
+    expect(document.querySelector('[data-part="update-locked"]')).toBeNull();
+  });
+
   // Saving a port installs the release again, which the server refuses while
   // modules are off, so the tab says why instead of pointing at module add.
   it('locks the ports of an installed module while modules are off', async () => {
@@ -272,7 +374,7 @@ describe('the page of one extension', () => {
     await ctx.settings.read();
 
     await expect
-      .element(page.getByRole('tabpanel').getByText('shelf'))
+      .element(page.getByRole('tabpanel').getByText('Shelf'))
       .toBeVisible();
     expect(
       document
@@ -297,6 +399,143 @@ describe('the page of one extension', () => {
     await expect.element(page.getByTestId('plain-pane')).toBeInTheDocument();
   });
 
+  it('opens on a pane of the module, the first of its tabs', async () => {
+    const registry = new SlotRegistry();
+    registry.declare(NAMESPACE, contributes);
+    registry.registerSection(NAMESPACE, 'settings', 'spools', PlainPane);
+
+    await open(registry, [instance], { namespace: NAMESPACE });
+
+    await expect.element(page.getByTestId('plain-pane')).toBeInTheDocument();
+    const tabs = page.getByRole('tab').elements();
+    expect(tabs[0]?.textContent).toContain('Spool shelves');
+  });
+
+  it('opens on the pane its manifest declares before the app reads the manifests', async () => {
+    await open(new SlotRegistry(), [instance], { namespace: NAMESPACE });
+
+    const tabs = page.getByRole('tab').elements();
+    expect(tabs[0]?.textContent).toContain('Spool shelves');
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('opens on Settings before its panes for a module that declares settings', async () => {
+    const registry = new SlotRegistry();
+    registry.declare(NAMESPACE, contributes);
+    registry.registerSection(NAMESPACE, 'settings', 'spools', PlainPane);
+
+    await open(
+      registry,
+      [
+        {
+          ...instance,
+          config: { shelf: 5 },
+          module: {
+            ...instance.module,
+            options: [{ key: 'shelf', type: 'int', default: 1, doc: 'Shelf' }],
+          },
+        },
+      ],
+      { namespace: NAMESPACE },
+    );
+
+    await expect
+      .element(page.getByRole('tab', { name: 'Spool shelves' }))
+      .toBeVisible();
+    const tabs = page.getByRole('tab').elements();
+    expect(tabs[0]?.textContent).toContain('Settings');
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(tabs[1]?.textContent).toContain('Spool shelves');
+  });
+
+  it('draws what the module said about a setting: its title and the value in use', async () => {
+    const registry = new SlotRegistry();
+    registry.declare(NAMESPACE, contributes);
+    registry.registerSection(NAMESPACE, 'settings', 'spools', PlainPane);
+    registry.describeSetting(NAMESPACE, 'shelf', {
+      title: 'Shelf address',
+      placeholder: () => Promise.resolve('192.168.1.20'),
+    });
+
+    await open(
+      registry,
+      [
+        {
+          ...instance,
+          config: {},
+          module: {
+            ...instance.module,
+            options: [{ key: 'shelf', type: 'string', default: '', doc: '' }],
+          },
+        },
+      ],
+      { namespace: NAMESPACE },
+    );
+
+    const field = page.getByLabelText('Shelf address');
+    await expect.element(field).toHaveAttribute('placeholder', '192.168.1.20');
+  });
+
+  it('keeps the manifest default when the module gives no value in use', async () => {
+    const registry = new SlotRegistry();
+    registry.describeSetting(NAMESPACE, 'shelf', {
+      placeholder: () => Promise.reject(new Error('offline')),
+    });
+    registry.describeSetting(NAMESPACE, 'label', {
+      placeholder: () => Promise.resolve(undefined),
+    });
+
+    await open(
+      registry,
+      [
+        {
+          ...instance,
+          config: {},
+          module: {
+            ...instance.module,
+            options: [
+              { key: 'shelf', type: 'string', default: 'A1', doc: '' },
+              { key: 'label', type: 'string', default: 'Spools', doc: '' },
+            ],
+          },
+        },
+      ],
+      { namespace: NAMESPACE },
+    );
+
+    await expect
+      .element(page.getByLabelText('Shelf'))
+      .toHaveAttribute('placeholder', 'A1');
+    await expect
+      .element(page.getByLabelText('Label'))
+      .toHaveAttribute('placeholder', 'Spools');
+  });
+
+  it('opens on no pane of a module the app refused', async () => {
+    const registry = new SlotRegistry();
+    registry.refuse({ namespace: NAMESPACE, reason: 'threw', detail: 'boom' });
+
+    await open(registry, [instance], { namespace: NAMESPACE });
+
+    await expect.element(page.getByRole('tab').first()).toBeVisible();
+    expect(
+      page.getByRole('tab', { name: 'Spool shelves' }).elements(),
+    ).toHaveLength(0);
+  });
+
+  it('opens on no pane the module hides itself', async () => {
+    await open(
+      new SlotRegistry(),
+      [{ ...instance, ui: { ...instance.ui, hidden: ['settings/spools'] } }],
+      { namespace: NAMESPACE },
+    );
+
+    await expect.element(page.getByRole('tab').first()).toBeVisible();
+    expect(
+      page.getByRole('tab', { name: 'Spool shelves' }).elements(),
+    ).toHaveLength(0);
+  });
+
   it('has a Dependencies tab for an installed module that depends on nothing', async () => {
     await open(new SlotRegistry(), [instance], { namespace: NAMESPACE });
 
@@ -312,9 +551,9 @@ describe('the page of one extension', () => {
     });
 
     await expect
-      .element(page.getByText('What the install granted:'))
+      .element(page.getByText('What the install granted.'))
       .toBeVisible();
-    await expect.element(page.getByText(/observe/u)).toBeVisible();
+    await expect.element(page.getByText(/observe/iu)).toBeVisible();
   });
 
   it('says so when no such extension is installed', async () => {
@@ -416,7 +655,7 @@ describe('the page of one extension', () => {
     ).toBe(false);
     expect(ctx.moduleCatalogue.writeConflict).toBe(true);
 
-    await expect.element(page.getByLabelText('shelf_size')).toBeVisible();
+    await expect.element(page.getByLabelText('Shelf size')).toBeVisible();
     expect(
       page.getByText(/This extension changed meanwhile/u).elements(),
     ).toHaveLength(0);
@@ -456,7 +695,7 @@ describe('the page of one extension', () => {
       props: { registry: new SlotRegistry(), screen: ExtensionDetail, ctx },
     });
 
-    await page.getByLabelText('shelf_size').fill('9');
+    await page.getByLabelText('Shelf size').fill('9');
     items = [{ ...withOptions(2), config: { shelf_size: 10 } }];
     await modules.load();
     await page.getByRole('button', { name: 'Save' }).click();
@@ -466,7 +705,66 @@ describe('the page of one extension', () => {
     await expect
       .element(page.getByText(/This extension changed meanwhile/u))
       .toBeVisible();
-    await expect.element(page.getByLabelText('shelf_size')).toHaveValue('9');
+    await expect.element(page.getByLabelText('Shelf size')).toHaveValue('9');
+  });
+
+  it('changes the largest upload of a staged route on its own tab', async () => {
+    const upload = { method: 'PUT', path: '/files/{name}', max_mib: 1024 };
+    const puts: Call[] = [];
+    await open(
+      new SlotRegistry(),
+      [
+        {
+          ...instance,
+          ui: undefined,
+          version: 1,
+          config: {},
+          staged_routes: [upload],
+          module: {
+            ...instance.module,
+            asked: { permissions: ['observe'], staged_routes: [upload] },
+          },
+        },
+      ],
+      { namespace: NAMESPACE, tab: 'uploads' },
+      {
+        'PUT /api/v1/resources/sink/spools': (call) => {
+          puts.push(call);
+          return json(200, { ...instance, staged_routes: [upload] });
+        },
+      },
+    );
+
+    const field = page.getByRole('spinbutton', {
+      name: 'Largest upload on PUT /files/{name}',
+    });
+    await expect
+      .element(page.getByRole('tab', { name: 'Uploads' }))
+      .toBeVisible();
+    await expect.element(field).toHaveValue(1024);
+
+    await field.fill('2048');
+    await page.getByRole('button', { name: 'Save the limits' }).click();
+
+    await expect.poll(() => puts.length).toBe(1);
+    expect(puts[0]?.ifMatch).toBe('"1"');
+    expect(
+      (JSON.parse(puts[0]?.body ?? '{}') as { staged_routes: unknown })
+        .staged_routes,
+    ).toEqual([{ ...upload, max_mib: 2048 }]);
+  });
+
+  it('has no Uploads tab for a module with no staged route', async () => {
+    await open(new SlotRegistry(), [{ ...instance, ui: undefined }], {
+      namespace: NAMESPACE,
+    });
+
+    await expect
+      .element(page.getByRole('tab', { name: 'Permissions' }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('tab', { name: 'Uploads' }))
+      .not.toBeInTheDocument();
   });
 
   describe('where it shows', () => {
@@ -698,5 +996,128 @@ describe("a service module's history and restart", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('the bundles the page of one extension imports', () => {
+  it('imports the bundle of that extension and no other', async () => {
+    const other = {
+      ...instance,
+      name: 'reader',
+      namespace: 'com.github.aux.acme.reader',
+      uid: 'uid-reader',
+      ui: {
+        ...instance.ui,
+        entry_url: '/api/v1/modules/com.github.aux.acme.reader/ui/ui/index.js',
+      },
+    };
+    const items = [instance, other];
+    const { client } = stubClient({
+      'GET /api/v1/resources': json(200, { items }),
+      'GET /api/v1/principal': json(200, { principal: 'user:demo' }),
+    });
+    const modules = new Modules(client);
+    await modules.load();
+    const registry = new SlotRegistry();
+    const importModule = vi.fn((url: string) =>
+      Promise.resolve(url === '' ? { default: undefined } : {}),
+    );
+    const loader = createModuleLoader({
+      client,
+      registry,
+      fleet: new Fleet(client),
+      importModule,
+      storage: null,
+      readCatalogue: () => Promise.resolve(undefined),
+    });
+
+    await render(WithSlots, {
+      props: {
+        registry,
+        loader,
+        screen: ExtensionDetail,
+        ctx: appContext(
+          {
+            'GET /api/v1/modules/index': json(200, { items: [] }),
+            'GET /api/v1/devices': json(200, { items: [] }),
+          },
+          { modules, params: { namespace: NAMESPACE, tab: 'spools' } },
+        ),
+      },
+    });
+
+    await expect.poll(() => importModule.mock.calls.length).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const urls = importModule.mock.calls.map(([url]) => url);
+    expect(urls.every((url) => url.includes(`/modules/${NAMESPACE}/`))).toBe(
+      true,
+    );
+  });
+
+  it('imports the bundle of the extension the address names after it changes', async () => {
+    const OTHER = 'com.github.aux.acme.reader';
+    const other = {
+      ...instance,
+      name: 'reader',
+      namespace: OTHER,
+      uid: 'uid-reader',
+      ui: {
+        ...instance.ui,
+        entry_url: `/api/v1/modules/${OTHER}/ui/ui/index.js`,
+      },
+    };
+    const { client } = stubClient({
+      'GET /api/v1/resources': json(200, { items: [instance, other] }),
+      'GET /api/v1/principal': json(200, { principal: 'user:demo' }),
+    });
+    const modules = new Modules(client);
+    await modules.load();
+    const registry = new SlotRegistry();
+    const importModule = vi.fn((url: string) =>
+      Promise.resolve(url === '' ? { default: undefined } : {}),
+    );
+    const loader = createModuleLoader({
+      client,
+      registry,
+      fleet: new Fleet(client),
+      importModule,
+      storage: null,
+      readCatalogue: () => Promise.resolve(undefined),
+    });
+    const routes = {
+      'GET /api/v1/modules/index': json(200, { items: [] }),
+      'GET /api/v1/devices': json(200, { items: [] }),
+    };
+    const showing = (namespace: string) =>
+      appContext(routes, {
+        modules,
+        params: { namespace, tab: 'permissions' },
+      });
+    const imported = (namespace: string) =>
+      importModule.mock.calls.some(([url]) =>
+        url.includes(`/modules/${namespace}/`),
+      );
+
+    const view = await render(WithSlots, {
+      props: {
+        registry,
+        loader,
+        screen: ExtensionDetail,
+        ctx: showing(NAMESPACE),
+      },
+    });
+    await expect.poll(() => imported(NAMESPACE)).toBe(true);
+    expect(imported(OTHER)).toBe(false);
+
+    const next = showing(OTHER);
+    await view.rerender({
+      registry,
+      loader,
+      screen: ExtensionDetail,
+      ctx: next,
+    });
+
+    await expect.poll(() => imported(OTHER)).toBe(true);
+    await expect.poll(() => next.moduleCatalogue.whyOf(OTHER)).toBeDefined();
   });
 });

@@ -6,6 +6,7 @@ package resourcehost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/busapi"
 	"github.com/prusa3d/prusa-connect/sdk/cameraapi"
 	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
+	"github.com/prusa3d/prusa-connect/sdk/driverwire"
 	"github.com/prusa3d/prusa-connect/sdk/extension"
 	"github.com/prusa3d/prusa-connect/sdk/stateapi"
 	"github.com/prusa3d/prusa-connect/sdk/storageapi"
@@ -128,6 +130,11 @@ type Config struct {
 	// not served.
 	People People
 
+	// FreeSpace answers the bytes free on the filesystem that holds path. The
+	// host refuses a staged body the data directory has no room for. Nil
+	// checks no room.
+	FreeSpace func(path string) (int64, error)
+
 	// Feed binds one module instance to the event stream it may observe, as
 	// the person it is serving or as itself, on the rule Fleet states. It is
 	// the subscription half of sdk/busapi, and it is a hub subscription like
@@ -165,6 +172,12 @@ type Config struct {
 	// and no type declares them, so the check against a type's declared
 	// options gets them here. Nil is a host that reads none.
 	HostKeys func(ref.Kind) []extension.Option
+
+	// Refuse is the caller's check of a declaration of a type compiled into
+	// this binary, made before the type is built, so nothing is created on
+	// disk for a declaration it refuses. An error keeps the instance in
+	// failed, and a retry does not repeat it. Nil checks nothing.
+	Refuse func(ctx context.Context, instance ref.Ref, typeName string, config json.RawMessage) error
 
 	// Beside is the patterns a deployment mounted next to the API, as
 	// httpapi.PatternsOf renders them: a frozen device wire, a connector
@@ -246,6 +259,14 @@ type Host struct {
 
 	mu      sync.Mutex
 	running map[ref.Ref]*instance
+	// drivers is the host's side of each driver module, by instance. It
+	// outlives the module's processes, so a restarted module meets the same
+	// one (ADR-20261123-sat).
+	drivers map[ref.Ref]*driverwire.Client
+	// printing names the printers of a driver module that hold a print, and
+	// holds is the planned step of each module that waits for them to finish.
+	printing func(instance ref.Ref) []string
+	holds    map[ref.Ref]*resource.Step
 	// cameraTypes is the camera types the installed modules offer, as the
 	// last reconcile declared them.
 	cameraTypes map[string]resource.ModuleCameraType
@@ -270,6 +291,12 @@ type Host struct {
 	// principal the module names in a call back to the host is checked
 	// against it.
 	flights flights
+
+	// staging counts the staged bodies each instance holds on disk now.
+	staging stagingSlots
+	// swept is each instance whose staged/ this process has emptied, under
+	// mu. It is nil until the first sweep.
+	swept map[ref.Ref]struct{}
 
 	// absent counts each instance's questions about people it is not serving.
 	absent absentBudgets
@@ -329,6 +356,7 @@ func New(cfg Config) (*Host, error) {
 		cycles:   map[ref.Ref]string{},
 		serving:  map[ref.Ref]bool{},
 		memory:   map[ref.Ref]*memoryWatch{},
+		drivers:  map[ref.Ref]*driverwire.Client{},
 	}, nil
 }
 
@@ -440,6 +468,10 @@ func (h *Host) carryOut(ctx context.Context, plan resource.Plan) error {
 // instance. Restart asks the supervisor for a restart. Replace is a stop and a
 // start, because a different type cannot inherit the old instance's identity.
 func (h *Host) step(ctx context.Context, step resource.Step) error {
+	if h.held(step) {
+		return nil
+	}
+
 	switch step.Outcome {
 	case resource.OutcomeStart:
 		return h.start(ctx, step.Desired)

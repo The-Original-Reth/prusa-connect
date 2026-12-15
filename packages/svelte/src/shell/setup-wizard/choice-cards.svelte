@@ -47,7 +47,7 @@
       class={[
         'flex cursor-pointer items-start gap-4 rounded-md border p-4 transition-colors motion-reduce:transition-none',
         checked
-          ? 'border-selected bg-selected/10'
+          ? 'border-control-on bg-selected/10 ring-1 ring-control-on'
           : 'border-border hover:border-primary/60 hover:bg-accent',
       ]}
     >

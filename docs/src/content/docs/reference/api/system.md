@@ -564,7 +564,7 @@ The server answers `200`:
 
 `GET /api/v1/ui`. How this deployment's web app looks.
 
-Reports the name, the fallback language, the theme and the brand file this server's own page draws with, and whether that page is served here at all. It takes no credential, because the page reads it before it paints and before anybody has signed in. It names no account, no printer and no module. It does say whether a new printer waits for a person's approval, which anybody who can reach the printer port learns anyway.
+Reports the name, the fallback language and the theme this server's own page draws with, and whether that page is served here at all. It takes no credential, because the page reads it before it paints and before anybody has signed in. It names no account, no printer and no module. It does say whether a new printer waits for a person's approval, which anybody who can reach the printer port learns anyway.
 
 - credential: none, the request is sent without a token. The client method is `getUiSettings`
 - request body: none
@@ -590,13 +590,56 @@ The server answers `200`:
   "default_language": "en",
   "diagnostics": true,
   "enabled": true,
+  "max_upload_bytes": 209715200,
   "modules": true,
+  "printer_address": "http://192.168.1.10:8080",
   "printer_admission": "approval",
   "printer_custom_ca": false,
-  "skin": "default",
   "theme": "system",
   "title": "Prusa Connect",
   "upgrades": true
+}
+```
+
+### `list-allowed-origins` {#list-allowed-origins}
+
+`GET /api/v1/allowed-origins`. The browser origins that may call this API.
+
+Every origin a page may call this API from, other than this server's own, with where each comes from: core.api.allowed_origins in the configuration file, the list stored through set-allowed-origins, and each extension that is switched on and was granted an origin. It takes view_resource on the link resource kind, which every org viewer holds.
+
+- credential: bearer token. The client method is `listAllowedOrigins`
+- request body: none
+- response `200`: OK, `application/json` (`AllowedOriginsOutputBody`)
+- errors: `401`, `403`, `500`, each a [problem document](../../error-codes.md)
+
+#### Sample {#sample-list-allowed-origins}
+
+```sh
+curl "http://127.0.0.1:8080/api/v1/allowed-origins" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```ts
+await client.listAllowedOrigins();
+```
+
+The server answers `200`:
+
+```json
+{
+  "items": [
+    {
+      "origin": "https://dashboard.workshop.example",
+      "source": "settings"
+    },
+    {
+      "extension": "com.github.acme.slicer",
+      "origin": "https://slicer.example",
+      "source": "extension",
+      "title": "Web slicer"
+    }
+  ],
+  "version": "3eef3b532c284ff2"
 }
 ```
 
@@ -844,6 +887,66 @@ Schedules offline restoration after database shutdown. The server restarts with 
 - errors: `401`, `403`, `404`, `409`, `422`, `500`, each a [problem document](../../error-codes.md)
 
 This operation has no sample: 202. Restoration is the operation and a fresh listing describes the retained backup.
+
+### `set-allowed-origins` {#set-allowed-origins}
+
+`PUT /api/v1/allowed-origins`. Replace the stored list of browser origins that may call this API.
+
+Stores the list in the machine-owned file and applies it at once, with no restart. The server answers a page from a stored origin as it answers one from core.api.allowed_origins: it echoes the origin and lets the browser send the credential. The list is added to the configuration file's and to the origins of the extensions that are switched on, and it changes neither. An origin from one of those is not removed here: edit the file, or switch the extension off. It takes the version last read in If-Match, so a change another person stored in the meantime is refused and not written over. It takes the admin role on the organization, because an allowed origin acts with the rights of whoever opens its page.
+
+| parameter | in | type | required | description |
+|---|---|---|---|---|
+| `If-Match` | header | `string` | no | The version of the settings list last read, quotes included. A write whose version is not the stored list's is refused, so a change another person made in the meantime is not written over. |
+
+- credential: bearer token. The client method is `setAllowedOrigins`
+- request body: `application/json` (`SetAllowedOriginsInputBody`), required
+- response `200`: OK, `application/json` (`AllowedOriginsOutputBody`)
+- errors: `401`, `403`, `404`, `412`, `422`, `428`, `500`, each a [problem document](../../error-codes.md)
+
+#### Sample {#sample-set-allowed-origins}
+
+```sh
+curl -X PUT "http://127.0.0.1:8080/api/v1/allowed-origins" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "If-Match: \"3eef3b532c284ff2\"" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "origins": [
+      "https://dashboard.workshop.example"
+    ]
+  }'
+```
+
+```ts
+await client.setAllowedOrigins({
+  header: { "If-Match": "\"3eef3b532c284ff2\"" },
+  body: {
+    origins: [
+      "https://dashboard.workshop.example",
+    ],
+  },
+});
+```
+
+The server answers `200`:
+
+```json
+{
+  "items": [
+    {
+      "origin": "https://dashboard.workshop.example",
+      "source": "settings"
+    },
+    {
+      "extension": "com.github.acme.slicer",
+      "origin": "https://slicer.example",
+      "source": "extension",
+      "title": "Web slicer"
+    }
+  ],
+  "version": "3eef3b532c284ff2"
+}
+```
 
 ### `stage-server-upgrade` {#stage-server-upgrade}
 

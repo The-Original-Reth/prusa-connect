@@ -177,12 +177,16 @@ export const printFile = async (
     path: { device_id: request.deviceId },
     body:
       request.storage === undefined
-        ? { path: request.path }
+        ? {
+            path: request.path,
+            ...(request.size === undefined ? {} : { size: request.size }),
+          }
         : {
             path: request.path,
             source: request.source ?? '',
             storage: request.storage,
             ...(request.replace === true ? { replace: true } : {}),
+            ...(request.keepBoth === true ? { keep_both: true } : {}),
           },
   });
 

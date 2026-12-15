@@ -78,7 +78,7 @@ func TestTheAccountCommandsOpenTheStoreAtThePasswordSettings(t *testing.T) {
 	}, "\n")
 	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 
-	opened, closeHost, err := openAccountsFor(t.Context(), path, false)
+	opened, closeHost, err := openAccountsFor(t.Context(), path, createsDatabase)
 	require.NoError(t, err)
 
 	require.Equal(t, 2, opened.store.HashesAtOnce())

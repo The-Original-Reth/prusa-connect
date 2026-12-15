@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -112,14 +113,36 @@ func TestSettingsThisBuildCannotRunOnStopTheNode(t *testing.T) {
 	}
 }
 
-// TestWhoACallFromAboveRunsAs: with command_principal "self" the host checks
-// the permissions of this module, so principalOf returns the empty principal.
-// Only "node" and "self" reach principalOf.
-func TestWhoACallFromAboveRunsAs(t *testing.T) {
+// TestWhoACommandRunsAs: a call from a node above this server runs as the
+// server directly above it. A call from the node of this server itself runs
+// as this module, and so does every call with command_principal "self". Only
+// "node" and "self" reach principalOf.
+func TestWhoACommandRunsAs(t *testing.T) {
 	t.Parallel()
 
-	if held := principalOf(Config{CommandPrincipal: PrincipalSelf}, nil)(); held != "" {
-		t.Errorf("with self the principal is %q, want the empty one", held)
+	type row struct {
+		Mode   string
+		Here   fractal.NodePath
+		Caller fractal.NodePath
+	}
+
+	want := map[row]string{
+		{PrincipalNode, "hq/brno", "hq"}:      "node:hq",
+		{PrincipalNode, "hq/a/brno", "hq"}:    "node:a",
+		{PrincipalNode, "hq/brno", "hq/brno"}: "",
+		{PrincipalNode, "hq", "hq"}:           "",
+		{PrincipalNode, "hq/brno", ""}:        "node:hq",
+		{PrincipalSelf, "hq/brno", "hq"}:      "",
+		{PrincipalSelf, "hq/brno", "hq/brno"}: "",
+	}
+
+	got := map[row]string{}
+	for one := range want {
+		got[one] = principalOf(Config{CommandPrincipal: one.Mode}, pathOf(one.Here))(one.Caller)
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the principals are %v, want %v", got, want)
 	}
 
 	// A value the host would deny every command for is refused at the start,

@@ -1,6 +1,18 @@
 <!-- One printer, and everything this product knows about it. -->
 <script lang="ts">
+  import ArchiveIcon from '@lucide/svelte/icons/archive';
+  import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
+  import CameraIcon from '@lucide/svelte/icons/camera';
+  import FolderIcon from '@lucide/svelte/icons/folder';
   import HammerIcon from '@lucide/svelte/icons/hammer';
+  import HistoryIcon from '@lucide/svelte/icons/history';
+  import InfoIcon from '@lucide/svelte/icons/info';
+  import LayersIcon from '@lucide/svelte/icons/layers';
+  import ListIcon from '@lucide/svelte/icons/list';
+  import PlusIcon from '@lucide/svelte/icons/plus';
+  import PuzzleIcon from '@lucide/svelte/icons/puzzle';
+  import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
+  import VideoIcon from '@lucide/svelte/icons/video';
 
   import { faultOf } from '../../data';
   import {
@@ -12,6 +24,7 @@
   import { describeFault, t } from '../../i18n';
   import {
     Badge,
+    Button,
     Card,
     CardContent,
     DetailHeader,
@@ -32,6 +45,7 @@
   import { mayAdminister } from './info/permission';
   import PrinterRename from './info/printer-rename.svelte';
   import PrinterSwitcher from './printer-switcher.svelte';
+  import FilamentPositions from './filament-positions.svelte';
   import TelemetryChips from './telemetry-chips.svelte';
   import { PRINTER_DETAIL_TABS } from './types';
   import type { PrinterDetailScreenProps, PrinterDetailTabId } from './types';
@@ -48,12 +62,15 @@
     onTabChange,
     panels,
     moduleTabs,
+    filamentPositions,
     actions,
     prompt,
+    belowHeader,
     fault,
     loading = false,
     administration,
     printersHref,
+    fleetLinks,
   }: PrinterDetailScreenProps = $props();
 
   // The path always names the printer.
@@ -78,15 +95,33 @@
     fault === undefined ? undefined : describeFault(fault),
   );
 
-  const label: Record<PrinterDetailTabId, string> = $derived({
+  // Controls holds the printer commands, so `commands` is never a tab of its
+  // own. It stays an id the host can ask for: it opens Controls with its
+  // Advanced part requested.
+  type ShownTabId = Exclude<PrinterDetailTabId, 'commands'>;
+
+  const label: Record<ShownTabId, string> = $derived({
     status: t('printerDetail.tab.status'),
     controls: t('printerDetail.tab.controls'),
     files: t('printerDetail.tab.files'),
     cameras: t('printerDetail.tab.cameras'),
     info: t('printerDetail.tab.info'),
     history: t('printerDetail.tab.history'),
-    commands: t('printerDetail.tab.commands'),
   });
+
+  const icons: Record<ShownTabId, DetailTab['icon']> = {
+    status: CameraIcon,
+    controls: SlidersHorizontalIcon,
+    files: FolderIcon,
+    cameras: VideoIcon,
+    info: InfoIcon,
+    history: HistoryIcon,
+  };
+  const moduleIcons = new Map<string, DetailTab['icon']>([
+    ['tools', LayersIcon],
+    ['logs', ListIcon],
+    ['queue', CalendarClockIcon],
+  ]);
 
   // A retired printer's page is its record: no tab sends a command to it.
   const retired = $derived(device?.retired);
@@ -94,23 +129,36 @@
 
   const tabs: DetailTab[] = $derived([
     ...PRINTER_DETAIL_TABS.filter(
-      (id) =>
+      (id): id is ShownTabId =>
         (retired === undefined || RETIRED_TABS.includes(id)) &&
         // The Cameras tab is drawn only where the page hands it a panel: a
         // tab that would only say this build draws nothing is left out.
-        (id !== 'cameras' || panels?.cameras !== undefined),
+        (id !== 'cameras' || panels?.cameras !== undefined) &&
+        id !== 'commands',
     ).map((id) => ({
       id,
       label: label[id],
+      icon: icons[id],
       panel: panels?.[id],
     })),
-    ...(retired === undefined ? (moduleTabs ?? []) : []),
+    ...(retired === undefined
+      ? (moduleTabs ?? []).map((row) => ({
+          ...row,
+          icon:
+            row.icon ??
+            moduleIcons.get(row.id.slice(row.id.lastIndexOf('.') + 1)) ??
+            PuzzleIcon,
+        }))
+      : []),
   ]);
-  const active = $derived(
-    retired !== undefined && !RETIRED_TABS.includes(tab as PrinterDetailTabId)
-      ? 'history'
-      : tab,
-  );
+  const active = $derived.by(() => {
+    if (
+      retired !== undefined &&
+      !RETIRED_TABS.includes(tab as PrinterDetailTabId)
+    )
+      return 'history';
+    return tab === 'commands' ? 'controls' : tab;
+  });
 
   const admin = $derived(
     device !== undefined && retired === undefined && mayAdminister(device)
@@ -130,11 +178,32 @@
   });
 </script>
 
-<div class="mx-auto flex w-full max-w-7xl flex-col gap-6">
-  <PageTrail
-    trail={[{ label: t('printerDetail.printers'), href: printersHref }]}
-    page={name}
-  />
+<div class="printer-detail mx-auto flex w-full max-w-7xl flex-col gap-6">
+  {#if fleetLinks}
+    <div class="flex flex-wrap items-center justify-end gap-2">
+      <Button variant="secondary" size="sm">
+        {#snippet child({ props })}
+          <a {...props} href={fleetLinks.retiredHref}>
+            <ArchiveIcon aria-hidden="true" />
+            {t('printers.retired.only')}
+          </a>
+        {/snippet}
+      </Button>
+      <Button variant="secondary" size="sm">
+        {#snippet child({ props })}
+          <a {...props} href={fleetLinks.addHref}>
+            <PlusIcon aria-hidden="true" />
+            {t('printers.add')}
+          </a>
+        {/snippet}
+      </Button>
+    </div>
+  {:else}
+    <PageTrail
+      trail={[{ label: t('printerDetail.printers'), href: printersHref }]}
+      page={name}
+    />
+  {/if}
 
   {#if pair && device}
     <PrinterSwitcher
@@ -174,7 +243,11 @@
 
     {#if prompt}{@render prompt()}{/if}
 
+    {#if belowHeader && !retired}{@render belowHeader()}{/if}
+
     <DetailTabs
+      class={device && !retired ? 'mt-section-gap' : undefined}
+      segmented
       {tabs}
       {active}
       onChange={(id: string) => onTabChange(id)}
@@ -217,6 +290,17 @@
 {#snippet meta()}
   {#if device && !retired}
     <TelemetryChips {telemetry} {device} {commands} />
+    {#key device.id}
+      {@const shown = device}
+      {#snippet defaultPositions()}
+        <FilamentPositions device={shown} {telemetry} />
+      {/snippet}
+      {#if filamentPositions}
+        {@render filamentPositions(defaultPositions)}
+      {:else}
+        {@render defaultPositions()}
+      {/if}
+    {/key}
   {/if}
 {/snippet}
 
@@ -232,3 +316,41 @@
     </CardContent>
   </Card>
 {/snippet}
+
+<style lang="postcss">
+  @reference '../../styles/index.css';
+
+  .printer-detail
+    :global(
+      [data-slot='tabs-content']
+        [data-slot='card']:not([data-slot='card'] [data-slot='card'])
+    ) {
+    @apply py-0 @[24rem]/card:py-0;
+
+    > :global(:is([data-slot='card-header'], [data-slot='card-content'])) {
+      @apply px-panel-padding-mobile @lg/card:px-panel-padding;
+    }
+
+    > :global([data-slot='card-content'][data-part='camera-body']) {
+      @apply @max-lg/card:px-2;
+    }
+
+    > :global(
+      :is([data-slot='card-header'], [data-slot='card-content']):first-child
+    ) {
+      @apply pt-section-block;
+    }
+
+    > :global([data-slot='card-content']:last-child) {
+      @apply pb-panel-padding-mobile @lg/card:pb-panel-padding;
+    }
+
+    > :global([data-slot='card-header'][data-part='camera-header']) {
+      @apply @max-lg/card:p-2;
+    }
+
+    > :global([data-slot='card-content'][data-part='camera-body']:last-child) {
+      @apply @max-lg/card:pb-2;
+    }
+  }
+</style>

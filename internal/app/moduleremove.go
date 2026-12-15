@@ -115,8 +115,11 @@ func removeModule(
 // reaches, is carried in the plan and reported. It is not refused: a removal
 // refused here would leave the files, the declaration and every grant that
 // could be planned, with nothing left to act on them.
+//
+// It reads the plan's grants and its unplanned permissions and never its apart
+// list, so the camera types that decide only apart are not worked out here.
 func declaredGrants(declared resource.Declaration) moduleGrantPlan {
-	plan, err := planModuleGrants(declared.Ref, declaredPermissions(declared))
+	plan, err := planModuleGrants(declared.Ref, declaredPermissions(declared), false)
 	if err != nil {
 		return moduleGrantPlan{unplanned: []unplannedPermission{{
 			name: declared.Ref.String(),

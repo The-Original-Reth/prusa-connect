@@ -2,9 +2,10 @@
 // tree on the tools page.
 import type { EventSubscription, StreamEvent } from '@prusa/connect';
 
-import { type TelemetryPoint } from '../domain';
+import { type JobObject, type TelemetryPoint } from '../domain';
 import { type DataFault, faultOf } from './fault';
 import {
+  jobObjectsSampleOf,
   sampleOf,
   TELEMETRY_EVENTS,
   type TelemetryClient,
@@ -52,10 +53,10 @@ const instantOf = (event: StreamEvent): number => {
  * A shared store, so a class (svelte-5.md). The client comes in through the
  * constructor, which lets a test pass a fake.
  *
- * One store per printer. The fleet store subscribes to six event types and
- * telemetry is not one of them: a fleet of four hundred printers reports
- * several times a second, and the fleet list draws none of it. This store
- * subscribes for one printer, so the cost is one subscription per open page.
+ * One store per printer. The fleet store keeps only the few readings a card
+ * draws, and writes its heaters once per stream window, because a fleet of four
+ * hundred printers reports several times a second. This store keeps every
+ * path of one printer, so the cost is one subscription per open page.
  *
  * The map and each history are `$state.raw` and are replaced whole, so a frame
  * is one recomputation for the readers of that map and not one per path
@@ -69,6 +70,7 @@ export class LiveTelemetry {
 
   #values = $state.raw<Readonly<Record<string, TelemetryReading>>>({});
   #series = $state.raw<Readonly<Record<string, readonly TelemetryPoint[]>>>({});
+  #jobObjects = $state.raw<readonly JobObject[] | null | undefined>(undefined);
   #error = $state<DataFault | undefined>(undefined);
   #frames = $state(0);
   #subscription: EventSubscription | undefined;
@@ -125,6 +127,15 @@ export class LiveTelemetry {
     return this.#values[path]?.value;
   }
 
+  /**
+   * The newest objects of the print the machine can cancel, null for a print
+   * it has said nothing about, and undefined before the first frame. They are
+   * kept apart from `values`, which holds the scalars a table draws.
+   */
+  get jobObjects(): readonly JobObject[] | null | undefined {
+    return this.#jobObjects;
+  }
+
   /** The recent numeric points at one path, oldest first. */
   points(path: string): readonly TelemetryPoint[] {
     return this.#series[path] ?? [];
@@ -156,8 +167,26 @@ export class LiveTelemetry {
    * A frame about another printer is ignored.
    */
   apply(event: StreamEvent): void {
+    const objects = jobObjectsSampleOf(event);
+    if (objects !== undefined) {
+      if (objects.deviceId !== this.#deviceId) return;
+      this.#jobObjects = objects.objects;
+      this.#frames += 1;
+      return;
+    }
+
     const sample = sampleOf(event);
     if (sample?.deviceId !== this.#deviceId) return;
+
+    // A null is the core removing the reading. The value goes, so nothing
+    // reads a figure the printer no longer reports; the chart keeps its points.
+    if (sample.value === null) {
+      this.#values = Object.fromEntries(
+        Object.entries(this.#values).filter(([held]) => held !== sample.path),
+      );
+      this.#frames += 1;
+      return;
+    }
 
     const at = instantOf(event);
     this.#values = {
@@ -183,6 +212,7 @@ export class LiveTelemetry {
   clear(): void {
     this.#values = {};
     this.#series = {};
+    this.#jobObjects = undefined;
     this.#frames = 0;
   }
 

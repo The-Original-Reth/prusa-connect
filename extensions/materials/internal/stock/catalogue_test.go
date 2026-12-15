@@ -47,7 +47,7 @@ func TestReplaceCatalogueSwapsEverythingAndKeepsSpools(t *testing.T) {
 			s := New(dbtest.Open(t, engine.Grant(t)), engine.Name)
 			ctx := context.Background()
 
-			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0); err != nil {
+			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -59,7 +59,7 @@ func TestReplaceCatalogueSwapsEverythingAndKeepsSpools(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			meta, unchanged, err := s.ReplaceCatalogue(ctx, snapshot("b"), t0.Add(time.Hour))
+			meta, unchanged, err := s.ReplaceCatalogue(ctx, snapshot("b"), t0.Add(time.Hour), nil)
 			if err != nil || unchanged {
 				t.Fatalf("unchanged=%v err=%v", unchanged, err)
 			}
@@ -94,7 +94,7 @@ func TestReplaceCatalogueClearsTheStagingTables(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, _, err := s.ReplaceCatalogue(context.Background(), snapshot("a"), t0); err != nil {
+			if _, _, err := s.ReplaceCatalogue(context.Background(), snapshot("a"), t0, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -117,11 +117,11 @@ func TestReplaceCatalogueWithTheSameHashChangesNothing(t *testing.T) {
 			s := New(dbtest.Open(t, engine.Grant(t)), engine.Name)
 			ctx := context.Background()
 
-			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0); err != nil {
+			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0, nil); err != nil {
 				t.Fatal(err)
 			}
 
-			meta, unchanged, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0.Add(time.Hour))
+			meta, unchanged, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0.Add(time.Hour), nil)
 			if err != nil || !unchanged || !meta.ImportedAt.Equal(t0) {
 				t.Fatalf("unchanged=%v meta=%+v err=%v", unchanged, meta, err)
 			}
@@ -137,7 +137,13 @@ func TestReplaceCatalogueNeverTrustsAnEmptyHash(t *testing.T) {
 			snap.Meta.DataHash = ""
 
 			for range 2 {
-				if _, unchanged, err := s.ReplaceCatalogue(context.Background(), snap, t0); err != nil || unchanged {
+				if _, unchanged, err := s.ReplaceCatalogue(
+					context.Background(),
+					snap,
+					t0,
+					nil,
+				); err != nil ||
+					unchanged {
 					t.Fatalf("unchanged=%v err=%v", unchanged, err)
 				}
 			}
@@ -157,7 +163,7 @@ func TestReplaceCatalogueKeepsTheFirstDuplicateAndCountsTheRest(t *testing.T) {
 			snap.Materials = append(snap.Materials, dupUUID, dupSlug)
 			snap.Skipped = 1
 
-			meta, _, err := s.ReplaceCatalogue(context.Background(), snap, t0)
+			meta, _, err := s.ReplaceCatalogue(context.Background(), snap, t0, nil)
 			if err != nil || meta.Materials != 1 || meta.Skipped != 3 {
 				t.Fatalf("meta=%+v err=%v", meta, err)
 			}
@@ -181,7 +187,7 @@ func TestReplaceCatalogueBatchesBeyondOneStatement(t *testing.T) {
 				})
 			}
 
-			meta, _, err := s.ReplaceCatalogue(context.Background(), snap, t0)
+			meta, _, err := s.ReplaceCatalogue(context.Background(), snap, t0, nil)
 			if err != nil || meta.Materials != 1204 || count(t, s, "materials") != 1204 {
 				t.Fatalf("meta=%+v err=%v", meta, err)
 			}
@@ -207,7 +213,7 @@ func TestReplaceCatalogueRollsBackOnFailure(t *testing.T) {
 				s := New(dbtest.Open(t, engine.Grant(t)), engine.Name)
 				ctx := context.Background()
 
-				if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0); err != nil {
+				if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0, nil); err != nil {
 					t.Fatal(err)
 				}
 
@@ -215,7 +221,7 @@ func TestReplaceCatalogueRollsBackOnFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if _, _, err := s.ReplaceCatalogue(ctx, snapshot("b"), t0); err == nil {
+				if _, _, err := s.ReplaceCatalogue(ctx, snapshot("b"), t0, nil); err == nil {
 					t.Fatal("want an error")
 				}
 
@@ -256,7 +262,7 @@ func TestImportRealZip(t *testing.T) {
 	lastBatch := start
 	s.betweenBatches = func() { lastBatch = time.Now() }
 
-	meta, _, err := s.ReplaceCatalogue(context.Background(), snap, start)
+	meta, _, err := s.ReplaceCatalogue(context.Background(), snap, start, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +279,7 @@ func TestAReadCompletesWhileAnImportIsBetweenBatches(t *testing.T) {
 			s := New(dbtest.Open(t, engine.Grant(t)), engine.Name)
 			ctx := context.Background()
 
-			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0); err != nil {
+			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -290,7 +296,7 @@ func TestAReadCompletesWhileAnImportIsBetweenBatches(t *testing.T) {
 				read <- err
 			}
 
-			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("b"), t0); err != nil {
+			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("b"), t0, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -300,6 +306,54 @@ func TestAReadCompletesWhileAnImportIsBetweenBatches(t *testing.T) {
 
 			if len(page.Rows) != 1 || page.Rows[0].UUID != "m-a" {
 				t.Fatalf("mid-import read saw %+v, want catalogue a", page.Rows)
+			}
+		})
+	}
+}
+
+func TestReplaceCatalogueReportsTheRowsItWrites(t *testing.T) {
+	for _, engine := range dbtest.Engines(t) {
+		t.Run(string(engine.Name), func(t *testing.T) {
+			s := New(dbtest.Open(t, engine.Grant(t)), engine.Name)
+
+			var calls [][2]int
+
+			meta, _, err := s.ReplaceCatalogue(context.Background(), snapshot("a"), t0, func(done, total int) {
+				calls = append(calls, [2]int{done, total})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := meta.Brands + meta.Containers + meta.Materials + meta.Packages
+			if len(calls) == 0 || calls[len(calls)-1] != [2]int{want, want} {
+				t.Fatalf("the rows reported were %v, and not ending at %d of %d", calls, want, want)
+			}
+
+			for i, c := range calls {
+				if c[1] != want || (i > 0 && c[0] < calls[i-1][0]) {
+					t.Fatalf("the rows reported were %v", calls)
+				}
+			}
+		})
+	}
+}
+
+func TestReplaceCatalogueReportsNothingWhenUnchanged(t *testing.T) {
+	for _, engine := range dbtest.Engines(t) {
+		t.Run(string(engine.Name), func(t *testing.T) {
+			s := New(dbtest.Open(t, engine.Grant(t)), engine.Name)
+			ctx := context.Background()
+
+			if _, _, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			_, unchanged, err := s.ReplaceCatalogue(ctx, snapshot("a"), t0, func(done, total int) {
+				t.Errorf("an unchanged catalogue reported %d of %d rows", done, total)
+			})
+			if err != nil || !unchanged {
+				t.Fatalf("unchanged=%v err=%v", unchanged, err)
 			}
 		})
 	}

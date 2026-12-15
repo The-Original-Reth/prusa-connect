@@ -227,7 +227,7 @@ func TestALengthOfTimeOnlyTheBridgeReadsStopsTheNode(t *testing.T) {
 func TestAnOperatorCanMakeEveryCallRunAsThisModule(t *testing.T) {
 	t.Parallel()
 
-	if held := principalOf(Config{CommandPrincipal: PrincipalSelf}, nil)(); held != "" {
+	if held := principalOf(Config{CommandPrincipal: PrincipalSelf}, pathOf("hq/brno"))("hq"); held != "" {
 		t.Fatalf("the principal is %q, want the empty principal", held)
 	}
 }

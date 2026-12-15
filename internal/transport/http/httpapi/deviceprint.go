@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -34,10 +35,17 @@ const (
 // deployment's storages names storage and source too, and this server relays
 // the bytes and then starts the print.
 type DevicePrint struct {
-	Storage string `json:"storage,omitempty" doc:"The storage resource holding the file, by the name it is declared under in the resources block. Absent prints a file the machine already holds."                                                                                                                maxLength:"128"`
-	Source  string `json:"source,omitempty"  doc:"The file's path inside that storage, relative to its root. Required with storage and refused without it. A temporary copy is deleted as it is for a send."                                                                                                      maxLength:"1024"`
-	Path    string `json:"path"              doc:"The file on the printer, storage-prefixed and relative, such as usb/bracket.bgcode. With a storage it is where the file lands; without one it is the file that is printed."                                                                                     maxLength:"1024"`
-	Replace bool   `json:"replace,omitempty" doc:"With a storage, delete the file the printer holds at path before sending this one. Without it any file there other than this server's unchanged copy of the same stored file is refused with core.printer/FILE_NAME_TAKEN, so a page can ask the person first."`
+	Storage  string `json:"storage,omitempty"   doc:"The storage resource holding the file, by the name it is declared under in the resources block. Absent prints a file the machine already holds."                                                                                                                                                                                                          maxLength:"128"`
+	Source   string `json:"source,omitempty"    doc:"The file's path inside that storage, relative to its root. Required with storage and refused without it. A temporary copy is deleted as it is for a send."                                                                                                                                                                                                maxLength:"1024"`
+	Path     string `json:"path"                doc:"The file on the printer, storage-prefixed and relative, such as usb/bracket.bgcode. With a storage it is where the file lands; without one it is the file that is printed. Where a file lands, a path that starts or ends in white space, ends in a slash or a dot, or holds a control character, is refused."                                            maxLength:"1024"`
+	Size     int64  `json:"size,omitempty"      doc:"Without a storage, the length in bytes the printer's file must have, such as the size a print's record carries. A file of another length and a file the printer reports as not found are refused with core.storage/FILE_NOT_FOUND and not started. Any other refusal from the printer is answered as the printer gave it. Refused together with storage."                  minimum:"0"`
+	Replace  bool   `json:"replace,omitempty"   doc:"With a storage, delete the file the printer holds at path before sending this one. Without it any file there other than this server's unchanged copy of the same stored file is refused with core.printer/FILE_NAME_TAKEN, so a page can ask the person first."`
+	KeepBoth bool   `json:"keep_both,omitempty" doc:"With a storage, send under a free name when the printer holds another file at path, such as usb/part[1].bgcode, keep the printer's file and print the one sent. The answer's path names the file that was started. Refused together with replace."`
+}
+
+// Upload is the send a print from a storage makes.
+func (p DevicePrint) Upload() DeviceUpload {
+	return DeviceUpload{Storage: p.Storage, Source: p.Source, Path: p.Path, Replace: p.Replace, KeepBoth: p.KeepBoth}
 }
 
 type printFileInput struct {
@@ -92,10 +100,16 @@ func registerPrintFile(api huma.API, fleet DeviceFleet) {
 			"sends this one.\n\n" +
 			"It returns when the printer has answered the start command, so with a storage it takes as " +
 			"long as the transfer does. A client that stops waiting stops neither the transfer nor the " +
-			"start command that follows it. A printer that refuses the " +
+			"start command that follows it. A transfer a person stopped never starts its print, even " +
+			"when the file arrived. The start command is sent only to a printer that is connected at " +
+			"that moment. For a printer that is away it is refused at once with " +
+			"core.printer/SESSION_ENDED, and it never waits for the printer to come back. A printer that " +
+			"is not ready to print refuses the start itself. A printer that refuses the " +
 			"command answers 200 with `command.ok` false, the way send-device-command does, and the " +
 			"transfer that already happened is reported beside it. A path carrying a .. segment is " +
-			"refused here and never reaches the printer.\n\n" +
+			"refused here and never reaches the printer. A stored `source` with no print extension that " +
+			"does not start like G-code, relayed to a `path` named .gcode, .bgcode, .gco or .g, is refused with 400 " +
+			"core.storage/NOT_A_PRINT_FILE before the printer is asked anything.\n\n" +
 			"It takes operate on the printer, and read_storage on the storage kind when a storage is " +
 			"named.",
 		Tags:     []string{"devices"},
@@ -125,8 +139,10 @@ func registerPrintFile(api huma.API, fleet DeviceFleet) {
 }
 
 // ValidatePrint refuses a body with no path, a body that names only one of
-// storage and source, and a body that sets replace without a storage. The
-// server does not guess what the caller meant.
+// storage and source, a body that sets replace or keep_both without a storage
+// or sets both, and, with a storage, a path a printer would store under
+// another name (see validLanding). The server does not guess what the caller
+// meant.
 //
 // It is exported because the module wire starts a print through the same call
 // and has to refuse the same bodies.
@@ -146,9 +162,71 @@ func ValidatePrint(body DevicePrint) error {
 			"a source was named, so name the storage it is in too")
 	}
 
+	if body.Storage != "" && body.Size != 0 {
+		return httpfault.RequestInvalid("body.size", "the length of a file the printer holds",
+			"size checks a file the printer already holds, so send it without a storage")
+	}
+
 	if body.Storage == "" && body.Replace {
 		return httpfault.RequestInvalid("body.replace", "a file to send in place of the printer's",
 			"replace sends a file from a storage, so name the storage and the source too")
+	}
+
+	if body.Storage == "" && body.KeepBoth {
+		return httpfault.RequestInvalid("body.keep_both", "a file to send beside the printer's",
+			"keep_both sends a file from a storage, so name the storage and the source too")
+	}
+
+	if body.Storage != "" {
+		if err := validLanding("body.path", body.Path); err != nil {
+			return err
+		}
+	}
+
+	return validKeepBoth("body.keep_both", body.Replace, body.KeepBoth)
+}
+
+// ValidateUpload refuses a send to a path a printer would store under another
+// name (see validLanding), and one that asks for both answers to a name the
+// printer holds.
+func ValidateUpload(body DeviceUpload) error {
+	if err := validLanding("body.path", body.Path); err != nil {
+		return err
+	}
+
+	return validKeepBoth("body.keep_both", body.Replace, body.KeepBoth)
+}
+
+// validLanding refuses a path a printer would store under another name: one
+// that starts or ends in white space, ends in a slash or a dot, or holds a
+// control character. A driver or a FAT storage may drop such an ending, the
+// xBuddy driver trims white space at both ends, and a NUL can end a name early
+// in firmware. The file would then land under another name than the one its
+// checks, its transfer and the answer use. location names the path where the
+// request carries it.
+func validLanding(location, at string) error {
+	settled := strings.TrimLeftFunc(strings.TrimRightFunc(at, droppedAtEnd), unicode.IsSpace)
+	if settled == at && !strings.ContainsFunc(at, unicode.IsControl) {
+		return nil
+	}
+
+	return httpfault.RequestInvalid(location, "the name the file lands under",
+		"a printer may cut a name at a control character, trim white space at either end, or drop a "+
+			"slash or a dot at the end, so name the file without them")
+}
+
+// droppedAtEnd reports a character a printer or its driver may drop from the
+// end of a name.
+func droppedAtEnd(r rune) bool {
+	return r == '/' || r == '.' || unicode.IsSpace(r)
+}
+
+// validKeepBoth refuses asking for both answers to a name the printer holds.
+// location names keep_both where the request carries it.
+func validKeepBoth(location string, replace, keepBoth bool) error {
+	if replace && keepBoth {
+		return httpfault.RequestInvalid(location, "one answer to a name the printer holds",
+			"replace deletes the printer's file and keep_both keeps it, so send one of the two")
 	}
 
 	return nil

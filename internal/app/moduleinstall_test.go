@@ -47,14 +47,30 @@ func theInstallerOver(t *testing.T, allowed bool, plane runningModules) (*module
 		core, configPath, decidingGraph{allowed: allowed}, plane, nil, nil, discard()), configPath
 }
 
-// decidingGraph answers the one question the installer asks, and records the
-// kind it was asked about.
-type decidingGraph struct{ allowed bool }
+// decidingGraph answers the installer's two questions apart: allowed is
+// whether the caller may configure a kind, and notAdmin refuses them the
+// organization.
+type decidingGraph struct {
+	allowed  bool
+	notAdmin bool
+}
 
 func (g decidingGraph) Can(
 	_ context.Context, _ authz.Subject, _ authz.Action, _ authz.Object,
 ) (bool, error) {
 	return g.allowed, nil
+}
+
+// Grants answers as the graph answers an organization admin, and refuses as
+// it refuses anyone else.
+func (g decidingGraph) Grants(
+	_ context.Context, _ authz.Subject, object authz.Object,
+) ([]authz.Tuple, error) {
+	if g.notAdmin {
+		return nil, fault.New(authz.CodeAccessDenied(), "no admin role on "+object.String())
+	}
+
+	return nil, nil
 }
 
 func TestInstallingOverHTTPWritesTheSameDeclarationTheCommandWrites(t *testing.T) {
@@ -63,7 +79,7 @@ func TestInstallingOverHTTPWritesTheSameDeclarationTheCommandWrites(t *testing.T
 	installer, configPath := theInstaller(t, true)
 	release := aRelease(t, bothHalvesManifest(), true)
 
-	held, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	held, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: release, Approve: true,
 	})
 	require.NoError(t, err)
@@ -104,7 +120,7 @@ func TestInstallingWithoutApproveReportsWhatTheModuleAsksFor(t *testing.T) {
 	installer, _ := theInstaller(t, true)
 	release := aRelease(t, bothHalvesManifest(), true)
 
-	held, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	held, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "^1.0.0", From: release,
 	})
 	require.NoError(t, err)
@@ -114,13 +130,15 @@ func TestInstallingWithoutApproveReportsWhatTheModuleAsksFor(t *testing.T) {
 }
 
 // The graph decides, and a refusal leaves the deployment exactly as it was.
+// The caller administers the organization and may not configure the kind
+// the manifest declares, so the refusal is the kind's.
 func TestACallerTheGraphRefusesWritesNothing(t *testing.T) {
 	t.Parallel()
 
 	installer, configPath := theInstaller(t, false)
 	release := aRelease(t, bothHalvesManifest(), true)
 
-	_, err := installer.Install(t.Context(), "user:nobody", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:nobody", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: release, Approve: true,
 	})
 	require.Error(t, err)
@@ -129,6 +147,11 @@ func TestACallerTheGraphRefusesWritesNothing(t *testing.T) {
 
 	require.ErrorAs(t, err, &raised)
 	require.Equal(t, authz.CodeAccessDenied(), raised.Code())
+	require.Contains(t, err.Error(), "the sink resource kind")
+	params, err := json.Marshal(raised.Params())
+	require.NoError(t, err)
+	require.Contains(t, string(params), `"object":"resource_kind:sink"`)
+	require.Contains(t, string(params), `"action":"configure_resource"`)
 
 	rows, err := resource.Installed(
 		resource.Paths{File: configPath, Overlay: installer.core.Overlay})
@@ -158,7 +181,7 @@ func TestAReleaseNamedByURLIsFetchedAndInstalled(t *testing.T) {
 	installer, _ := marketInstaller(t, server.URL)
 	sum := sha256.Sum256(body)
 
-	held, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	held, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0",
 		From: server.URL + "/spools-1.0.0.tar.gz", Sha256: hex.EncodeToString(sum[:]), Approve: true,
 	})
@@ -173,7 +196,7 @@ func TestAURLThatIsNotAnArchiveIsRefused(t *testing.T) {
 
 	installer, _ := theInstaller(t, true)
 
-	_, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: "https://example.test/spools",
 	})
 	require.Error(t, err)
@@ -192,7 +215,7 @@ func TestRemovingByNamespaceTakesTheDeclarationAndTheFiles(t *testing.T) {
 	installer, configPath := theInstaller(t, true)
 	release := aRelease(t, bothHalvesManifest(), true)
 
-	_, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: release, Approve: true,
 	})
 	require.NoError(t, err)
@@ -223,7 +246,7 @@ func TestTheIndexMarksWhatIsAlreadyInstalled(t *testing.T) {
 
 	release := aRelease(t, bothHalvesManifest(), true)
 
-	_, err = installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err = installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: release, Approve: true,
 	})
 	require.NoError(t, err)
@@ -273,7 +296,7 @@ func TestAnInstallOverHTTPSaysItGaveCheckAbsentPeople(t *testing.T) {
 		installer := newModuleInstaller(core, configPath, host.graph, nil, nil, host.graph, discard())
 		release := aRelease(t, askingManifest(), true)
 
-		held, err := installer.Install(t.Context(), "user:"+core.Principal, httpapi.ModuleRelease{
+		held, err := installAt(t.Context(), installer, "user:"+core.Principal, httpapi.ModuleRelease{
 			Module: theModulePath, Version: "1.0.0", From: release, Approve: approve,
 		})
 		closeHost()
@@ -328,6 +351,34 @@ func TestAnApprovedInstallSaysExactlyWhatItGave(t *testing.T) {
 	require.Equal(t, []string{"permission observe", "permission operate"}, withheld)
 }
 
+// TestACameraTypeModuleIsNotSaidToHaveOperateWithheld covers the half of this
+// the extensions page reads. The install answer's withheld list is what that
+// page draws, and a non-empty one turns the whole outcome into a warning. A
+// module offering a camera type must name operate, and the camera's type
+// authorizes it with no grant written (ADR-20261106-km2 rule 7), so nothing was
+// withheld from it.
+func TestACameraTypeModuleIsNotSaidToHaveOperateWithheld(t *testing.T) {
+	t.Parallel()
+
+	asking := manifest.Manifest{
+		Permissions: []string{"observe", "operate"},
+		CameraTypes: []manifest.CameraType{{Name: "buddy3d", Title: "Buddy3D camera"}},
+	}
+
+	given, withheld := approvedOf(asking, theNamespace, []authz.Action{authz.ActionObserve})
+
+	require.Empty(t, withheld, "the camera type authorizes operate, so nothing was withheld")
+
+	// Scoped, because the same action gates the fleet, the files and the
+	// commands of a printer, and those still take a grant on that printer. A
+	// module that offers a camera type and also acts on printers would read a
+	// plain "permission operate" as more than it holds.
+	require.Equal(t, []string{
+		"permission observe",
+		"permission operate on the cameras of its own types",
+	}, given)
+}
+
 // A sound release this server cannot write into its modules directory is the
 // server's failure, and says which directory to fix. It is not a request the
 // caller got wrong: a read-only core.modules answered REQUEST_INVALID before.
@@ -341,7 +392,7 @@ func TestAModulesDirectoryThatCannotBeWrittenIsTheServersFailure(t *testing.T) {
 	require.NoError(t, os.WriteFile(blocked, []byte("not a directory"), 0o600))
 	installer.core.Modules = blocked
 
-	_, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: aRelease(t, bothHalvesManifest(), true),
 	})
 	requireCode(t, err, httpfault.CodeModuleInstallFailed())
@@ -366,14 +417,14 @@ func TestInstallOverThePoolSucceeds(t *testing.T) {
 
 	installer, configPath := theInstallerWithPool(t, 256)
 
-	installed, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	installed, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: aRelease(t, recommendingManifest("1.0.0", 384), true),
 		Approve: true,
 	})
 	require.NoError(t, err)
 	require.True(t, installed.Enabled)
 
-	_, err = installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err = installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.1.0", From: aRelease(t, recommendingManifest("1.1.0", 512), true),
 		Approve: true,
 	})
@@ -390,13 +441,13 @@ func TestAnUpdateKeepsTheOperatorsMemoryBudget(t *testing.T) {
 
 	installer, configPath := theInstaller(t, true)
 
-	_, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: aRelease(t, recommendingManifest("1.0.0", 128), true),
 		Approve: true, MemoryMiB: 64,
 	})
 	require.NoError(t, err)
 
-	_, err = installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err = installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.1.0", From: aRelease(t, recommendingManifest("1.1.0", 96), true),
 		Approve: true,
 	})
@@ -413,7 +464,7 @@ func TestAMemoryBudgetWithoutApproveIsRefused(t *testing.T) {
 
 	installer, _ := theInstaller(t, true)
 
-	_, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: aRelease(t, recommendingManifest("1.0.0", 128), true),
 		MemoryMiB: 64,
 	})
@@ -432,7 +483,7 @@ func TestALoweringUpgradeOnAnOverCommittedPoolIsAccepted(t *testing.T) {
 
 	installer, configPath := theInstaller(t, true)
 
-	_, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: aRelease(t, recommendingManifest("1.0.0", 384), true),
 		Approve: true,
 	})
@@ -440,7 +491,7 @@ func TestALoweringUpgradeOnAnOverCommittedPoolIsAccepted(t *testing.T) {
 
 	installer.core.ModulesMemory = 256 << 20
 
-	_, err = installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err = installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.1.0", From: aRelease(t, recommendingManifest("1.1.0", 320), true),
 		Approve: true,
 	})

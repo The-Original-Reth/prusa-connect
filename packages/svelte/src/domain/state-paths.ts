@@ -50,6 +50,8 @@ export const JOB_PATH_PATH = '/job/path';
 export const JOB_DISPLAY_PATH = '/job/display';
 export const JOB_PROGRESS_PATH = '/job/progress';
 export const JOB_TIME_REMAINING_PATH = '/job/time_remaining';
+/** The objects of the print the machine can cancel one by one (ADR-20261021-ktp). */
+export const JOB_OBJECTS_PATH = '/job/objects';
 
 /** A reading the printer sent as a word, or `undefined` when it sent none. */
 export const textAt = (device: Device, path: string): string | undefined => {
@@ -193,6 +195,21 @@ const MATERIAL_MEMBER =
 export const toolPath = (id: string, member: string): string =>
   `/tools/${id}/${member}`;
 
+/** Tools announced by flattened state, including feeder slots. */
+export const reportedToolIds = (
+  state: Device['state'],
+  paths: readonly string[] = [],
+): string[] => [
+  ...new Set(
+    [...Object.keys(state), ...paths].flatMap((path) => {
+      const id = /^\/tools\/((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))*)\//.exec(
+        path,
+      )?.[1];
+      return id === undefined ? [] : [id];
+    }),
+  ),
+];
+
 /** The nozzle temperature of one head, counted from 0. */
 export const nozzlePath = (head: number): string =>
   toolPath(String(head), 'nozzle_temp');
@@ -201,8 +218,32 @@ export const nozzlePath = (head: number): string =>
 export const nozzleTargetPath = (head: number): string =>
   toolPath(String(head), 'nozzle_target_temp');
 
+const HEATER_PATHS: ReadonlySet<string> = new Set([
+  BED_PATH,
+  BED_TARGET_PATH,
+  CHAMBER_PATH,
+  CHAMBER_TARGET_PATH,
+]);
+
+/**
+ * Whether a path is a heater a card draws: a head's nozzle, the bed or the
+ * chamber, or the target of one.
+ */
+export const isHeaterPath = (path: string): boolean => {
+  if (HEATER_PATHS.has(path)) return true;
+  const head = HEAD_PATH.exec(path)?.[1];
+  if (head === undefined) return false;
+
+  return (
+    path === nozzlePath(Number(head)) || path === nozzleTargetPath(Number(head))
+  );
+};
+
 /** The active member of a tool, such as `/tools/0.2/active`. */
 const ACTIVE_PATH = /^\/tools\/((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))*)\/active$/;
+
+/** Whether a path says if a head or a slot of its feeder is picked. */
+export const isActivePath = (path: string): boolean => ACTIVE_PATH.test(path);
 
 /** The live value of a path first, and the snapshot's second. */
 const valueOf = (
@@ -237,7 +278,7 @@ const booleanOf = (
  * The material of one tool, as the tree carries it: a word, `''` for a tool
  * the printer says is empty, and `undefined` when the printer did not say.
  */
-const materialOf = (
+export const materialOf = (
   telemetry: { value(path: string): unknown },
   device: Device,
   id: string,
@@ -280,7 +321,7 @@ const depthOf = (id: string): number => id.split('.').length;
  * active tool whose tools above it are all active, as
  * `connectorapi.ActiveToolOf` derives it. There is no path for it.
  */
-const activeToolOf = (
+export const activeToolOf = (
   telemetry: {
     value(path: string): unknown;
     readonly paths?: readonly string[] | undefined;

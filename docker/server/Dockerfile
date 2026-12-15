@@ -2,7 +2,7 @@
 
 # Go toolchain version, kept in step with the `go` directive in go.mod.
 # `scripts/check-go-version.sh` enforces it.
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.27.5
 
 # The component library and the client SDK, built once for the two stages
 # below: the core's own application and the bundled extensions both read them
@@ -70,6 +70,8 @@ RUN cd frontend && pnpm install --frozen-lockfile && pnpm run build && test -f d
 FROM packages-builder AS extensions-builder
 COPY extensions/fleet-stats ./extensions/fleet-stats
 RUN cd extensions/fleet-stats/ui && pnpm install --frozen-lockfile && pnpm run build && test -f dist/ui/index.js
+COPY extensions/easyprint ./extensions/easyprint
+RUN cd extensions/easyprint/ui && pnpm install --frozen-lockfile && pnpm run build && test -f dist/ui/index.js
 COPY extensions/parts ./extensions/parts
 RUN cd extensions/parts/client && pnpm install --frozen-lockfile && pnpm run build && \
     cd ../ui && pnpm install --frozen-lockfile && pnpm run build && test -f dist/ui/index.js
@@ -84,6 +86,12 @@ RUN cd extensions/server-slicing/client && pnpm install --frozen-lockfile && pnp
     cd ../ui && pnpm install --frozen-lockfile && pnpm run build && test -f dist/ui/index.js
 COPY extensions/materials ./extensions/materials
 RUN cd extensions/materials/client && pnpm install --frozen-lockfile && pnpm run build && \
+    cd ../ui && pnpm install --frozen-lockfile && pnpm run build && test -f dist/ui/index.js
+COPY extensions/buddy3d-camera ./extensions/buddy3d-camera
+RUN cd extensions/buddy3d-camera/client && pnpm install --frozen-lockfile && pnpm run build && \
+    cd ../ui && pnpm install --frozen-lockfile && pnpm run build && test -f dist/ui/index.js
+COPY extensions/simple-queue ./extensions/simple-queue
+RUN cd extensions/simple-queue/client && pnpm install --frozen-lockfile && pnpm run build && \
     cd ../ui && pnpm install --frozen-lockfile && pnpm run build && test -f dist/ui/index.js
 
 # Build Go server (matches Makefile: go build -o bin/server ./cmd/prusa-connect)
@@ -102,7 +110,7 @@ RUN cd extensions/materials/client && pnpm install --frozen-lockfile && pnpm run
 # emulator. Only `go build` is pointed at the target. `go run` builds a tool
 # for this machine and runs it here, so GOOS and GOARCH are never set for the
 # whole stage.
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie@sha256:fa340cb59ebeb1d53ac1cccfc334201d938fe5f3458003cccb767096d8e032b8 AS builder
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS builder
 
 # No apt step. The image built with a C toolchain and the SQLite headers while
 # a cgo-only driver was linked. Nothing reaches that driver now, so the build is
@@ -216,6 +224,19 @@ RUN export GOOS="$TARGETOS" GOARCH="$TARGETARCH" GOARM="${TARGETVARIANT#v}" && \
     BINARY="/tmp/materials_$(go env GOOS)_$(go env GOARCH)" && \
     CGO_ENABLED=0 go -C extensions/materials build -o "$BINARY" . && \
     sh extensions/scripts/pack-release.sh extensions/materials/ui/dist "$BINARY" /opt/modules/materials
+# The print queue release, laid out the same way.
+COPY --from=extensions-builder /app/extensions/simple-queue/ui/dist ./extensions/simple-queue/ui/dist
+RUN export GOOS="$TARGETOS" GOARCH="$TARGETARCH" GOARM="${TARGETVARIANT#v}" && \
+    BINARY="/tmp/simple-queue_$(go env GOOS)_$(go env GOARCH)" && \
+    CGO_ENABLED=0 go -C extensions/simple-queue build -o "$BINARY" . && \
+    sh extensions/scripts/pack-release.sh extensions/simple-queue/ui/dist "$BINARY" /opt/modules/simple-queue
+
+# The Buddy3D camera release, laid out the same way.
+COPY --from=extensions-builder /app/extensions/buddy3d-camera/ui/dist ./extensions/buddy3d-camera/ui/dist
+RUN export GOOS="$TARGETOS" GOARCH="$TARGETARCH" GOARM="${TARGETVARIANT#v}" && \
+    BINARY="/tmp/buddy3d-camera_$(go env GOOS)_$(go env GOARCH)" && \
+    CGO_ENABLED=0 go -C extensions/buddy3d-camera build -o "$BINARY" . && \
+    sh extensions/scripts/pack-release.sh extensions/buddy3d-camera/ui/dist "$BINARY" /opt/modules/buddy3d-camera
 
 # The Fractal release. It has no web page, so its bundle is the manifest and
 # the route document alone. Its NATS dependencies are not the core's, so this
@@ -244,12 +265,15 @@ COPY --from=builder /prusa_connect /prusa_connect
 # offers each, and switching one on installs a copy into `core.modules`. Owned
 # by root, readable by the runtime user, because nothing writes here.
 COPY --from=extensions-builder /app/extensions/fleet-stats/ui/dist /opt/modules/fleet-stats
+COPY --from=extensions-builder /app/extensions/easyprint/ui/dist /opt/modules/easyprint
 COPY --from=builder /opt/modules/parts /opt/modules/parts
 COPY --from=builder /opt/modules/buddy-debug-logs /opt/modules/buddy-debug-logs
 COPY --from=builder /opt/modules/threemf /opt/modules/threemf
 COPY --from=builder /opt/modules/server-slicing /opt/modules/server-slicing
 COPY --from=builder /opt/modules/materials /opt/modules/materials
+COPY --from=builder /opt/modules/buddy3d-camera /opt/modules/buddy3d-camera
 COPY --from=builder /opt/modules/fractal /opt/modules/fractal
+COPY --from=builder /opt/modules/simple-queue /opt/modules/simple-queue
 
 # The root certificates the server verifies an https peer against: the module
 # marketplace, the releases it points at, and an OIDC provider. trixie-slim

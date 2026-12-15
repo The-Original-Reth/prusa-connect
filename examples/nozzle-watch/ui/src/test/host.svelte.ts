@@ -180,6 +180,8 @@ export const stubHost = (
     t: translateFor(NAMESPACE),
     // A test never ends the module's time on the page, so nothing aborts it.
     signal: new AbortController().signal,
+    namespace: NAMESPACE,
+    self: 'sink:test',
     pageHref: (path) => modulePageHref(NAMESPACE, path),
     store: {
       get: (key) => records.get(key),
@@ -193,6 +195,9 @@ export const stubHost = (
         records.delete(key);
       },
       keys: () => [...records.keys()].sort(),
+      loaded: true,
+      error: undefined,
+      ready: () => Promise.resolve(),
     },
     // The spools module is not installed here, unless a case hands a
     // component in through `components`.

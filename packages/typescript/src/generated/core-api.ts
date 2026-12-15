@@ -32,6 +32,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/allowed-origins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The browser origins that may call this API
+         * @description Every origin a page may call this API from, other than this server's own, with where each comes from: core.api.allowed_origins in the configuration file, the list stored through set-allowed-origins, and each extension that is switched on and was granted an origin. It takes view_resource on the link resource kind, which every org viewer holds.
+         */
+        get: operations["list-allowed-origins"];
+        /**
+         * Replace the stored list of browser origins that may call this API
+         * @description Stores the list in the machine-owned file and applies it at once, with no restart. The server answers a page from a stored origin as it answers one from core.api.allowed_origins: it echoes the origin and lets the browser send the credential. The list is added to the configuration file's and to the origins of the extensions that are switched on, and it changes neither. An origin from one of those is not removed here: edit the file, or switch the extension off. It takes the version last read in If-Match, so a change another person stored in the meantime is refused and not written over. It takes the admin role on the organization, because an allowed origin acts with the rights of whoever opens its page.
+         */
+        put: operations["set-allowed-origins"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/accounts": {
         parameters: {
             query?: never;
@@ -40,8 +64,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the local accounts
-         * @description Returns every account this server holds a password for, without the hashes. Each row carries the org role that account holds and every org relation behind it, so a user management page says what each person may do without a request per person. An account with no role can log in and do nothing. Change a role with set-account-role. It takes configure_resource on the auth resource kind, which is what administering this server's identity means in the graph. Any credential that carries the grant will do, an api credential included.
+         * List the people on this server
+         * @description Returns every local account, without the password hashes. With an OpenID Connect issuer it returns everyone who has signed in there, named by what the issuer last sent. Each row carries the org role that account holds and every org relation behind it, so a user management page says what each person may do without a request per person. An account with no role can log in and do nothing. Change a role with set-account-role. It takes configure_resource on the auth resource kind, which is what administering this server's identity means in the graph. Any credential that carries the grant will do, an api credential included.
          */
         get: operations["list-accounts"];
         put?: never;
@@ -136,6 +160,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/app-pairings/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Trade an app's credential for a page session cookie
+         * @description An app, such as PrusaSlicer, sends the credential it collected through the app pairing as Authorization: Bearer, bare or in its JWT shape, before it shows a page of this server. The answer sets the session cookie to a page session: an api credential that speaks for the same person with the same scopes, lives at most an hour, and ends when the app's credential is revoked or expires. The cookie is HttpOnly, so no script on the page reads it, and SameSite=Strict. The body carries the same cookie, so an app can put it into its web view itself. The page never holds the credential. Only the header is read: a request that carries the credential in a cookie is refused, so another site cannot open a page session. One credential keeps at most four live page sessions, and opens thirty from one address in ten minutes.
+         */
+        post: operations["open-page-session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/app-pairings/token": {
         parameters: {
             query?: never;
@@ -147,7 +191,7 @@ export interface paths {
         put?: never;
         /**
          * Collect the credential a person approved
-         * @description One poll of the device access token request of RFC 8628. It takes no credential. Until a person decides it answers APP_PAIRING_PENDING, and a poll sooner than the interval answers APP_PAIRING_SLOW_DOWN and adds five seconds to it. After an approval the next poll answers the credential, once: its token, the scopes the person approved and the person it speaks for. A denial is answered once with APP_PAIRING_DENIED. After that, and after the credential is collected, the code is unknown.
+         * @description One poll of the device access token request of RFC 8628. It takes no credential. Until a person decides it answers APP_PAIRING_PENDING, and a poll sooner than the interval answers APP_PAIRING_SLOW_DOWN and adds five seconds to it. After an approval the next poll answers the credential, once: its token, the scopes the person approved and the person it speaks for, and the same token in the shape of a JWT as access_token. A denial is answered once with APP_PAIRING_DENIED. After that, and after the credential is collected, the code is unknown.
          */
         post: operations["collect-app-pairing"];
         delete?: never;
@@ -251,7 +295,7 @@ export interface paths {
         put?: never;
         /**
          * Mint an api credential
-         * @description Mints a bearer token and returns it once; this server keeps only a hash of it. It is accepted wherever a session is on the HTTP surface and resolves to the same principal, with the same grants. A mint takes a sign-in, which is a session or a Prusa Account token that a pairing names a person with. An api credential cannot mint another one, and neither can a token paired to a service account. The expiry is at most 365 days away. Your own takes no grant beyond being signed in. One for another person or for a service account takes configure_resource on the auth resource kind, which is what administering this server's identity means in the graph. The scopes limit what the credential may use of the principal's grants: read observes, operate also acts on printers and writes files, administer allows every grant the principal holds. A credential never reaches more than its principal does. Empty scopes take read.
+         * @description Mints a bearer token and returns it once; this server keeps only a hash of it. It is accepted wherever a session is on the HTTP surface and resolves to the same principal, with the same grants. A mint takes a sign-in, which is a session or a Prusa Account token that a pairing names a person with. An api credential cannot mint another one, and neither can a token paired to a service account. The expiry is at most 365 days away, and one up to five minutes past that is taken as 365 days. Your own takes no grant beyond being signed in. One for another person or for a service account takes configure_resource on the auth resource kind, which is what administering this server's identity means in the graph. The scopes limit what the credential may use of the principal's grants: read observes, operate also acts on printers and writes files, administer allows every grant the principal holds. A credential never reaches more than its principal does. Empty scopes take read.
          */
         post: operations["create-credential"];
         delete?: never;
@@ -873,7 +917,7 @@ export interface paths {
         put?: never;
         /**
          * Put a file on a printer's storage
-         * @description Sends a file held by one of this deployment's storage resources to the printer, which fetches it over its own connection. It returns when the printer reports the file arrived, so it takes as long as the transfer does. A client that stops waiting does not stop the transfer: it runs until the file arrives, the stop route ends it, or core.api.stream_timeout passes. A file the printer already holds at `path` is refused with core.printer/FILE_NAME_TAKEN, and the request sent again with `replace` true deletes it and sends this one. A path carrying a .. segment is refused here and never reaches the printer, on the source as well as on the destination. It takes operate on the printer, because it writes to the machine, and read_storage on the storage kind, because the source is a storage's contents.
+         * @description Sends a file held by one of this deployment's storage resources to the printer, which fetches it over its own connection. It returns when the printer reports the file arrived, so it takes as long as the transfer does. A client that stops waiting does not stop the transfer: it runs until the file arrives, the stop route ends it, or core.api.stream_timeout passes. A file the printer already holds at `path` is refused with core.printer/FILE_NAME_TAKEN, and the request sent again with `replace` true deletes it and sends this one. A path carrying a .. segment is refused here and never reaches the printer, on the source as well as on the destination. A `path` named .gcode, .bgcode, .gco or .g whose source has no such name and does not start like G-code is refused with 400 core.storage/NOT_A_PRINT_FILE before the printer is asked anything. It takes operate on the printer, because it writes to the machine, and read_storage on the storage kind, because the source is a storage's contents.
          */
         post: operations["send-device-file"];
         /**
@@ -881,6 +925,26 @@ export interface paths {
          * @description Deletes one file. A path naming a folder is refused, because the printer treats the two as separate operations: use the folders endpoint for a folder. A path carrying a .. segment is refused here and never reaches the printer. It takes operate on the printer, because it changes the machine's storage.
          */
         delete: operations["delete-device-file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/files/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload a file straight to a printer
+         * @description Sends the request body to the printer as a file, and stores no copy on this server. Only a printer whose capabilities carry core.feature.file_upload and core.feature.file_upload_sequential takes it: its driver reads the file once, from its first byte. Any other printer is refused with core.printer/CAPABILITY_NOT_SUPPORTED before the body is read. The request states the file's length in Content-Length. A request without it is refused with core.validation/LENGTH_REQUIRED, and a length over core.api.max_upload_size with core.validation/UPLOAD_TOO_LARGE, both before the body is read. The first 4 KiB of a file whose `path` has a print extension (.gcode, .bgcode, .gco, .g) are checked. If they are not G-code, the file is refused with 400 core.storage/NOT_A_PRINT_FILE before the printer is asked anything. A file the printer already holds at `path` is refused with core.printer/FILE_NAME_TAKEN, and `replace` and `keep_both` answer it as they do on send-device-file. A printer with no room for the file refuses it with core.printer/TRANSFER_REFUSED. These three refusals come before more of the body is read than those first 4 KiB. After any of them, the rest of the body is read for at most 10 seconds, and the connection is closed after the answer. It returns when the printer reports the file arrived. A client that goes away before the last byte ends the transfer. The stop route ends it at once, also while the server waits for the client's next bytes, and over HTTP/1.1 the connection is then closed after the answer. The transfer is listed with an empty storage and source. It takes operate on the printer, and write_storage on the storage kind, which a new file also needs on its way through a storage.
+         */
+        put: operations["upload-device-file"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1149,7 +1213,7 @@ export interface paths {
          *
          *     A printer refuses a file sent to a name it already holds. When this server sent that same version of the stored file there since it started, and the printer's copy has not changed since, that copy is printed and nothing is sent. Any other file there is refused with core.printer/FILE_NAME_TAKEN, and the request sent again with `replace` true deletes it and sends this one.
          *
-         *     It returns when the printer has answered the start command, so with a storage it takes as long as the transfer does. A client that stops waiting stops neither the transfer nor the start command that follows it. A printer that refuses the command answers 200 with `command.ok` false, the way send-device-command does, and the transfer that already happened is reported beside it. A path carrying a .. segment is refused here and never reaches the printer.
+         *     It returns when the printer has answered the start command, so with a storage it takes as long as the transfer does. A client that stops waiting stops neither the transfer nor the start command that follows it. A transfer a person stopped never starts its print, even when the file arrived. The start command is sent only to a printer that is connected at that moment. For a printer that is away it is refused at once with core.printer/SESSION_ENDED, and it never waits for the printer to come back. A printer that is not ready to print refuses the start itself. A printer that refuses the command answers 200 with `command.ok` false, the way send-device-command does, and the transfer that already happened is reported beside it. A path carrying a .. segment is refused here and never reaches the printer. A stored `source` with no print extension that does not start like G-code, relayed to a `path` named .gcode, .bgcode, .gco or .g, is refused with 400 core.storage/NOT_A_PRINT_FILE before the printer is asked anything.
          *
          *     It takes operate on the printer, and read_storage on the storage kind when a storage is named.
          */
@@ -1428,7 +1492,7 @@ export interface paths {
         get: operations["list-device-verb-grants"];
         /**
          * Confer one dangerous verb on one subject
-         * @description Writes the row that reaches a dangerous verb. Two rules decide it, and they are the rules a tuple grant is under: the caller administers the device, and the caller already reaches that verb there. There is no level to fall back on, because no level confers a dangerous verb, so what makes a first grant possible is ownership: the owner of a machine reaches every dangerous verb of its kind, computed and not stored, and is therefore who hands them out. A verb the device's kind does not declare is refused, and so is a verb nothing marked dangerous: that one is already conferred by its class, and a second path to one permission is a second revocation story for it.
+         * @description Writes the row that reaches a dangerous verb. Two rules decide it, and they are the rules a tuple grant is under: the caller administers the device, and the caller already reaches that verb there. There is no level to fall back on, because no level confers a dangerous verb, so what makes a first grant possible is ownership: the owner of a machine reaches every dangerous verb of its kind, computed and not stored, and is therefore who hands them out. A verb the device's kind does not declare is refused, and so is a verb nothing marked dangerous: that one is already conferred by its class, and a second path to one permission is a second revocation story for it. A module instance (a sink or history subject) is never given a dangerous verb: the write is refused with 422 MODULE_GRANT_TOO_WIDE.
          */
         put: operations["write-device-verb-grant"];
         post?: never;
@@ -1521,7 +1585,7 @@ export interface paths {
         put?: never;
         /**
          * Write a grant
-         * @description Adds one tuple to the authorization graph. It answers 201 when the graph did not already hold it, which is also when the permissions epoch moved and every live event subscription re-scoped, and 200 when it did. Two rules decide it: the caller administers the object, and the grant confers nothing the caller does not already hold there. The second is what stops a caller granting themselves more than they have. On an org both rules read wider. Administering an org is holding the admin role on it, and an org tuple lands on every printer and every resource kind the org holds, so it is refused unless it confers nothing the caller lacks on each of them. One org tuple is how a fleet-wide grant is written, and org:<org>#viewer@sink:<name> is the whole of what feeds an event sink a fleet, including a printer admitted afterwards. The admin role itself cannot be conferred here: an org's first administrator is written at bootstrap.
+         * @description Adds one tuple to the authorization graph. It answers 201 when the graph did not already hold it, which is also when the permissions epoch moved and every live event subscription re-scoped, and 200 when it did. Two rules decide it: the caller administers the object, and the grant confers nothing the caller does not already hold there. The second is what stops a caller granting themselves more than they have. A third applies to a module instance (a sink or history subject): manager or owner on a device and manager on a resource kind are refused with 422 MODULE_GRANT_TOO_WIDE. On an org the first two rules read wider. Administering an org is holding the admin role on it, and an org tuple lands on every printer and every resource kind the org holds, so it is refused unless it confers nothing the caller lacks on each of them. One org tuple is how a fleet-wide grant is written, and org:<org>#viewer@sink:<name> is the whole of what feeds an event sink a fleet, including a printer admitted afterwards. The admin role itself cannot be conferred here: an org's first administrator is written at bootstrap.
          */
         post: operations["write-grant"];
         /**
@@ -1789,7 +1853,7 @@ export interface paths {
          *
          *     The install takes effect at once. This server reads the declaration it has just written and converges on it: a module that was switched on starts here, its routes and its bundle are served, and list-resources carries the new instance with its `ui` object, so a page that reads the listing again draws the module's sidebar entry without anybody restarting anything. The answer waits a few seconds for the module to start. `state` says what it reached: `ready` when it is serving, `failed` with the cause in `reason` when it did not start, and `starting` when the start was still going when the wait ended. A module whose settings are missing or refused is `failed`, and the install itself still succeeded: write the settings with put-resource, which starts the module again. `running` is true only when the module is serving, and `restart` is true only when this server still has to be restarted to pick the declaration up.
          *
-         *     With no `from`, the release is the one the configured marketplace offers for `module` at exactly `version`, and its digest is the marketplace's. Every fetched release is hashed while it is written and refused with MODULE_DIGEST_MISMATCH when it differs from the stated digest, before anything is unpacked. A `from` URL takes `sha256`. A download is https, and so is every redirect it follows. It never connects to this machine or the local network, except to the port of a marketplace configured on loopback for local development. A download that fails answers MODULE_DOWNLOAD_FAILED, with the same detail whatever the address answered.
+         *     The release is the one this server's own catalogue names for `module` and `version`: the local index file and core.modules_local first, then the configured marketplace, which is asked for exactly `version`. The address and the digest come from that row. `from` and `sha256` are optional claims, and a request whose values differ from the row's is refused with MODULE_SOURCE_NOT_LISTED before anything is read or downloaded. A row this server cannot install from is refused with MODULE_NOT_OFFERED, and an index file that cannot be read fails the install as it fails the listing. A local archive is refused with MODULE_DIGEST_MISMATCH when the row lists a digest and the archive has another. Every fetched release is hashed while it is written and refused with MODULE_DIGEST_MISMATCH when it differs from the row's digest, before anything is unpacked. A download is https, and so is every redirect it follows. It never connects to this machine or the local network, except to the port of a marketplace configured on loopback for local development. A download that fails answers MODULE_DOWNLOAD_FAILED, with the same detail whatever the address answered.
          *
          *     With `approve`, the manifest is held to what the operator was shown: what the marketplace lists for the release, and `expect` when the request carries it. A manifest asking for anything beyond either is refused with MODULE_REQUESTS_CHANGED. A release whose name another module already holds is refused with MODULE_NAME_TAKEN.
          *
@@ -1799,11 +1863,11 @@ export interface paths {
          *
          *     A reinstall takes back each grant the old declaration justified and the new manifest no longer asks for, and it is refused before anything is written when the caller could not take one back. The graph does not record who wrote a grant, so a grant an administrator wrote by hand that is the same as one of those is taken back too. Installs and removals of modules run one at a time.
          *
-         *     Installing over an installed module is the update: the running process is stopped before its files are replaced. With `approve`, an update keeps what the operator decided: a permission or an event they took away stays away, a records room they set is kept unless `records_mib` names another, and `added` lists what the release asks for that the one before did not.
+         *     Installing over an installed module is the update: the running process is stopped before its files are replaced. A release older than the installed one is refused with MODULE_DOWNGRADE_REFUSED unless the request carries `allow_downgrade`; the same release again is not a downgrade. With `approve`, an update keeps what the operator decided: a permission or an event they took away stays away, a records room they set is kept unless `records_mib` names another, and `added` lists what the release asks for that the one before did not.
          *
          *     An update is kept only when the new release starts. The release it replaces is kept aside until then, and the answer waits up to a minute, because a module may migrate a database of its own before it reports ready. A new release that fails to start, such as one whose migration failed or one older than its database allows, is taken back: the old files, declaration and grants return, the old release runs again, and the answer is MODULE_UPDATE_ROLLED_BACK with the cause in reason. A migration that fails is undone whole, so the database is as it was. `schema_version` and `migrations` say what a start that succeeded did to the module's own database.
          *
-         *     It takes configure_resource on the resource kind the manifest declares, which is the permission to administer that part of this server's configuration.
+         *     It takes the admin role on this server's organization, because a module is code this server runs as itself, and configure_resource on the resource kind the manifest declares.
          */
         post: operations["install-module"];
         delete?: never;
@@ -1863,7 +1927,7 @@ export interface paths {
         };
         /**
          * The modules this deployment can install
-         * @description One row per module an operator can install: what it is called, what it does, the release on offer, where that release's bytes are, and whether this deployment already has it. `source` is what install-module takes as `from`, so a card installs what it shows. When `requests_known` is true, `permissions`, `events`, `check_absent_people`, `list_people` and `records_mib` are every request of the release, and a page sends them back as `expect`; when it is false, a page installs without `approve` first and reads the answer's `requests`.
+         * @description One row per module an operator can install: what it is called, what it does, the release on offer, where that release's bytes are, and whether this deployment already has it. install-module takes the release's address from this row by module and version, and a `from` in the request must equal `source`. When `requests_known` is true, `permissions`, `events`, `check_absent_people`, `list_people` and `records_mib` are every request of the release, and a page sends them back as `expect`; when it is false, a page installs without `approve` first and reads the answer's `requests`.
          *
          *     The rows come from the index file in the modules directory and then from the marketplace core.marketplace.url names, for this build's version and platform. The marketplace is read in the background of a request and kept for a few minutes, so a page that opens this list does not wait on it each time; a marketplace that does not answer leaves its last copy, or no rows, and the local rows are still served. `marketplace` says which. A deployment pointing at neither answers an empty list, which is the honest answer for a server with nothing to offer rather than an error a page has to handle. It takes configure_resource on a resource kind, because reading what can be installed is part of administering what is installed. While the operator's core.modules_enabled is false it answers MODULES_DISABLED and reads nothing. In safe mode it answers SAFE_MODE.
          */
@@ -1953,7 +2017,7 @@ export interface paths {
          * The modules an install would add
          * @description Resolves one release against the modules installed here and the index, and answers the modules it requires that this server does not have, with the release chosen for each and every request each one makes. For each missing module the resolver takes the newest release in the range of every module that names it, the new one and every installed one, and the release the lock names when it is in range. Nothing is written. Send the answer back as `dependencies` on install-module, which adds exactly these with the same approve.
          *
-         *     A release no set of modules fits answers MODULE_DEPENDENCY_CONFLICT, which names who needs what. A module no index offers answers MODULE_DEPENDENCY_NOT_OFFERED. An installed module outside a range answers MODULE_DEPENDENCY_CONFLICT and names it, because an install never updates another module. It takes configure_resource, as install-module does.
+         *     A release no set of modules fits answers MODULE_DEPENDENCY_CONFLICT, which names who needs what. A module no index offers answers MODULE_DEPENDENCY_NOT_OFFERED. An installed module outside a range answers MODULE_DEPENDENCY_CONFLICT and names it, because an install never updates another module. It takes the admin role on this server's organization and configure_resource on a resource kind, as install-module does.
          */
         post: operations["plan-module-install"];
         delete?: never;
@@ -2193,6 +2257,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/printer-address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The address printers dial and the addresses of this server
+         * @description Reports the origin the add-printer page writes into a printer's settings file, where it comes from, and this machine's own addresses, best first. The addresses are read at every request, so a change of the machine's address shows with no restart. Unlike get-ui-settings it takes a credential, because the addresses are not for a caller who can only reach the port. It takes view_resource on the link resource kind, which every org viewer holds.
+         */
+        get: operations["get-printer-address"];
+        /**
+         * Store the address printers dial
+         * @description Stores the origin in the machine-owned file and applies it at once, with no restart: get-ui-settings and the add-printer page answer it from the next request. An empty address stores that the address follows the server, and replaces a value from the setup wizard's file. The server refuses the write with RESOURCE_NOT_WRITABLE while the configuration file sets core.frontend.printer_address, because that file wins. It takes configure_resource on the link resource kind, which every org administrator holds. A build older than this one refuses to start while the machine-owned file holds printer_address; remove the member to start it.
+         */
+        put: operations["set-printer-address"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/printer-authority": {
         parameters: {
             query?: never;
@@ -2337,7 +2425,7 @@ export interface paths {
         get: operations["get-resource"];
         /**
          * Declare a resource instance
-         * @description Writes the declaration into the machine-owned overlay and reconciles. The spec is validated first: a rejected one leaves the files untouched. An If-Match tag list or If-None-Match: * is required, because a person editing the configuration by hand is the other writer and neither of those can be sent without having read this instance or asked that it not exist. A write that creates answers 201 with a Location; one that replaces answers 200. type is fixed at creation, and an instance whose source is the operator's file is refused. A read never carries a credential, so `xxxxx` under a key the type declared as one means keep the value that is stored. Write the credential itself to change it. The marker sent for a credential this instance has none stored for is refused, because there would be nothing to keep and the instance would hold the marker as its password. The answer is redacted the way a read is. While the operator's core.modules_enabled is false, a write that switches a module this server installed from off to on answers 409 core.resource/MODULES_DISABLED. A write that leaves it as it is, or switches it off, is accepted. In safe mode the same write answers 409 core.resource/SAFE_MODE, for a module declared in the configuration file as well.
+         * @description Writes the declaration into the machine-owned overlay and reconciles. The spec is validated first: a rejected one leaves the files untouched. An If-Match tag list or If-None-Match: * is required, because a person editing the configuration by hand is the other writer and neither of those can be sent without having read this instance or asked that it not exist. A write that creates answers 201 with a Location; one that replaces answers 200. type is fixed at creation, and an instance whose source is the operator's file is refused. A read never carries a credential, so `xxxxx` under a key the type declared as one means keep the value that is stored. Write the credential itself to change it. The marker sent for a credential this instance has none stored for is refused, because there would be nothing to keep and the instance would hold the marker as its password. The answer is redacted the way a read is. While the operator's core.modules_enabled is false, a write that switches a module this server installed from off to on answers 409 core.resource/MODULES_DISABLED. A write that leaves it as it is, or switches it off, is accepted. In safe mode the same write answers 409 core.resource/SAFE_MODE, for a module declared in the configuration file as well. Switching on a module installed without approval takes the admin role on the organization.
          */
         put: operations["put-resource"];
         post?: never;
@@ -2862,17 +2950,17 @@ export interface paths {
         };
         /**
          * Download a file from a storage
-         * @description Serves the file's bytes, with a length and a modification time, and answers a Range request so an interrupted download resumes. A storage whose download_url is true serves the file itself: the answer is a 307 redirect to a URL that storage handed out, and a client follows it to read the bytes. It takes read_storage.
+         * @description Serves the file's bytes, with a length and a modification time, and answers a Range request so an interrupted download resumes. A storage whose download_url is true serves the file itself: the answer is a 307 redirect to a URL that storage handed out, and a client follows it to read the bytes. A file this server serves itself is always an attachment, typed from its name and never sniffed. It carries `X-Content-Type-Options: nosniff` and a Content-Security-Policy that lets the browser load and run nothing, so an uploaded page cannot run on this origin. It takes read_storage.
          */
         get: operations["download-storage-object"];
         /**
          * Upload a file into a storage
-         * @description Writes the request body into the storage at the given path, creating parent directories and replacing any file already there. The storage's type decides what extensions it accepts. The file is streamed: nothing here holds it. The answer carries the SHA-256 the storage took of the bytes it wrote, so a client that hashed what it sent can check the two agree. The same upload is published under PUT and under POST. It takes write_storage.
+         * @description Writes the request body into the storage at the given path, creating parent directories. A path that already holds a file is refused with 409 core.storage/FILE_NAME_TAKEN unless replace is true, and a path that holds a folder with 409 core.storage/FOLDER_NAME_TAKEN always. A file named .gcode, .bgcode, .gco or .g whose first 4 KiB are neither binary G-code nor G-code text is refused with 400 core.storage/NOT_A_PRINT_FILE, temporary or not. After a taken name or a file that is not a print, the rest of the body is read for at most 10 seconds and the connection is closed after the answer. The storage's type decides what extensions it accepts. The file is streamed: nothing here holds it. The answer carries the SHA-256 the storage took of the bytes it wrote, so a client that hashed what it sent can check the two agree. The same upload is published under PUT and under POST. It takes write_storage.
          */
         put: operations["upload-storage-object"];
         /**
          * Upload a file into a storage, as a POST
-         * @description Writes the request body into the storage at the given path, creating parent directories and replacing any file already there. The storage's type decides what extensions it accepts. The file is streamed: nothing here holds it. The answer carries the SHA-256 the storage took of the bytes it wrote, so a client that hashed what it sent can check the two agree. The same upload is published under PUT and under POST. It takes write_storage.
+         * @description Writes the request body into the storage at the given path, creating parent directories. A path that already holds a file is refused with 409 core.storage/FILE_NAME_TAKEN unless replace is true, and a path that holds a folder with 409 core.storage/FOLDER_NAME_TAKEN always. A file named .gcode, .bgcode, .gco or .g whose first 4 KiB are neither binary G-code nor G-code text is refused with 400 core.storage/NOT_A_PRINT_FILE, temporary or not. After a taken name or a file that is not a print, the rest of the body is read for at most 10 seconds and the connection is closed after the answer. The storage's type decides what extensions it accepts. The file is streamed: nothing here holds it. The answer carries the SHA-256 the storage took of the bytes it wrote, so a client that hashed what it sent can check the two agree. The same upload is published under PUT and under POST. It takes write_storage.
          */
         post: operations["post-storage-object"];
         delete?: never;
@@ -2956,7 +3044,7 @@ export interface paths {
         put?: never;
         /**
          * Move or rename an entry in a storage
-         * @description Moves an entry to another path inside the same storage. It does not cross storages: two storages share no namespace and no atomic step between them, so moving between them is a download and an upload. It takes write_storage.
+         * @description Moves an entry to another path inside the same storage. It does not cross storages: two storages share no namespace and no atomic step between them, so moving between them is a download and an upload. A target that holds a file is refused with 409 core.storage/FILE_NAME_TAKEN unless replace is true, and a target that holds a folder with 409 core.storage/FOLDER_NAME_TAKEN always, as is a folder moved onto a file. A move that gives a file the extension .gcode, .bgcode, .gco or .g reads the file's first 4 KiB, and a file that is neither binary G-code nor G-code text is refused with 400 core.storage/NOT_A_PRINT_FILE. It takes write_storage.
          */
         post: operations["move-storage-entry"];
         delete?: never;
@@ -3058,7 +3146,7 @@ export interface paths {
         };
         /**
          * How this deployment's web app looks
-         * @description Reports the name, the fallback language, the theme and the brand file this server's own page draws with, and whether that page is served here at all. It takes no credential, because the page reads it before it paints and before anybody has signed in. It names no account, no printer and no module. It does say whether a new printer waits for a person's approval, which anybody who can reach the printer port learns anyway.
+         * @description Reports the name, the fallback language and the theme this server's own page draws with, and whether that page is served here at all. It takes no credential, because the page reads it before it paints and before anybody has signed in. It names no account, no printer and no module. It does say whether a new printer waits for a person's approval, which anybody who can reach the printer port learns anyway.
          */
         get: operations["get-ui-settings"];
         put?: never;
@@ -3456,6 +3544,25 @@ export interface components {
             /** @description The name this person logs in with, compared case-folded. */
             username: string;
         };
+        AllowedOrigin: {
+            /** @description The namespace of the extension the origin comes from. Absent unless the source is extension. The origin stays allowed while that extension is switched on, and leaves when it is switched off or removed. */
+            extension?: string;
+            /** @description The origin, as a browser writes it in its Origin header: a scheme and a host, with a port only when it is not the scheme's default. */
+            origin: string;
+            /**
+             * @description Where the origin comes from: file for core.api.allowed_origins in the configuration file, settings for the list this API stores, and extension for an extension that is switched on. Only a settings origin is changed through this API.
+             * @enum {string}
+             */
+            source: "file" | "settings" | "extension";
+            /** @description The name a person reads for that extension. Absent unless the source is extension. */
+            title?: string;
+        };
+        AllowedOriginsOutputBody: {
+            /** @description Every browser origin this server answers, sorted by source and then by origin. */
+            items: components["schemas"]["AllowedOrigin"][] | null;
+            /** @description The version of the settings list, to quote in If-Match on the next write. Empty from a server that stores no list. */
+            version: string;
+        };
         AppPairing: {
             /** @description The name the app gave itself. Nothing checks it, so the person decides whether to believe it. */
             app_name: string;
@@ -3492,6 +3599,11 @@ export interface components {
             readonly documentation?: string;
             /** @description Whether this server serves the web app at its origin root. False means the root answers 404 and the page a client is reading came from somewhere else. */
             enabled: boolean;
+            /**
+             * Format: int64
+             * @description The largest file, in bytes, this server takes in one upload, to a storage or straight to a printer. It is core.api.max_upload_size, so a page can refuse a larger file before sending it.
+             */
+            readonly max_upload_bytes: number;
             /** @description Whether this server installs modules and runs the ones it installed. False where the operator set core.modules_enabled to false, and in safe mode, where safe_mode says so; then the app shows no catalogue, no marketplace and no install. */
             readonly modules: boolean;
             /** @description The origin a printer dials, which the add-printer page writes into the printer's settings file. Absent means the origin the page was opened on. */
@@ -3505,8 +3617,6 @@ export interface components {
             printer_custom_ca: boolean;
             /** @description Present while this run is in safe mode: every module is off, whatever the configuration says, until the server restarts normally. It never names who asked for it. */
             readonly safe_mode?: components["schemas"]["SafeModeState"];
-            /** @description The brand file the component library reads its primary colour out of, named without its .css. "default" is the orange seed in the theme itself. */
-            skin: string;
             /** @description Where the app's Support link points. Empty keeps the assistant on the beta portal. */
             support_url?: string;
             /** @description system, light or dark. system follows whatever the operating system asks for. */
@@ -3800,6 +3910,12 @@ export interface components {
             min_interval_ms?: number;
             /** @description The name the camera was added under, which is its device id. */
             name: string;
+            /**
+             * Format: int64
+             * @description How far clockwise to turn the camera's picture when it is drawn, in degrees. The frames themselves are not turned. Absent is 0.
+             * @enum {integer}
+             */
+            rotation?: 0 | 90 | 180 | 270;
             /** @description Whether the camera is ready right now. A camera that is not serving is listed and answers no frame. */
             serving: boolean;
             /** @description Whether this camera answers a still image. */
@@ -3882,6 +3998,40 @@ export interface components {
         CollectAppPairingBody: {
             /** @description The code the request answered with. */
             device_code: string;
+        };
+        CollectedCredentialBody: {
+            /** @description The same credential in the shape of a JWT whose third segment is the token. Its payload names sub, iat, exp, iss and jti, and it is not signed. Present it as Authorization: Bearer <access_token>. This server checks it as it checks the token. */
+            access_token: string;
+            /**
+             * Format: date-time
+             * @description When it was minted.
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When this server stops accepting it.
+             */
+            expires_at: string;
+            /** @description The public half of the token, which is what a revocation names. */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Absent: a credential that has just been minted has not been presented.
+             */
+            last_used_at?: string;
+            /** @description The app name the person approved. */
+            name: string;
+            /**
+             * @description Always app_pairing.
+             * @enum {string}
+             */
+            origin: "app_pairing";
+            /** @description The scopes the person approved. */
+            scopes: ("read" | "operate" | "administer")[];
+            /** @description The person who approved, in tuple spelling. The credential speaks for them. */
+            subject: string;
+            /** @description The credential, shown once. Present it as Authorization: Bearer <token>. This server keeps only a hash and cannot show it again. */
+            token: string;
         };
         Command: {
             /** @description The arguments as the caller sent them. */
@@ -3975,7 +4125,7 @@ export interface components {
             state: "connected" | "connecting" | "disconnected" | "error" | "unknown";
         };
         ConnectorEndpoint: {
-            /** @description What the connector dials. The dialect decides what it means: a host and port, a URL, or a serial device path. */
+            /** @description What the connector dials. The dialect decides what it means: a host and port, a URL, or a serial device path. An address carries no user name or password. */
             address: string;
             /** @description The connector instance that dials this address, by the name it is declared under in core.connectors. */
             connector: string;
@@ -3991,7 +4141,7 @@ export interface components {
             version: string;
         };
         ConnectorEndpointBody: {
-            /** @description What the connector dials. The dialect decides what it means: a host and port, a URL, or a serial device path. */
+            /** @description What the connector dials. The dialect decides what it means: a host and port, a URL, or a serial device path. An address carries no user name or password. */
             address: string;
             /** @description The connector instance that dials this address, by the name it is declared under in core.connectors. */
             connector: string;
@@ -4102,7 +4252,7 @@ export interface components {
         CredentialBody: {
             /**
              * Format: date-time
-             * @description When this server stops accepting it. Empty takes ninety days. The latest allowed is 365 days away.
+             * @description When this server stops accepting it. Empty takes ninety days. At most 365 days away. Up to five minutes past is taken as 365 days.
              */
             expires_at?: string;
             /** @description A label for the listing: which script or machine holds this one. */
@@ -4487,8 +4637,20 @@ export interface components {
         DeviceFile: {
             /** @description The name written for a person, absent when the printer reports only one name. */
             display_name?: string;
+            /**
+             * Format: int64
+             * @description The print time the slicer estimated, in whole seconds, as the printer read it out of the file. It is present only on the directory of an answer about one print file, and absent for a printer or a file that names none.
+             */
+            estimated_seconds?: number;
             /** @description Whether the entry holds other entries. */
             folder: boolean;
+            /**
+             * Format: double
+             * @description The layer height the file was sliced with, in millimetres. Present only on the directory of an answer about one print file that names it.
+             */
+            layer_height_mm?: number;
+            /** @description The material the file was sliced for, one for each tool joined by a semicolon, such as PLA;PETG. Present only on the directory of an answer about one print file that names it. */
+            material?: string;
             /**
              * Format: date-time
              * @description When the entry last changed, as an RFC 3339 string. The printer reports whole seconds, so this value has no fraction of a second. It is absent for a board that reported no timestamp.
@@ -4496,8 +4658,12 @@ export interface components {
             modified?: string;
             /** @description What the printer addresses the entry by. On a FAT storage that is the short name, which is not what a person reads. */
             name: string;
+            /** @description The objects the slicer labelled, in the order of its objects_info, with the outline of each on the bed. A printer cancels an object by its id. Present only on the directory of an answer about one print file that labels any. */
+            objects?: components["schemas"]["PrintObject"][] | null;
             /** @description The storage-prefixed path, such as usb/models/part.bgcode. It is what the files endpoint takes. */
             path: string;
+            /** @description The printer the file was sliced for, such as XL2IS. Present only on the directory of an answer about one print file that names it. */
+            printer_model?: string;
             /** @description Whether the printer refuses to change this entry. */
             read_only: boolean;
             /**
@@ -4616,7 +4782,7 @@ export interface components {
              * @enum {string}
              */
             outcome?: "finished" | "failed" | "cancelled" | "unknown";
-            /** @description The file on the machine's own storage, as the machine spells it. */
+            /** @description The file on the machine's own storage, as the machine's driver names it for a print start. A Buddy printer reports a file on a FAT drive by its short file name (for example /usb/PART~1.GCO), and another file can take that name later. So its driver ends the path in the file's long name. It keeps the short name when the long name is not a plain file name, or when the long path is over the 103 bytes the printer takes. A row keeps the path it was written with. */
             path: string;
             /**
              * Format: double
@@ -4625,6 +4791,11 @@ export interface components {
             progress: number;
             /** @description What the slicer said about the whole print, read from the file when this server sent it to the machine. It is absent for a file the machine got another way, because a machine tells this server nothing about what is inside its files. */
             slicer?: components["schemas"]["JobSlicer"];
+            /**
+             * Format: int64
+             * @description The file's length in bytes, as the machine reported it with the path. With the shown name it names the file: a page passes it to the picture and to the print start, so a file of another length at the path is not shown and not started. Absent for a machine that reports none and for a print recorded before this server kept it.
+             */
+            size?: number;
             /**
              * Format: date-time
              * @description When this server first saw the print.
@@ -4663,7 +4834,7 @@ export interface components {
             object_count?: number;
             /** @description The objects of the print that can be cancelled one by one, ordered by id. It holds at most 256. When the machine reported more, every cancelled object is kept before the others, so an object missing from the list was not cancelled unless more than 256 were. */
             objects?: components["schemas"]["JobObject"][] | null;
-            /** @description The file on the machine's own storage, as the machine spells it. It is empty until the machine has said what it is printing. */
+            /** @description The file on the machine's own storage, as the machine's driver names it for a print start, the same path the jobs route reports. It is empty until the machine has said what it is printing. */
             path: string;
             /**
              * Format: double
@@ -4809,10 +4980,17 @@ export interface components {
             total: number;
         };
         DevicePrint: {
-            /** @description The file on the printer, storage-prefixed and relative, such as usb/bracket.bgcode. With a storage it is where the file lands; without one it is the file that is printed. */
+            /** @description With a storage, send under a free name when the printer holds another file at path, such as usb/part[1].bgcode, keep the printer's file and print the one sent. The answer's path names the file that was started. Refused together with replace. */
+            keep_both?: boolean;
+            /** @description The file on the printer, storage-prefixed and relative, such as usb/bracket.bgcode. With a storage it is where the file lands; without one it is the file that is printed. Where a file lands, a path that starts or ends in white space, ends in a slash or a dot, or holds a control character, is refused. */
             path: string;
             /** @description With a storage, delete the file the printer holds at path before sending this one. Without it any file there other than this server's unchanged copy of the same stored file is refused with core.printer/FILE_NAME_TAKEN, so a page can ask the person first. */
             replace?: boolean;
+            /**
+             * Format: int64
+             * @description Without a storage, the length in bytes the printer's file must have, such as the size a print's record carries. A file of another length and a file the printer reports as not found are refused with core.storage/FILE_NOT_FOUND and not started. Any other refusal from the printer is answered as the printer gave it. Refused together with storage.
+             */
+            size?: number;
             /** @description The file's path inside that storage, relative to its root. Required with storage and refused without it. A temporary copy is deleted as it is for a send. */
             source?: string;
             /** @description The storage resource holding the file, by the name it is declared under in the resources block. Absent prints a file the machine already holds. */
@@ -4845,7 +5023,7 @@ export interface components {
              * @description The value the listing's sort parameter takes to order by this field.
              * @enum {string}
              */
-            field: "urgency" | "name" | "model" | "state" | "last_seen" | "id";
+            field: "urgency" | "name" | "model" | "state" | "last_seen" | "id" | "camera";
         };
         DeviceStateEntry: {
             /** @description Every verb a device in this state accepts, when guarded is true. A verb missing here is one to offer as unavailable in this state. It is a hint: the device's answer to the command decides, and a verb a device's own capability list lacks is one it cannot carry out in any state. */
@@ -5008,7 +5186,7 @@ export interface components {
             path: string;
             /** @description Why it ended that way. Empty for a transfer that finished. */
             reason?: string;
-            /** @description The file's path inside that storage. */
+            /** @description The file's path inside that storage. Empty for a file an upload to the printer carried. */
             source: string;
             /**
              * Format: date-time
@@ -5017,7 +5195,7 @@ export interface components {
             started_at: string;
             /** @description One of queued, sending, done, failed, cancelled or interrupted. Interrupted is a transfer that was running when this server stopped. */
             state: string;
-            /** @description The storage resource the file came from. */
+            /** @description The storage resource the file came from. Empty for a file an upload to the printer carried. */
             storage: string;
             /** @description The id this server gave the transfer. It is what the stop route and the event stream name it by. */
             transfer_id: string;
@@ -5025,7 +5203,9 @@ export interface components {
             warning?: string;
         };
         DeviceUpload: {
-            /** @description Where the file lands on the printer: storage-prefixed and relative, such as usb/part.bgcode. */
+            /** @description Send under a free name when the printer already holds a file at path, such as usb/part[1].bgcode, and keep the printer's file. The transfer names the path the file lands at. Refused together with replace. */
+            keep_both?: boolean;
+            /** @description Where the file lands on the printer: storage-prefixed and relative, such as usb/part.bgcode. A path that starts or ends in white space, ends in a slash or a dot, or holds a control character, is refused. */
             path: string;
             /** @description Delete a file the printer already holds at path before sending this one. Without it such a file is refused with core.printer/FILE_NAME_TAKEN, so a page can ask the person first. */
             replace?: boolean;
@@ -6014,7 +6194,7 @@ export interface components {
             verified: number;
             /** @description The version the manifest declares. */
             version: string;
-            /** @description What an install made with approve could not give the module: each permission no grant was written for, one per line. That is a permission the organization cannot confer on a module. The module cannot take it as itself, and may still ask access.check whether a person holds it. Write that grant on a printer by hand, or leave the module without it. Empty without approve. */
+            /** @description What an install made with approve could not give the module: each permission no grant was written for and nothing else authorizes, one per line. That is a permission the organization cannot confer on a module. The module cannot take it as itself, and may still ask access.check whether a person holds it. An administrator may write that grant on a printer, or leave the module without it. A module offering a camera type is not withheld operate, because a camera of its own type authorizes it with no grant. Empty without approve. */
             withheld?: string[] | null;
         };
         ModuleListen: {
@@ -6072,6 +6252,8 @@ export interface components {
             source?: "detected" | "configured";
         };
         ModuleOffer: {
+            /** @description The browser origins the release's manifest asks this server to answer, each an exact https origin. An install with approve lets a page served from one call the API from a browser while the module is switched on. */
+            allowed_origins?: string[];
             /** @description Who answers for the module, where the index names one. It is the manifest's codeowner, copied into the index row. */
             author?: string;
             /** @description The namespaces of the other modules whose routes the release's manifest asks to call. */
@@ -6141,19 +6323,25 @@ export interface components {
             platforms?: string[] | null;
             /** @description Whether the release runs a process of its own. False for a UI-only module, which has no memory budget. */
             process: boolean;
+            /** @description The routes the release's manifest asks to answer without a signed-in caller, each a method and a path under its mount. */
+            public_routes?: string[] | null;
             /**
              * Format: int64
              * @description The room the release's manifest asks for its records, in MiB. Absent is the default room.
              */
             records_mib?: number;
+            /** @description The request headers the release's manifest asks the server to pass to its routes, each with the reason it gives. */
+            request_headers?: components["schemas"]["ModuleRequestHeader"][] | null;
             /** @description Whether permissions, events, check_absent_people, list_people and records_mib are every request of the release. True for a marketplace row, and for a local row whose index entry states them or whose source is a release directory on this server. When false, install without approve first, read requests in the answer, then approve with those as expect. */
             requests_known: boolean;
             /** @description The release's require: the core constraint, the capabilities, and the modules it cannot run without, each with a constraint in Composer's grammar. An install adds the modules this server does not have; read the plan first. */
             requires?: components["schemas"]["ResourceRequirement"][] | null;
             /** @description The SHA-256 of the release archive, which an install from this row is checked against. */
             sha256?: string;
-            /** @description Where that release's bytes are, which an install passes back as from. */
+            /** @description Where that release's bytes are. An install takes the address from this row by module and version, and from, when a request sends it, must equal this value. */
             source: string;
+            /** @description The routes whose request body the release's manifest asks the server to write into its data directory, each with the largest body it asks for. */
+            staged_routes?: components["schemas"]["ModuleStagedRoute"][] | null;
             /** @description The modules the release works better with, each with the reason. A suggestion installs nothing. */
             suggests?: components["schemas"]["ResourceRequirement"][] | null;
             /** @description The name a person reads, where the row has one beside the manifest's short name. */
@@ -6208,6 +6396,8 @@ export interface components {
             dependencies: components["schemas"]["ModulePlanned"][] | null;
         };
         ModulePlanned: {
+            /** @description The browser origins the release's manifest asks this server to answer, each an exact https origin. An install with approve lets a page served from one call the API from a browser while the module is switched on. */
+            allowed_origins?: string[];
             /** @description Who answers for the module, where the index names one. It is the manifest's codeowner, copied into the index row. */
             author?: string;
             /** @description The namespaces of the other modules whose routes the release's manifest asks to call. */
@@ -6277,11 +6467,15 @@ export interface components {
             platforms?: string[] | null;
             /** @description Whether the release runs a process of its own. False for a UI-only module, which has no memory budget. */
             process: boolean;
+            /** @description The routes the release's manifest asks to answer without a signed-in caller, each a method and a path under its mount. */
+            public_routes?: string[] | null;
             /**
              * Format: int64
              * @description The room the release's manifest asks for its records, in MiB. Absent is the default room.
              */
             records_mib?: number;
+            /** @description The request headers the release's manifest asks the server to pass to its routes, each with the reason it gives. */
+            request_headers?: components["schemas"]["ModuleRequestHeader"][] | null;
             /** @description Whether permissions, events, check_absent_people, list_people and records_mib are every request of the release. True for a marketplace row, and for a local row whose index entry states them or whose source is a release directory on this server. When false, install without approve first, read requests in the answer, then approve with those as expect. */
             requests_known: boolean;
             /** @description Who requires this module and with which range, each as module range. */
@@ -6290,8 +6484,10 @@ export interface components {
             requires?: components["schemas"]["ResourceRequirement"][] | null;
             /** @description The SHA-256 of the release archive, which an install from this row is checked against. */
             sha256?: string;
-            /** @description Where that release's bytes are, which an install passes back as from. */
+            /** @description Where that release's bytes are. An install takes the address from this row by module and version, and from, when a request sends it, must equal this value. */
             source: string;
+            /** @description The routes whose request body the release's manifest asks the server to write into its data directory, each with the largest body it asks for. */
+            staged_routes?: components["schemas"]["ModuleStagedRoute"][] | null;
             /** @description The modules the release works better with, each with the reason. A suggestion installs nothing. */
             suggests?: components["schemas"]["ResourceRequirement"][] | null;
             /** @description The name a person reads, where the row has one beside the manifest's short name. */
@@ -6325,6 +6521,8 @@ export interface components {
             items: components["schemas"]["ModuleReason"][] | null;
         };
         ModuleRelease: {
+            /** @description Whether to replace an installed module with an older release. Without it an install of a release older than the installed one is refused with MODULE_DOWNGRADE_REFUSED. */
+            allow_downgrade?: boolean;
             /** @description Whether to write the permissions and the events the manifest asks for and switch the instance on. Without it the module is installed, switched off, and the answer says what it asked for. */
             approve?: boolean;
             /** @description With approve, also grant the ports the manifest lists under needs.listen. A port is reachable from the network, so it is approved apart from the other requests. Without it the module is installed without its ports, and requests lists each one. */
@@ -6335,7 +6533,7 @@ export interface components {
             dependencies?: components["schemas"]["ModuleReleaseRef"][] | null;
             /** @description With approve, the requests the page showed the operator before they approved, usually copied from the index row. An install whose manifest asks for anything beyond them is refused with MODULE_REQUESTS_CHANGED and nothing is written. Omitted, only a marketplace install is held, to what the marketplace lists for the release. */
             expect?: components["schemas"]["ModuleRequests"];
-            /** @description Where the bytes are: an https URL of the release archive, which takes sha256, or a directory or .tar.gz on this server's own filesystem. Omitted, the release is the one the configured marketplace offers for this module and version, fetched from where it says and checked against its digest. Fetching a release from a repository by tag is not in this build. */
+            /** @description The address of the release as the catalogue lists it, which is the source of the module's row in the index. Optional: this server takes the address from its own catalogue, the local index and core.modules_local first and then the marketplace, by module and version. A request that names another address is refused with MODULE_SOURCE_NOT_LISTED. */
             from?: string;
             /** @description With approve_listen, the port to grant under each name the manifest lists, in place of the port it asks for. The network stays the one the manifest names. A name the manifest does not list is refused. */
             listen?: {
@@ -6357,9 +6555,9 @@ export interface components {
             settings?: {
                 [key: string]: unknown;
             };
-            /** @description The SHA-256 of the .tar.gz, as 64 hex digits. Required when from is a URL: a fetched release whose bytes hash to anything else is refused before it is unpacked. Ignored for a path on this server, whose checksums.txt is verified instead. */
+            /** @description The SHA-256 of the .tar.gz as the catalogue lists it, as 64 hex digits. Optional: this server takes the digest from its own catalogue. A digest that differs from the row's is refused with MODULE_SOURCE_NOT_LISTED. A row that lists none leaves nothing to compare, so the digest in the request is not used. */
             sha256?: string;
-            /** @description The release to accept, in the range grammar a module author already writes: 1.2.3 names one release, ^1.2.0 names a set, * takes whatever the manifest says. The manifest is held to it. */
+            /** @description The release to accept, in the range grammar a module author already writes: 1.2.3 names one release, ^1.2.0 names a set, * takes whatever the manifest says. The manifest is held to it. A row of the local index that states a version matches it exactly, so a range applies only to an index.json row that states none. A core.modules_local release always has the version its manifest states. */
             version: string;
         };
         ModuleReleaseRef: {
@@ -6386,7 +6584,23 @@ export interface components {
             /** @description The modules an install added for this one that nothing else requires once it is gone. uninstall-module removes them with with_unused, and leaves them installed without it. */
             unused: components["schemas"]["ModuleUnused"][] | null;
         };
+        ModuleRequestHeader: {
+            /**
+             * @description The name of the header.
+             * @example Print-After-Upload
+             */
+            name: string;
+            /**
+             * @description Why the module reads it, as its manifest says.
+             * @example PrusaSlicer 2 says whether to print the file it uploads
+             */
+            reason: string;
+            /** @description Whether the module cannot work without the header. An install that would not grant it is refused, and the instance does not start without it. */
+            required?: boolean;
+        };
         ModuleRequests: {
+            /** @description The browser origins the module asks this server to answer, each an exact https origin. A page served from one may call the API from a browser while the module is switched on. */
+            allowed_origins?: string[];
             /** @description The namespaces of the other modules whose routes the module calls. */
             calls?: string[] | null;
             /** @description Whether the module may ask about a person it is not serving. */
@@ -6412,11 +6626,37 @@ export interface components {
             memory_mib?: number;
             /** @description The actions the module takes as itself. */
             permissions?: string[] | null;
+            /** @description The routes the module answers without a signed-in caller, each a method and a path under its mount, such as POST /hooks/announce/. */
+            public_routes?: string[] | null;
             /**
              * Format: int64
              * @description The room the module asks for its records, in MiB. Zero is the default room.
              */
             records_mib?: number;
+            /** @description The request headers the server passes to the module's routes beside the ones every module gets, each with the reason the module gives. */
+            request_headers?: components["schemas"]["ModuleRequestHeader"][] | null;
+            /** @description The routes whose request body the server writes into the module's data directory, each with the largest body the module asks for. */
+            staged_routes?: components["schemas"]["ModuleStagedRoute"][] | null;
+        };
+        ModuleStagedRoute: {
+            /**
+             * Format: int64
+             * @description The largest request body on the route, in MiB. A larger body is refused with BODY_TOO_LARGE.
+             * @example 1024
+             */
+            max_mib: number;
+            /**
+             * @description The HTTP method of the route.
+             * @example PUT
+             */
+            method: string;
+            /**
+             * @description The path of the route under the module's mount, where a segment written {name} matches any one segment.
+             * @example /files/{name}
+             */
+            path: string;
+            /** @description What the module says the route takes, in words, such as Upload from PrusaSlicer 2.6 and later. Only what a module asks carries it. */
+            title?: string;
         };
         ModuleStateBody: {
             /** @description The document to store. */
@@ -6450,6 +6690,8 @@ export interface components {
         MoveStorageEntryInputBody: {
             /** @description The entry to move, relative to the storage root. */
             from: string;
+            /** @description Replace the file already at to. Without it, a target that holds a file is refused with 409 core.storage/FILE_NAME_TAKEN. A folder is never replaced: a target that holds one is refused with 409 core.storage/FOLDER_NAME_TAKEN, replace or not. */
+            replace?: boolean;
             /** @description Where it should be, relative to the same storage root. */
             to: string;
         };
@@ -6475,6 +6717,37 @@ export interface components {
             tls: boolean;
             /** @description The address of the other printer's own web page. */
             url: string;
+        };
+        OpenPageSessionOutputBody: {
+            /** @description The cookie Set-Cookie sets, for an app that stores it into its web view itself. */
+            cookie: components["schemas"]["PageSessionCookieBody"];
+            /**
+             * Format: date-time
+             * @description When the page session ends. It is at most an hour away, and never after the app's credential expires.
+             */
+            expires_at: string;
+        };
+        PageSessionCookieBody: {
+            /**
+             * Format: date-time
+             * @description When the cookie and the page session end.
+             */
+            expires: string;
+            /** @description Always true: no script on the page may read the cookie. */
+            http_only: boolean;
+            /** @description The cookie's name, the session cookie of this server. */
+            name: string;
+            /** @description The cookie's path. */
+            path: string;
+            /**
+             * @description Always Strict.
+             * @enum {string}
+             */
+            same_site: "Strict";
+            /** @description True unless this server is reached over plain HTTP. */
+            secure: boolean;
+            /** @description The page session. Store it only in the cookie, never where a page script reads it. */
+            value: string;
         };
         Pairing: {
             /**
@@ -6786,6 +7059,41 @@ export interface components {
              */
             y: number;
         };
+        PrinterAddressHost: {
+            /**
+             * @description An IPv4 address of this machine.
+             * @example 192.168.1.10
+             */
+            address: string;
+            /**
+             * @description The name the operating system gives the network interface that holds the address.
+             * @example eth0
+             */
+            interface: string;
+            /**
+             * @description What the interface is: network for a LAN or Wi-Fi adapter a printer may be on, virtual for a host-only network of a container or a virtual machine, tunnel for a VPN or an overlay.
+             * @enum {string}
+             */
+            kind: "network" | "virtual" | "tunnel";
+            /**
+             * @description The origin a printer dials at this address: the scheme and port of the listener printers use, which is their own when they have one and the API's otherwise. Absent when that listener does not answer at this address: it is bound to another address or to loopback, or its port is not fixed.
+             * @example http://192.168.1.10:8080
+             */
+            origin?: string;
+        };
+        PrinterAddressState: {
+            /** @description The origin printers dial, such as http://192.168.1.50:8080. Absent when none is stored, and the page then uses the address it was opened at or the first of hosts. */
+            address?: string;
+            /** @description True when this server runs in a container whose addresses are its own, so none of its addresses is one a printer can reach and hosts is empty. */
+            contained: boolean;
+            /** @description The IPv4 addresses of this machine on the networks it is up on, best first, each with the interface that holds it. Read at every request. Empty when the server runs in a container. */
+            hosts: components["schemas"]["PrinterAddressHost"][];
+            /**
+             * @description Where address comes from: operator_file for core.frontend.printer_address in the configuration file, settings for the value stored through this API, setup for the file the setup wizard wrote, and automatic when none is stored. Only settings and automatic can be changed through this API.
+             * @enum {string}
+             */
+            source: "operator_file" | "settings" | "setup" | "automatic";
+        };
         PrinterCommand: {
             /** @description Argument values as text, checked against the capability descriptor before sending. */
             args?: {
@@ -6845,6 +7153,8 @@ export interface components {
             machine_reason?: string;
             /** @description Whether the printer accepted the command. */
             ok: boolean;
+            /** @description True when the printer took the command and is still carrying it out, such as a filament load that waits for a person at the printer. ok is true, and how the command ended is in its record, read under command_id, once its status is set. */
+            pending?: boolean;
             /** @description Parameters the printer replaced, and with what. */
             substituted?: {
                 [key: string]: string;
@@ -6967,6 +7277,8 @@ export interface components {
             firmware?: string;
             /** @description The model the device reported, in its own spelling. */
             model?: string;
+            /** @description The id of the device this machine is already here as. It is absent for a machine this server has not met. Approving such a registration takes away the access that device has now, so check that the code is the one on the machine's screen. */
+            replaces?: string;
             /** @description The serial number the device reported, in its own spelling. */
             serial?: string;
         };
@@ -7108,6 +7420,8 @@ export interface components {
             type: string;
         };
         ResourceContributes: {
+            /** @description The controls of a camera of a type the module offers, drawn over its picture wherever the picture is drawn. */
+            camera_overlay?: components["schemas"]["ResourceSection"][] | null;
             /** @description A section under each camera in a printer's Cameras tab. A module draws nothing for a camera it does not know. */
             camera_section?: components["schemas"]["ResourceSection"][] | null;
             /** @description The live view of a camera of a type the module offers, drawn over its picture while a person plays it. */
@@ -7118,16 +7432,30 @@ export interface components {
             device_action?: components["schemas"]["ResourceAction"][] | null;
             /** @description One line on each printer's card in the listing, under its status. Text past one line is cut. */
             device_card?: components["schemas"]["ResourceSection"][] | null;
+            /** @description An item in the action menu of each file on a printer's Files tab. A folder has none. */
+            device_file_action?: components["schemas"]["ResourceAction"][] | null;
+            /** @description A place under a printer's header and telemetry, above its tabs, with no frame or heading of the host's. */
+            device_header?: components["schemas"]["ResourceSection"][] | null;
+            /** @description A card with its title on a printer's Printer tab, under its Connection card and above Issues. */
+            device_info_section?: components["schemas"]["ResourceSection"][] | null;
+            /** @description A small control at the end of each printer in every view of the listing, with no frame of the host's. */
+            device_row?: components["schemas"]["ResourceSection"][] | null;
             /** @description A section at the foot of a printer's Status tab, after the core's own. */
             device_section?: components["schemas"]["ResourceSection"][] | null;
             /** @description A tab of the module's own on a printer's page, after the core's tabs. */
             device_tab?: components["schemas"]["ResourceSection"][] | null;
+            /** @description A choice for a file dropped on a printer's page. It runs once a copy is on its way, or once a file sent straight lands. */
+            device_upload_action?: components["schemas"]["ResourceAction"][] | null;
             /** @description An item in a file's menu, in the listing and on its page. A primary one is a button on the page. */
             file_action?: components["schemas"]["ResourceAction"][] | null;
             /** @description A tab of the module's own on a file's page, after the core's tabs. */
             file_tab?: components["schemas"]["ResourceSection"][] | null;
             /** @description What the file holds, drawn in place of the core's part, in the Contents tab of the file's page. */
             file_view?: components["schemas"]["ResourceSection"][] | null;
+            /** @description A column of the module's own in the Jobs listing, after the core's. The title is its heading. */
+            job_column?: components["schemas"]["ResourceSection"][] | null;
+            /** @description A section on a print's page, under the core's details. */
+            job_section?: components["schemas"]["ResourceSection"][] | null;
             /** @description A whole screen with a route of its own, and an entry in the sidebar unless it is hidden. */
             pages?: components["schemas"]["ResourcePage"][] | null;
             /** @description A section of the print dialog, below the printers, for a file on a storage of this server. */
@@ -7182,7 +7510,7 @@ export interface components {
              */
             generation: number;
             /**
-             * @description UI contributions of a module hidden for every viewer, each as slot key and identity joined by one /: pages/<path>, or settings, device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. Dashboard cards cannot be hidden. At most 64, each at most 200 characters, no duplicates. This hides a menu entry or a block and grants or removes no access: a hidden page still answers a direct link. An entry the module does not declare is kept and has no effect. Omitted or empty hides nothing.
+             * @description UI contributions of a module hidden for every viewer, each as slot key and identity joined by one /: pages/<path>, or device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. Dashboard cards, a module's settings tabs and its Printer tab cards cannot be hidden. At most 64, each at most 200 characters, no duplicates. This hides a menu entry or a block and grants or removes no access: a hidden page still answers a direct link. An entry the module does not declare is kept and has no effect. Omitted or empty hides nothing.
              * @example [
              *       "device_card/fleet-stats"
              *     ]
@@ -7222,6 +7550,8 @@ export interface components {
              * @enum {string}
              */
             source: "file" | "overlay";
+            /** @description For a service module, each route whose request body the server writes into the module's data directory, with the largest body it takes, from 1 to 4096 MiB. The operator approves each route at install, and a write may change only the limit of a route listed here: a route it does not list keeps its limit, and a route the install did not approve is refused. Changing a limit restarts the module. */
+            staged_routes?: components["schemas"]["ModuleStagedRoute"][] | null;
             /** @description What the supervisor has observed of this instance, written by the server and ignored on a write. */
             status: components["schemas"]["ResourceStatus"];
             /** @description When the host switches a service module off because it keeps failing. A key left out follows the server's core.modules_switch_off. Only a service module takes it. The write replaces the whole spec, so a client that leaves it out returns the module to the server's setting. */
@@ -7334,7 +7664,9 @@ export interface components {
             stops: components["schemas"]["ResourceStop"][];
         };
         ResourceModule: {
-            /** @description What the install granted: the permissions, events and records room the release asked for when an operator approved it. Absent for an install without approval, which leaves the module switched off; switching such a module on starts it with nothing granted. */
+            /** @description The browser origins this module adds to the ones the API answers. A page served from one may call the API from a browser while this instance is switched on. Absent when none is granted. */
+            allowed_origins?: string[];
+            /** @description What the install granted: the permissions, events and records room the release asked for when an operator approved it. Absent for an install without approval, which leaves the module switched off; switching such a module on starts it with nothing granted, and takes the admin role on the organization. */
             asked?: components["schemas"]["ModuleRequests"];
             /**
              * @description Who answers for this module, from its manifest's codeowner key.
@@ -7419,6 +7751,11 @@ export interface components {
              */
             core?: string;
             /**
+             * @description A request header the module marked required. The instance does not start while its service block does not grant it.
+             * @example Print-After-Upload
+             */
+            header?: string;
+            /**
              * @description The release this server has of that module. Absent when it is not installed, or when the caller may not see it.
              * @example 1.4.0
              */
@@ -7462,6 +7799,8 @@ export interface components {
             summary: string;
         };
         ResourceSection: {
+            /** @description On a printer tab, true when the module's manifest asks for the tab's page to be cross-origin isolated. The server then sends that page with both isolation headers unless the tab is hidden, and a client opens and leaves the tab with a full page load. Absent otherwise. */
+            cross_origin_isolated?: boolean;
             /** @description On a device slot, the devices the entry is drawn for. Absent for every device. */
             devices?: components["schemas"]["ResourceDeviceSelector"];
             /** @description For a slot handed a file, the file types the entry is drawn for: a lowercase extension with its dot, such as .3mf. Absent for every file. */
@@ -7490,7 +7829,7 @@ export interface components {
              */
             generation?: number;
             /**
-             * @description UI contributions of a module hidden for every viewer, each as slot key and identity joined by one /: pages/<path>, or settings, device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. Dashboard cards cannot be hidden. At most 64, each at most 200 characters, no duplicates. This hides a menu entry or a block and grants or removes no access: a hidden page still answers a direct link. An entry the module does not declare is kept and has no effect. Omitted or empty hides nothing.
+             * @description UI contributions of a module hidden for every viewer, each as slot key and identity joined by one /: pages/<path>, or device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. Dashboard cards, a module's settings tabs and its Printer tab cards cannot be hidden. At most 64, each at most 200 characters, no duplicates. This hides a menu entry or a block and grants or removes no access: a hidden page still answers a direct link. An entry the module does not declare is kept and has no effect. Omitted or empty hides nothing.
              * @example [
              *       "device_card/fleet-stats"
              *     ]
@@ -7524,6 +7863,8 @@ export interface components {
             runtime?: string;
             /** @description Read-only. Accepted so a read can be sent back, and ignored. */
             source?: string;
+            /** @description For a service module, each route whose request body the server writes into the module's data directory, with the largest body it takes, from 1 to 4096 MiB. The operator approves each route at install, and a write may change only the limit of a route listed here: a route it does not list keeps its limit, and a route the install did not approve is refused. Changing a limit restarts the module. */
+            staged_routes?: components["schemas"]["ModuleStagedRoute"][] | null;
             /** @description Read-only. Accepted so a read can be sent back, and ignored. */
             status?: components["schemas"]["ResourceStatus"];
             /** @description When the host switches a service module off because it keeps failing. A key left out follows the server's core.modules_switch_off. Only a service module takes it. The write replaces the whole spec, so a client that leaves it out returns the module to the server's setting. */
@@ -7627,7 +7968,7 @@ export interface components {
             /** @description The components this bundle hands other modules' bundles. */
             exports?: components["schemas"]["ResourceUIExport"][];
             /**
-             * @description The entries of its own interface the running module hides now, each as slot key and identity joined by one /, in the form hidden_contributions takes: pages/<path>, or settings, device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. The module states it while it runs, such as when a feature of its own is switched off, and it is empty after each start until the module states it again. A client hides an entry that is here or in hidden_contributions. Like those, a hidden page still answers a direct link. Omitted or empty hides nothing.
+             * @description The entries of its own interface the running module hides now, each as slot key and identity joined by one /: pages/<path>, or settings, device_card, device_section, device_info_section, device_tab, device_action, file_action or print_section followed by /<id>. The module states it while it runs, such as when a feature of its own is switched off, and it is empty after each start until the module states it again. A client hides an entry that is here or in hidden_contributions. Like those, a hidden page still answers a direct link. Omitted or empty hides nothing.
              * @example [
              *       "pages/customers"
              *     ]
@@ -7709,7 +8050,7 @@ export interface components {
             printer_name: string;
             /** @description Why it ended that way. Empty for a transfer that finished. */
             reason?: string;
-            /** @description The file's path inside that storage. */
+            /** @description The file's path inside that storage. Empty for a file an upload to the printer carried. */
             source: string;
             /**
              * Format: date-time
@@ -7720,7 +8061,7 @@ export interface components {
             started_by?: string;
             /** @description One of queued, sending, done, failed, cancelled or interrupted. Interrupted is a transfer that was running when this server stopped. */
             state: string;
-            /** @description The storage resource the file came from. */
+            /** @description The storage resource the file came from. Empty for a file an upload to the printer carried. */
             storage: string;
             /** @description The id this server gave the transfer. It is what the stop route and the event stream name it by. */
             transfer_id: string;
@@ -7787,8 +8128,16 @@ export interface components {
             managed_reason?: string;
             /** @description Whether applying an update needs postgres_backup_ack, because a PostgreSQL database is outside the backup the update takes. */
             postgres_backup_ack_required?: boolean;
+            /** @description Whether a pairing with the Beta Portal moves online updates to the portal. False when core.upgrade.release_repository names a repository. */
+            update_portal?: boolean;
+            /** @description The GitHub owner and repository this server takes online updates from while it is not paired with the Beta Portal. Empty while updates are off. */
+            update_repository?: string;
             /** @description The semantic version reported by this core binary. */
             version: string;
+        };
+        SetAllowedOriginsInputBody: {
+            /** @description The whole settings list, which replaces the stored one. Each entry is an exact origin such as https://slicer.example: a lowercase scheme and host, a port only when it is not the scheme's default, and nothing after the host. A wildcard is refused. An empty list stores none. */
+            origins: string[];
         };
         SetDefaultDashboardOutputBody: {
             /**
@@ -7822,6 +8171,13 @@ export interface components {
         SetNameOutputBody: {
             /** @description What the device is called now. It is the name that was sent, or the name this server composes from the reported model and serial when the request cleared it. */
             name: string;
+        };
+        SetPrinterAddressInputBody: {
+            /**
+             * @description The origin printers dial: an http or https scheme, a host and an optional port, with no path. Empty stores that the address follows the server, and replaces a value from the setup wizard's file.
+             * @example http://192.168.1.50:8080
+             */
+            address: string;
         };
         SetTagsInputBody: {
             /** @description The whole tag list this device is to carry, in the order to show it. A tag left out is removed, so this replaces rather than merges. Each tag is trimmed, keeps its case, and carries no comma. A new tag is at most 64 characters, and a tag the device already carries is kept at any length when its text is exactly the same. Two tags that differ only in case, joiners or emoji selectors are the same tag. */
@@ -7901,6 +8257,8 @@ export interface components {
         SetupConfiguration: {
             /** @description The operator's file. A key it sets wins over the wizard. */
             config_file: components["schemas"]["SetupFile"];
+            /** @description Whether this server runs in a container whose addresses are its own, such as a bridge network's. No entry of hosts is then an address a printer can reach. Absent means false. */
+            contained?: boolean;
             /** @description The names and addresses this machine answers on, which a certificate the wizard makes is likely to need. */
             hosts: string[] | null;
             /** @description Every key the wizard may ask, in the order the reference page lists them. */
@@ -7984,6 +8342,8 @@ export interface components {
         SetupMQTTBody: {
             /** @description That user's password. */
             password?: string;
+            /** @description Whether the person allowed the sink to read every printer, which is what lets it send their state. Without it the sink is declared and is granted nothing. */
+            read_printers?: boolean;
             /** @description The broker, such as tcp://broker.local:1883. ssl:// or mqtts:// connects over TLS. */
             url: string;
             /** @description The user the server signs in to the broker as. */
@@ -8444,6 +8804,186 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+        };
+    };
+    "list-allowed-origins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "origin": "https://dashboard.workshop.example",
+                     *           "source": "settings"
+                     *         },
+                     *         {
+                     *           "extension": "com.github.acme.slicer",
+                     *           "origin": "https://slicer.example",
+                     *           "source": "extension",
+                     *           "title": "Web slicer"
+                     *         }
+                     *       ],
+                     *       "version": "3eef3b532c284ff2"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AllowedOriginsOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+        };
+    };
+    "set-allowed-origins": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The version of the settings list last read, quotes included. A write whose version is not the stored list's is refused, so a change another person made in the meantime is not written over. */
+                "If-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "origins": [
+                 *         "https://dashboard.workshop.example"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["SetAllowedOriginsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "origin": "https://dashboard.workshop.example",
+                     *           "source": "settings"
+                     *         },
+                     *         {
+                     *           "extension": "com.github.acme.slicer",
+                     *           "origin": "https://slicer.example",
+                     *           "source": "extension",
+                     *           "title": "Web slicer"
+                     *         }
+                     *       ],
+                     *       "version": "3eef3b532c284ff2"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AllowedOriginsOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8927,6 +9467,77 @@ export interface operations {
             };
         };
     };
+    "open-page-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "cookie": {
+                     *         "expires": "2026-08-26T10:14:05Z",
+                     *         "http_only": true,
+                     *         "name": "pcl_session",
+                     *         "path": "/",
+                     *         "same_site": "Strict",
+                     *         "secure": true,
+                     *         "value": "pcl_7Kp2mQ9xLw4nRt8vBc3zYe_0000000000000000000000000000000000000000000_000000"
+                     *       },
+                     *       "expires_at": "2026-08-26T10:14:05Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OpenPageSessionOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+        };
+    };
     "collect-app-pairing": {
         parameters: {
             query?: never;
@@ -8953,6 +9564,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
+                     *       "access_token": "eyJhbGciOiJub25lIiwia2lkIjoicGNsIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ1c2VyOmFsaWNlIiwiaWF0IjoxNzg3NzM1NjQ1LCJleHAiOjE3OTU1MTE2NDUsImlzcyI6InBydXNhLWNvbm5lY3QiLCJqdGkiOiI3S3AybVE5eEx3NG5SdDh2QmMzelllIn0.pcl_7Kp2mQ9xLw4nRt8vBc3zYe_0000000000000000000000000000000000000000000_000000",
                      *       "created_at": "2026-08-26T09:14:05Z",
                      *       "expires_at": "2026-11-24T09:14:05Z",
                      *       "id": "7Kp2mQ9xLw4nRt8vBc3zYe",
@@ -8965,7 +9577,7 @@ export interface operations {
                      *       "token": "pcl_7Kp2mQ9xLw4nRt8vBc3zYe_0000000000000000000000000000000000000000000_000000"
                      *     }
                      */
-                    "application/json": components["schemas"]["CreatedCredentialBody"];
+                    "application/json": components["schemas"]["CollectedCredentialBody"];
                 };
             };
             /** @description Bad Request */
@@ -12065,7 +12677,7 @@ export interface operations {
                 tag?: string[] | null;
                 /** @description Deprecated. The tag filter spelled as labels, each key or key=value, comma separated. key=value finds the tag key: value, and a bare key finds the tag key or any tag that starts with key and a colon. A term that is not a valid label key or value is refused. Use tag instead. This parameter is removed in a later release. */
                 labels?: string[] | null;
-                /** @description Return only the devices reporting one of these machine states, comma separated. The values are the machine's own words, from the vocabulary the device kind declares, and the match ignores case. A device reporting none of them is left out. */
+                /** @description Return only the devices reporting one of these machine states, comma separated. The values are the machine's own words, from the vocabulary the device kind declares, plus OFFLINE, which matches every device that is not connected, and the match ignores case. A device that is not connected does not match the last state it reported. A device reporting none of them is left out. */
                 state?: string[] | null;
                 /** @description Return only the devices of one of these models, comma separated. The values are the machine's own spelling, as get-device-model-vocabulary lists them, and the match ignores case. */
                 model?: string[] | null;
@@ -12075,8 +12687,8 @@ export interface operations {
                 retired?: "exclude" | "include" | "only";
                 /** @description Return only the devices carrying an issue of one of these severities, comma separated: error, warning, info. It narrows items and total and never the issues rollup. */
                 severity?: string[] | null;
-                /** @description Order the answer by this field. Omitted is urgency: errors first, then printers waiting for a person, then silent ones, then the rest; ties are broken by device id. The order is applied before the page is cut, so paging through a sorted fleet walks it once. */
-                sort?: "urgency" | "name" | "model" | "state" | "last_seen" | "id";
+                /** @description Order the answer by this field. Omitted is urgency: errors first, then printers waiting for a person, then silent ones, then the rest; ties are broken by device id. camera puts first the printers that have a camera the caller may see, and orders each group by name and then by device id. With desc the printers without a camera come first, and the names stay in ascending order. The order is applied before the page is cut, so paging through a sorted fleet walks it once. */
+                sort?: "urgency" | "name" | "model" | "state" | "last_seen" | "id" | "camera";
                 /** @description Which way to read the sort field. It is asc unless you say otherwise, and it applies to the sort field, or to urgency when sort is omitted. */
                 order?: "asc" | "desc";
             };
@@ -12365,6 +12977,7 @@ export interface operations {
                      *             "core.command.beep",
                      *             "core.command.cancel_object",
                      *             "core.command.cancel_printer_ready",
+                     *             "core.command.change_filament",
                      *             "core.command.create_folder",
                      *             "core.command.delete_file",
                      *             "core.command.delete_folder",
@@ -12595,6 +13208,7 @@ export interface operations {
                      *             "core.command.beep",
                      *             "core.command.cancel_object",
                      *             "core.command.cancel_printer_ready",
+                     *             "core.command.change_filament",
                      *             "core.command.create_folder",
                      *             "core.command.delete_file",
                      *             "core.command.delete_folder",
@@ -12672,6 +13286,10 @@ export interface operations {
                      *         {
                      *           "default_order": "asc",
                      *           "field": "id"
+                     *         },
+                     *         {
+                     *           "default_order": "asc",
+                     *           "field": "camera"
                      *         }
                      *       ],
                      *       "total": 12
@@ -12941,6 +13559,7 @@ export interface operations {
                      *         "core.command.beep",
                      *         "core.command.cancel_object",
                      *         "core.command.cancel_printer_ready",
+                     *         "core.command.change_filament",
                      *         "core.command.create_folder",
                      *         "core.command.delete_file",
                      *         "core.command.delete_folder",
@@ -13774,12 +14393,149 @@ export interface operations {
             };
         };
     };
+    "upload-device-file": {
+        parameters: {
+            query: {
+                /** @description Where the file lands on the printer: storage-prefixed and relative, such as usb/part.bgcode. A path that starts or ends in white space, ends in a slash or a dot, or holds a control character, is refused. */
+                path: string;
+                /** @description Delete a file the printer already holds at path before sending this one. Without it such a file is refused with core.printer/FILE_NAME_TAKEN. */
+                replace?: boolean;
+                /** @description Send under a free name when the printer already holds a file at path, such as usb/part[1].bgcode, and keep the printer's file. Refused together with replace. */
+                keep_both?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The device's identity, as the listing reports it. */
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The file's bytes, streamed. Nothing on this path holds the file. */
+        requestBody: {
+            content: {
+                /**
+                 * @example M104 S215
+                 *     M140 S60
+                 *     G28
+                 */
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "path": "usb/models/warmup.gcode",
+                     *       "transfer": {
+                     *         "bytes_sent": 23,
+                     *         "bytes_total": 23,
+                     *         "ended_at": "2025-08-26T09:15:12Z",
+                     *         "path": "usb/models/warmup.gcode",
+                     *         "source": "",
+                     *         "started_at": "2025-08-26T09:14:05Z",
+                     *         "state": "done",
+                     *         "storage": "",
+                     *         "transfer_id": "01M1GRZD931RAKEXTQ7V15GC1K"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SendFileOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Length Required */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+        };
+    };
     "get-device-file-thumbnail": {
         parameters: {
             query: {
                 /** @description The storage-prefixed print file, such as usb/part.bgcode. */
                 path: string;
-                /** @description The file's size as the listing reported it. With modified, it names the version of the file, and a picture this server holds for that version is served without asking the printer. Absent or zero always asks. */
+                /** @description The file's size as the listing or a print's record reported it. With modified, it names the version of the file, and a picture this server holds for that version is served without asking the printer. Without modified, the time comes from the held listing of the folder. A file of another size is not served and answers core.storage/NO_THUMBNAIL. Absent or zero takes the held listing's version and checks no size. */
                 size?: number;
                 /** @description The file's modification time as the listing reported it, in seconds since the Unix epoch. Zero is a printer that reported none. */
                 modified?: number;
@@ -16775,6 +17531,7 @@ export interface operations {
                      *             "core.command.beep",
                      *             "core.command.cancel_object",
                      *             "core.command.cancel_printer_ready",
+                     *             "core.command.change_filament",
                      *             "core.command.create_folder",
                      *             "core.command.delete_file",
                      *             "core.command.delete_folder",
@@ -18231,9 +18988,8 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "from": "https://github.com/acme/spools/releases/download/v1.4.0/spools-1.4.0.tar.gz",
                  *       "module": "github.com/acme/spools",
-                 *       "version": "^1.4.0"
+                 *       "version": "1.4.0"
                  *     }
                  */
                 "application/json": components["schemas"]["ModuleRelease"];
@@ -20066,6 +20822,166 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+        };
+    };
+    "get-printer-address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "address": "http://192.168.1.10:8080",
+                     *       "contained": false,
+                     *       "hosts": [
+                     *         {
+                     *           "address": "192.168.1.10",
+                     *           "interface": "eth0",
+                     *           "kind": "network",
+                     *           "origin": "http://192.168.1.10:8080"
+                     *         }
+                     *       ],
+                     *       "source": "settings"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PrinterAddressState"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+        };
+    };
+    "set-printer-address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "address": "http://192.168.1.10:8080"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SetPrinterAddressInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "address": "http://192.168.1.10:8080",
+                     *       "contained": false,
+                     *       "hosts": [
+                     *         {
+                     *           "address": "192.168.1.10",
+                     *           "interface": "eth0",
+                     *           "kind": "network",
+                     *           "origin": "http://192.168.1.10:8080"
+                     *         }
+                     *       ],
+                     *       "source": "settings"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PrinterAddressState"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemError"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23531,6 +24447,8 @@ export interface operations {
                 path: string;
                 /** @description Write the file as a temporary copy: a file on its way to a printer that is not kept. The server puts it in a folder of its own and answers where, and only the last part of path, the file's name, is used. A file uploaded without it is never deleted by the server. */
                 temporary?: boolean;
+                /** @description Replace the file already at path. Without it, a path that holds a file is refused with 409 core.storage/FILE_NAME_TAKEN. A folder is never replaced: a path that holds one is refused with 409 core.storage/FOLDER_NAME_TAKEN, replace or not. It applies to a kept file only: a temporary copy always lands in a folder of its own, so the server ignores it with temporary=true. */
+                replace?: boolean;
             };
             header?: never;
             path: {
@@ -23648,6 +24566,8 @@ export interface operations {
                 path: string;
                 /** @description Write the file as a temporary copy: a file on its way to a printer that is not kept. The server puts it in a folder of its own and answers where, and only the last part of path, the file's name, is used. A file uploaded without it is never deleted by the server. */
                 temporary?: boolean;
+                /** @description Replace the file already at path. Without it, a path that holds a file is refused with 409 core.storage/FILE_NAME_TAKEN. A folder is never replaced: a path that holds one is refused with 409 core.storage/FOLDER_NAME_TAKEN, replace or not. It applies to a kept file only: a temporary copy always lands in a folder of its own, so the server ignores it with temporary=true. */
+                replace?: boolean;
             };
             header?: never;
             path: {
@@ -24721,10 +25641,11 @@ export interface operations {
                      *       "default_language": "en",
                      *       "diagnostics": true,
                      *       "enabled": true,
+                     *       "max_upload_bytes": 209715200,
                      *       "modules": true,
+                     *       "printer_address": "http://192.168.1.10:8080",
                      *       "printer_admission": "approval",
                      *       "printer_custom_ca": false,
-                     *       "skin": "default",
                      *       "theme": "system",
                      *       "title": "Prusa Connect",
                      *       "upgrades": true
@@ -24774,7 +25695,7 @@ export interface operations {
                      *           "path": "/api/v1/vocabularies/event-types",
                      *           "reference": "/docs/event-types/",
                      *           "summary": "The core event types this build publishes, and the class each one is carried under.",
-                     *           "version": "3.8.0"
+                     *           "version": "3.9.0"
                      *         }
                      *       ]
                      *     }
@@ -25354,7 +26275,7 @@ export interface operations {
                      *         }
                      *       ],
                      *       "namespace": "com.prusa.connect.",
-                     *       "version": "3.8.0",
+                     *       "version": "3.9.0",
                      *       "vocabulary": "event-types"
                      *     }
                      */

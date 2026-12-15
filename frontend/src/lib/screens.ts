@@ -12,6 +12,7 @@ import type {
   DeviceModels,
   DeviceStates,
   DiscoveryVisibility,
+  AllowedOrigins,
   TimeServerSwitch,
   Fleet,
   FleetListing,
@@ -20,6 +21,7 @@ import type {
   Modules,
   NearbyPrinters,
   Preferences,
+  PrinterAddressStore,
   PrinterStorages,
   RunningTransfers,
   ServerHealth,
@@ -40,6 +42,7 @@ import type { ModuleCatalogue } from './stores/module-catalogue.svelte';
 import type { ModuleOperations } from './stores/module-operations.svelte';
 import type { Registrations } from './stores/registrations.svelte';
 import type { FractalShares } from './stores/fractal-shares.svelte';
+import type { FractalPrinters } from './stores/fractal-printers.svelte';
 import type { FractalStores } from './stores/fractal-stores.svelte';
 import type { Sends } from './stores/sends.svelte';
 import Account from './screens/account.svelte';
@@ -72,6 +75,13 @@ import Tags from './screens/tags.svelte';
 
 export interface AppContext {
   fleet: Fleet;
+  /**
+   * Address of a preview for a file on the printer. A size, such as a print's
+   * record carries, shows no picture for a file of another length.
+   */
+  deviceThumbnail?:
+    | ((deviceId: string, path: string, size?: number) => string | undefined)
+    | undefined;
   /** The states each device kind's adapter declared. */
   deviceStates: DeviceStates;
   /** What each reason a printer can carry an issue means. */
@@ -111,6 +121,9 @@ export interface AppContext {
   discovery: DiscoveryVisibility;
   /** Whether this server answers the time on its network. */
   timeServer: TimeServerSwitch;
+  allowedOrigins: AllowedOrigins;
+  /** The address printers dial, with this server's addresses. */
+  printerAddress: PrinterAddressStore;
   /** Whether this server is ready, and how the printers behind each connector stand. */
   health: ServerHealth;
   /** Signed core releases, the current update transaction and protected backups. */
@@ -129,6 +142,8 @@ export interface AppContext {
   fractalShares: FractalShares;
   /** The folders the Fractal servers above and below share with this one. */
   fractalStores: FractalStores;
+  /** The printers below this server in the Fractal tree. */
+  fractalPrinters: FractalPrinters;
   /** The one store of a printer's file transfers, shared by every page. */
   transfers: (deviceId: string) => Transfers;
   /** What each printer said its storages are, for the print picker. */

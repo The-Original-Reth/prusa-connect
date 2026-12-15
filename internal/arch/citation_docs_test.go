@@ -279,6 +279,7 @@ var pagesCitingNothing = []string{
 	"reference/go-sdk/storageapi-storageapitest.md",
 	"reference/go-sdk/accessapi.md",
 	"reference/go-sdk/diagnosticsapi.md",
+	"reference/go-sdk/driverwire.md",
 	"reference/go-sdk/storageapi.md",
 	"reference/go-sdk/transferapi.md",
 	"reference/go-sdk/uiapi.md",
@@ -289,11 +290,16 @@ var pagesCitingNothing = []string{
 	// The official extension pages: prose around a region the generator
 	// writes from each extension's module.yaml and openapi.json.
 	"reference/extensions/buddy-debug-logs.md",
+	"reference/extensions/buddy3d-camera.md",
+	"reference/extensions/easyprint.md",
 	"reference/extensions/fleet-stats.md",
 	"reference/extensions/index.md",
 	"reference/extensions/materials.md",
 	"reference/extensions/parts.md",
+	"reference/extensions/prusaslicer2-connector.md",
+	"reference/extensions/prusaslicer3-connector.md",
 	"reference/extensions/server-slicing.md",
+	"reference/extensions/simple-queue.md",
 	"reference/extensions/threemf.md",
 	"reference/module-slots.md",
 	"resource-kinds.md",
@@ -1583,8 +1589,8 @@ func importIdentifier(spec *ast.ImportSpec) string {
 		return ""
 	}
 
-	if cut := strings.LastIndex(path, "/"); cut >= 0 {
-		return path[cut+1:]
+	if _, after, ok := strings.CutLast(path, "/"); ok {
+		return after
 	}
 
 	return path

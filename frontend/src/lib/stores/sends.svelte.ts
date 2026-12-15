@@ -2,7 +2,9 @@
 // this server first, then sent from there to the printer, and printed there
 // when the person asked for that. A file the person
 // keeps is saved into a storage folder they chose. Any other file goes up as
-// a temporary copy, which the server deletes once it is sent.
+// a temporary copy, which the server deletes once it is sent, or straight to
+// a printer that reads a file once from its start, and then the server
+// stores nothing.
 //
 // Beside them it draws every other file the server is sending to a printer
 // the person may read, whoever started it and from whichever browser, so two
@@ -12,6 +14,8 @@
 // when the person moves to another page, and the shell can draw every file
 // on its way wherever the person is.
 import type {
+  BrowserUpload,
+  DataFault,
   RunningTransferRow,
   RunningTransfers,
   PrintEnd,
@@ -20,7 +24,7 @@ import type {
   TransferMoved,
   Transfers,
 } from '@prusa/connect-ui/data';
-import { runningTransferOf } from '@prusa/connect-ui/data';
+import { runningTransferOf, TRANSFER_RUNNING } from '@prusa/connect-ui/data';
 
 /** What this store reads of the Storage store. */
 export type SendsStorage = Pick<
@@ -31,7 +35,7 @@ export type SendsStorage = Pick<
 /** What this store reads of one printer's Transfers store. */
 export type SendsTransfers = Pick<
   Transfers,
-  'send' | 'print' | 'error' | 'waiting'
+  'send' | 'print' | 'error' | 'waiting' | 'upload' | 'uploads' | 'cancelUpload'
 >;
 
 /** What this store reads of the store of every running transfer. */
@@ -41,25 +45,51 @@ export type SendsRunning = Pick<
   | 'progress'
   | 'landedAt'
   | 'awaitLanding'
+  | 'whenOnItsWay'
+  | 'notOnItsWay'
   | 'forget'
   | 'stop'
   | 'stopping'
+  | 'load'
 >;
 
 /**
- * Where one file still going somewhere is: on its way to this server, or on
- * its way from this server to the printer.
+ * Where one file still going somewhere is: on its way to this server, on this
+ * server waiting for its printer to finish the file before it, waiting for the
+ * person to answer about a name the printer or the storage holds, on this
+ * server while it asks the printer about the name or deletes the printer's
+ * file to replace it, or on its way from this server to the printer. A row
+ * is `'checking'` or `'replacing'` while its job is sending and no transfer
+ * for it is listed yet. A file sent straight is also `'checking'` while the
+ * page reads the printer's folder again after a send that got no answer.
  */
-export type SendStep = 'uploading' | 'sending';
+export type SendStep =
+  'uploading' | 'waiting' | 'asking' | 'checking' | 'replacing' | 'sending';
 
 /**
- * What a send ended with. A job ended by `reset()` answers `'cancelled'`.
- * `'taken'` is a printer that holds a file of that name: the printer's page
- * asks the person whether to replace it. `'refused'` is a file that landed
- * and that the printer would not start: its reason is the printer store's
- * error.
+ * What a send ended with. A job ended by `reset()` answers `'cancelled'`, and
+ * so does a kept file the person chose not to put over the storage's file of
+ * that name. `'taken'` is a printer that holds a file of that name: the
+ * printer's page asks the person whether to replace it. `'folderTaken'` is a
+ * kept file whose name a folder holds in the storage, which nothing replaces.
+ * `'refused'` is a file that landed and that the printer would not start: its
+ * reason is the printer store's error.
  */
-export type SendOutcome = 'done' | 'failed' | 'cancelled' | 'taken' | 'refused';
+export type SendOutcome =
+  'done' | 'failed' | 'cancelled' | 'taken' | 'folderTaken' | 'refused';
+
+/**
+ * A kept file whose name a file already holds in the storage, waiting for the
+ * person to say whether to replace that file. `id` is what `answerTaken`
+ * takes.
+ */
+export interface StorageTaken {
+  readonly id: string;
+  readonly deviceId: string;
+  readonly name: string;
+  /** True when the file is to be printed once it lands. */
+  readonly print: boolean;
+}
 
 export interface SendRow {
   /** Stable while the row is drawn, and what `cancel` takes. */
@@ -68,6 +98,8 @@ export interface SendRow {
   /** The printer's name. */
   readonly printerName: string;
   readonly name: string;
+  /** Where the file lands on the printer, such as `usb/cube.bgcode`. */
+  readonly path: string;
   readonly step: SendStep;
   /** From 0 to 1 within the current step. Null while the length is unknown. */
   readonly progress: number | null;
@@ -95,16 +127,51 @@ interface Job {
   readonly source: string;
   /** Whether the file is saved in the storage, or only a temporary copy. */
   readonly kept: boolean;
+  /**
+   * True when the file goes from this browser straight to the printer. It
+   * names no storage and no source, as its transfer does.
+   */
+  readonly streamed?: boolean;
+  /**
+   * True when the page itself has work once a file sent straight lands: a
+   * print to start, or a module's choice to run. Both wait for the server's
+   * answer, which a closed page never reads. A firmware image to flash is
+   * held by `flash`, whichever way it goes.
+   */
+  readonly followUp?: boolean;
   readonly destination: string;
   /** True when the printer starts the file once it lands. */
   readonly print: boolean;
+  /** True when the file is a firmware image to be flashed once it lands. */
+  readonly flash?: boolean;
   readonly step: SendStep;
+  /** True once the person chose to replace the printer's file. */
+  readonly replacing?: boolean;
+  /**
+   * True once the person chose to keep both files. The server then sends the
+   * file under a free name such as `part[1].bgcode`, so its transfer lands at
+   * another path than `destination`.
+   */
+  readonly keptBoth?: boolean;
   /** The bytes of a temporary copy sent so far, and of the whole file. */
   readonly sent: number;
   readonly total: number;
 }
 
 const nameOf = (path: string): string => path.split('/').pop() ?? path;
+
+/**
+ * Whether `path` is where the server puts a file that keeps both: the same
+ * folder, and the name with a number such as `[1]` added before its
+ * extension.
+ */
+const freeNameOf = (destination: string, path: string): boolean => {
+  const folderOf = (one: string): string =>
+    one.slice(0, one.lastIndexOf('/') + 1);
+  if (folderOf(destination) !== folderOf(path)) return false;
+
+  return nameOf(path).replace(/\[\d+\]/, '') === nameOf(destination);
+};
 
 /** What a job's transfer moves, as the store of running transfers names it. */
 const movedOf = (job: Job): TransferMoved => ({
@@ -113,6 +180,69 @@ const movedOf = (job: Job): TransferMoved => ({
   source: job.source,
   path: job.destination,
 });
+
+// How often a file waiting for a free printer has the running transfers read
+// again.
+const RECHECK_MS = 30_000;
+
+// Whether the person is still asked about the name this job's file met on
+// its printer.
+const isAsked = (job: Job, transfers: SendsTransfers): boolean =>
+  transfers.waiting.some(
+    (one) =>
+      one.storage === job.storage &&
+      one.source === job.source &&
+      one.path === job.destination,
+  );
+
+/** A path on a printer, the same whether or not it starts with a slash. */
+const onPrinter = (path: string): string => path.replace(/^\/+/, '');
+
+/**
+ * This tab's files for one printer that its page draws as its own rows,
+ * oldest first, until the transfer that moves one is listed in `moving`.
+ * An ended transfer to the same path stands for the file only once the file
+ * has landed: before then it is an earlier send of the same name.
+ */
+export const pendingSendsOf = (
+  rows: readonly SendRow[],
+  deviceId: string,
+  moving: readonly { readonly path: string; readonly state: string }[],
+): SendRow[] =>
+  rows
+    .filter(
+      (row) =>
+        row.deviceId === deviceId &&
+        row.id.startsWith('job:') &&
+        (row.step === 'uploading' ||
+          row.step === 'waiting' ||
+          row.step === 'asking' ||
+          !moving.some(
+            (one) =>
+              onPrinter(one.path) === onPrinter(row.path) &&
+              (TRANSFER_RUNNING.includes(one.state) || row.progress === 1),
+          )),
+    )
+    .reverse();
+
+/**
+ * The files of one drop in the order they go to the printer, each with
+ * whether it is printed: the one at `print` goes first and is the only one
+ * printed, and the rest keep their order and are copied. `print` is a place
+ * among `files`, so two files of the same name stay two.
+ */
+export const printFirst = <T>(
+  files: readonly T[],
+  print: number | undefined,
+): { file: T; print: boolean }[] => {
+  const picked = print === undefined ? undefined : files[print];
+  const rest = files.filter((_, at) => at !== print);
+
+  return [
+    ...(picked === undefined ? [] : [{ file: picked, print: true }]),
+    ...rest.map((file) => ({ file, print: false })),
+  ];
+};
 
 /** A name inside a folder, where the empty folder is the storage's root. */
 const joinPath = (folder: string, name: string): string =>
@@ -155,7 +285,23 @@ export class Sends {
   // draws it.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   readonly #aborts = new Map<number, AbortController>();
+  // The last send to each printer, by printer. A Buddy board fetches one file
+  // at a time and refuses a second as busy, so the sends to one printer go one
+  // after another. It is not reactive, because nothing draws it.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  readonly #lanes = new Map<string, Promise<void>>();
+  // The place in its printer's line that a file the printer holds under its
+  // name keeps while the person is asked about it, by printer. Replacing the
+  // file goes in that place, before the files dropped after it. It is not
+  // reactive, because nothing draws it.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  readonly #held = new Map<string, { jobId: number; handOn: () => void }>();
   #next = 0;
+  // The kept files waiting for the person's answer about the storage's file
+  // of their name, oldest first, each with the way to hand the answer on.
+  #asking = $state.raw<
+    readonly (StorageTaken & { readonly answer: (replace: boolean) => void })[]
+  >([]);
   // Counts the resets. A chain that started before a reset records nothing.
   #resets = 0;
 
@@ -182,17 +328,30 @@ export class Sends {
     const own = this.#jobs.map((job): SendRow => {
       const relay = job.step === 'sending' ? this.#transferOf(job) : undefined;
       if (relay !== undefined) claimed.add(relay.transferId);
+      if (job.streamed === true) return this.#streamedRow(job, relay);
+      // Sending, and no transfer opened yet: the server is asking the printer
+      // about the name, or deleting the printer's file to replace it.
+      const opening =
+        job.step === 'sending' &&
+        relay === undefined &&
+        !this.#running.landedAt(movedOf(job));
+      const before = job.replacing === true ? 'replacing' : 'checking';
 
       return {
         id: `job:${String(job.id)}`,
         deviceId: job.deviceId,
         printerName: job.printerName,
-        name: job.name,
-        step: job.step,
+        // A file that keeps both lands under a free name, so its row says
+        // that name once its transfer runs.
+        name: relay === undefined ? job.name : nameOf(relay.path),
+        path: relay?.path ?? job.destination,
+        step: opening ? before : job.step,
         progress: this.#progressOf(job, relay),
         mine: true,
         startedBy: undefined,
-        canCancel: job.step === 'uploading' || relay?.canStop === true,
+        canCancel:
+          (job.step !== 'sending' && job.step !== 'asking') ||
+          relay?.canStop === true,
         stopping:
           relay !== undefined && this.#running.stopping(relay.transferId),
       };
@@ -205,6 +364,7 @@ export class Sends {
         deviceId: row.deviceId,
         printerName: row.printerName,
         name: nameOf(row.path),
+        path: row.path,
         step: 'sending',
         progress: this.#running.progress(row.transferId),
         mine: row.mine,
@@ -222,12 +382,30 @@ export class Sends {
   }
 
   /**
-   * True while the browser still holds a file's bytes. Closing the tab then
-   * loses the file, which is what the shell asks the person about.
+   * True while the browser still holds a file's bytes, or a file waits here
+   * for its printer. Closing the tab then loses the file, which is what the
+   * shell asks the person about. A file going straight to the printer is lost
+   * until its last byte has gone. One the page then starts, or hands to a
+   * module's choice, is lost until the server has answered and the page has
+   * done so. A firmware image counts until it has landed, whether it goes
+   * straight or from a copy on this server, because the page sends the flash
+   * only after that answer.
    */
   get uploading(): boolean {
-    return this.#jobs.some((job) => job.step === 'uploading');
+    return this.#uploading;
   }
+
+  // Derived, so a reader is told when the answer changes and not on every
+  // step of a file's progress.
+  readonly #uploading: boolean = $derived(
+    this.#jobs.some(
+      (job) =>
+        job.step !== 'sending' ||
+        job.flash === true ||
+        (job.streamed === true &&
+          (job.followUp === true || this.#holdsBytes(job))),
+    ),
+  );
 
   /**
    * Uploads one file into `storage`, then sends it to the printer at
@@ -235,20 +413,49 @@ export class Sends {
    * resolves to the outcome it ended with. A job ended by `reset()` resolves
    * to `'cancelled'`.
    *
+   * A printer fetches one file at a time, so the sends to one printer go one
+   * after another, in the order they were asked for. A file whose turn has
+   * not come is `'waiting'`, and `cancel` takes it out of the line.
+   *
    * `keep` is the folder of `storage` the file is saved in, and the empty
    * string is its root. Without it the file goes up as a temporary copy,
    * which the server deletes once the file has landed or the transfer was
    * stopped, and keeps for a while after a failed send so the printer page
-   * can send it again.
+   * can send it again. A temporary copy goes up only once its turn has come,
+   * because the server also deletes one nobody has sent for an hour.
    *
    * The same kept file already going up to the same place is not uploaded
    * again: this send waits for that upload, then sends to its own printer. A
    * file is the same when its name, size and last change time match.
    *
-   * `print` starts the file once it lands. The server sends it and starts it
-   * in one request, so the print goes on when the page is closed. A start
-   * the printer refuses answers `'refused'` and hands how it ended, with the
-   * printer's fault, to `onRefused`.
+   * `print` starts the file once it lands. For a file that goes up to this
+   * server, the server sends it and starts it in one request, so the print
+   * goes on when the page is closed. A file sent straight is started by the
+   * page once the server says it landed, so it counts as `uploading` until
+   * the start is answered. A start the printer refuses answers `'refused'`
+   * and hands how it ended, with the printer's fault, to `onRefused`.
+   *
+   * `flash` marks a firmware image to be flashed once it lands, so the
+   * question about a name the printer holds offers the flash. The caller
+   * sends the flash, so the file counts as `uploading` until it has landed.
+   * The flash waits for that answer, which a closed page never reads.
+   *
+   * `stream` sends a file that is not kept from this browser straight to the
+   * printer, which then has to read a file once from its start. The server
+   * stores nothing. The file goes once its turn has come: the printer's
+   * listing is read for the name, a name the printer holds is asked about
+   * before any byte goes, and the bytes go with their progress. A file still
+   * going up is lost when the page is left.
+   *
+   * `onItsWay` runs once this server is sending the file to the printer,
+   * with the path it lands at, which is another name when the person kept
+   * both files. It does not wait for the landing, and a send that never
+   * starts never runs it. A file sent straight runs it once the server says
+   * where the file landed, and counts as `uploading` until then.
+   *
+   * `onFailed` is called with the fault of a file sent straight that ended
+   * `'failed'`, and of a file whose copy this server did not take. Such a file
+   * may have no row, so the caller says why it was not sent.
    */
   async send(
     file: File,
@@ -259,59 +466,327 @@ export class Sends {
     {
       keep,
       print = false,
+      flash = false,
+      stream = false,
       onRefused,
+      onItsWay,
+      onFailed,
     }: {
       keep?: string | undefined;
       print?: boolean;
+      flash?: boolean;
+      stream?: boolean;
       onRefused?: (ended: PrintEnd) => void;
+      onItsWay?: ((path: string) => void) | undefined;
+      onFailed?: ((fault: DataFault) => void) | undefined;
     } = {},
   ): Promise<SendOutcome> {
     const resets = this.#resets;
     this.#next += 1;
     const kept = keep !== undefined;
+    const streamed = stream && !kept;
+    const queued = this.#lanes.has(deviceId) || this.#busy(deviceId);
+    // A file not kept waits for its turn before anything goes. One sent
+    // straight then goes to the printer, and any other up to this server.
+    let step: SendStep = 'uploading';
+    if (queued && !kept) step = 'waiting';
+    else if (streamed) step = 'sending';
     let job: Job = {
       id: this.#next,
       deviceId,
       printerName,
-      storage,
+      storage: streamed ? '' : storage,
       name: file.name,
       source: kept ? joinPath(keep, file.name) : '',
       kept,
+      streamed,
+      followUp: streamed && (print || onItsWay !== undefined),
       destination: `${directory}/${file.name}`,
       print,
-      step: 'uploading',
+      flash,
+      step,
       sent: 0,
       total: file.size,
     };
     this.#jobs = [job, ...this.#jobs];
 
+    // The place in the printer's line is taken now, so the files go to the
+    // printer in the order they were asked for and not in the order their
+    // uploads end.
+    const turn = this.#turn(job);
     const transfers = this.#transfers(deviceId);
-    const saved = kept
-      ? await this.#upload(storage, job.source, file)
-      : await this.#uploadTemporary(job, file);
-    if (resets !== this.#resets) return 'cancelled';
-    if (saved === 'cancelled' || saved === 'failed') {
-      this.#end(job.id);
-
-      return saved;
-    }
-    if (saved === undefined) {
-      // The Storage row for this key may now belong to a later upload of
-      // the same name from the Storage page, and it still reads "sending":
-      // that later upload superseded this one, which counts as a cancel and
-      // not a failure. Only a row the Storage store marked failed carries a
-      // fault.
-      const upload = this.#uploadOf(job);
-      this.#end(job.id);
-
-      return upload?.state === 'failed' ? 'failed' : 'cancelled';
+    if (kept) {
+      return this.#upAndDeliver(job, file, transfers, resets, turn, {
+        onRefused,
+        onItsWay,
+        onFailed,
+      });
     }
 
-    job = { ...job, source: saved.path, step: 'sending' };
+    const handOn = turn instanceof Promise ? await turn : turn;
+    if (resets !== this.#resets) {
+      handOn?.();
+
+      return 'cancelled';
+    }
+    if (handOn === undefined) {
+      this.#end(job.id);
+
+      return 'cancelled';
+    }
+    if (streamed) {
+      return this.#stream(job, file, transfers, resets, handOn, {
+        onRefused,
+        onItsWay,
+        onFailed,
+      });
+    }
+    job = { ...job, step: 'uploading' };
+    this.#put(job);
+
+    return this.#upAndDeliver(job, file, transfers, resets, handOn, {
+      onRefused,
+      onItsWay,
+      onFailed,
+    });
+  }
+
+  // Uploads the file, waits for its turn at the printer when that has not
+  // come yet, and sends the file. The turn is handed on however it ends.
+  async #upAndDeliver(
+    uploading: Job,
+    file: File,
+    transfers: SendsTransfers,
+    resets: number,
+    turn: (() => void) | Promise<(() => void) | undefined>,
+    {
+      onRefused,
+      onItsWay,
+      onFailed,
+    }: {
+      onRefused: ((ended: PrintEnd) => void) | undefined;
+      onItsWay: ((path: string) => void) | undefined;
+      onFailed: ((fault: DataFault) => void) | undefined;
+    },
+  ): Promise<SendOutcome> {
+    let handOn = turn instanceof Promise ? undefined : turn;
+    let held = false;
+    try {
+      let job = uploading;
+      const { storage, kept } = job;
+      let saved = kept
+        ? await this.#upload(storage, job.source, file)
+        : await this.#uploadTemporary(job, file);
+      if (resets !== this.#resets) return 'cancelled';
+      // A kept file meets the storage's own files before the printer's line:
+      // a folder of its name ends it, and a file of its name asks the person.
+      // Either ends only this file, and the finally below hands its turn on.
+      if (saved === undefined && kept) {
+        const state = this.#uploadOf(job)?.state;
+        if (state === 'folderTaken') {
+          this.#end(job.id);
+
+          return 'folderTaken';
+        }
+        if (state === 'taken') {
+          job = { ...job, step: 'asking' };
+          this.#put(job);
+          const replace = await this.#ask(job);
+          if (resets !== this.#resets) return 'cancelled';
+          if (!replace) {
+            this.#end(job.id);
+
+            return 'cancelled';
+          }
+          job = { ...job, step: 'uploading' };
+          this.#put(job);
+          saved = await this.#upload(storage, job.source, file, true);
+          if (resets !== this.#resets) return 'cancelled';
+        }
+      }
+      if (saved === 'cancelled') {
+        this.#end(job.id);
+
+        return saved;
+      }
+      // No transfer is listed for a copy this server did not take, so the
+      // caller is told why.
+      if (saved !== undefined && 'fault' in saved) {
+        this.#end(job.id);
+        onFailed?.(saved.fault);
+
+        return 'failed';
+      }
+      if (saved === undefined) {
+        // The Storage row for this key may now belong to a later upload of
+        // the same name from the Storage page, and it still reads "sending":
+        // that later upload superseded this one, which counts as a cancel and
+        // not a failure. Only a row the Storage store marked failed carries a
+        // fault.
+        const upload = this.#uploadOf(job);
+        this.#end(job.id);
+        if (upload?.state !== 'failed') return 'cancelled';
+        if (upload.fault !== undefined) onFailed?.(upload.fault);
+
+        return 'failed';
+      }
+
+      job = { ...job, source: saved.path };
+      if (handOn === undefined && turn instanceof Promise) {
+        job = { ...job, step: 'waiting' };
+        this.#put(job);
+        handOn = await turn;
+        if (resets !== this.#resets) return 'cancelled';
+        if (handOn === undefined) {
+          this.#end(job.id);
+
+          return 'cancelled';
+        }
+      }
+
+      // A transfer somebody started while this file went up is waited for
+      // too, and the file can be cancelled meanwhile.
+      if (handOn !== undefined && this.#busy(job.deviceId)) {
+        job = { ...job, step: 'waiting' };
+        this.#put(job);
+        const free = await this.#await(job, this.#free(job.deviceId), handOn);
+        if (resets !== this.#resets) return 'cancelled';
+        if (free === undefined) {
+          this.#end(job.id);
+
+          return 'cancelled';
+        }
+      }
+
+      const outcome = await this.#deliver(
+        { ...job, step: 'sending' },
+        transfers,
+        resets,
+        onRefused,
+        onItsWay,
+      );
+      if (outcome === 'taken' && handOn !== undefined) {
+        this.#hold(job, transfers, handOn);
+        held = true;
+      }
+
+      return outcome;
+    } finally {
+      // A place the question holds is handed on by its answer. A turn that
+      // comes after the job ended is handed straight on.
+      if (!held) {
+        if (handOn !== undefined) handOn();
+        else if (turn instanceof Promise) void turn.then((late) => late?.());
+      }
+    }
+  }
+
+  // Sends a file from this browser straight to the printer, once its turn has
+  // come. The turn is handed on however it ends, unless the question about a
+  // name the printer holds keeps it.
+  async #stream(
+    job: Job,
+    file: File,
+    transfers: SendsTransfers,
+    resets: number,
+    handOn: () => void,
+    {
+      onRefused,
+      onItsWay,
+      onFailed,
+    }: {
+      onRefused: ((ended: PrintEnd) => void) | undefined;
+      onItsWay: ((path: string) => void) | undefined;
+      onFailed: ((fault: DataFault) => void) | undefined;
+    },
+  ): Promise<SendOutcome> {
+    let held = false;
+    try {
+      this.#put({ ...job, step: 'sending' });
+      const ended = await transfers.upload(file, job.destination, {
+        print: job.print,
+        flash: job.flash,
+      });
+      if (resets !== this.#resets) return 'cancelled';
+      // The module's choice is handed the file before the job ends, so the
+      // page counts as busy until then.
+      if (ended.kind === 'done') onItsWay?.(ended.sent.path);
+      this.#end(job.id);
+      if (ended.kind === 'taken') {
+        this.#hold(job, transfers, handOn);
+        held = true;
+
+        return 'taken';
+      }
+      if (ended.kind === 'failed') onFailed?.(ended.fault);
+      if (ended.kind !== 'done') return ended.kind;
+
+      const printed = ended.printed;
+      if (printed === undefined || printed.answer?.ok === true) return 'done';
+      onRefused?.(printed);
+
+      return 'refused';
+    } finally {
+      if (!held) handOn();
+    }
+  }
+
+  // Keeps the job's place in its printer's line while the person is asked
+  // about the name the printer holds. Replacing the file takes the place
+  // through inTurn; keeping the printer's file hands it on.
+  #hold(job: Job, transfers: SendsTransfers, handOn: () => void): void {
+    const { deviceId } = job;
+    const asked = (): boolean => isAsked(job, transfers);
+    // The file stays drawn while the person is asked, in the place it had
+    // among the files of its drop, so it is never gone from the page.
+    this.#jobs = [...this.#jobs, { ...job, step: 'asking' as const }].sort(
+      (one, other) => other.id - one.id,
+    );
+    const held = { jobId: job.id, handOn };
+    this.#held.set(deviceId, held);
+    const stop = $effect.root(() => {
+      $effect(() => {
+        if (asked()) return;
+        if (this.#held.get(deviceId) === held) {
+          this.#held.delete(deviceId);
+          this.#end(job.id);
+          handOn();
+        }
+        queueMicrotask(stop);
+      });
+    });
+  }
+
+  // Sends a file that is on this server to its printer, and prints it when
+  // the job says so.
+  async #deliver(
+    job: Job,
+    transfers: SendsTransfers,
+    resets: number,
+    onRefused: ((ended: PrintEnd) => void) | undefined,
+    onItsWay: ((path: string) => void) | undefined,
+  ): Promise<SendOutcome> {
+    const { storage, deviceId } = job;
     // A landing of the same file to the same place from an earlier send is
     // not this one's.
     this.#running.awaitLanding(movedOf(job));
+    if (onItsWay !== undefined) {
+      this.#running.whenOnItsWay(
+        { deviceId, storage, source: job.source },
+        onItsWay,
+      );
+    }
     this.#put(job);
+
+    // A send that started no transfer takes its wait back, so a later send
+    // of the same file does not run it.
+    const notSent = (end: SendOutcome): SendOutcome => {
+      if (onItsWay !== undefined) {
+        this.#running.notOnItsWay({ deviceId, storage, source: job.source });
+      }
+
+      return end;
+    };
 
     if (job.print) {
       const printed = await transfers.print(
@@ -325,10 +800,16 @@ export class Sends {
       if (printed?.answer !== undefined) {
         onRefused?.(printed);
 
-        return 'refused';
+        return notSent('refused');
       }
     } else {
-      const sent = await transfers.send(storage, job.source, job.destination);
+      const sent = await transfers.send(
+        storage,
+        job.source,
+        job.destination,
+        false,
+        { flash: job.flash },
+      );
       if (resets !== this.#resets) return 'cancelled';
       this.#end(job.id);
       if (sent !== undefined) return 'done';
@@ -336,20 +817,105 @@ export class Sends {
 
     // A name the printer holds is not a failure: the send waits in the
     // printer's store for the person's answer, and the printer page asks.
-    const asked = transfers.waiting.some(
-      (one) =>
-        one.storage === storage &&
-        one.source === job.source &&
-        one.path === job.destination,
-    );
-    if (asked) return 'taken';
+    if (isAsked(job, transfers)) return 'taken';
 
     // A transfer stopped on the printer page answers the send with an
     // error too. `sendFailure` in `internal/app/devicefiles.go` marks it
     // with the parameter `event` set to "stopped", which is not a failure.
     const stopped = transfers.error?.params.event === 'stopped';
 
-    return stopped ? 'cancelled' : 'failed';
+    return notSent(stopped ? 'cancelled' : 'failed');
+  }
+
+  /**
+   * Runs `work` once every send to the printer asked for before it has ended,
+   * and holds the printer until `work` ends. A file the printer holds under
+   * a name goes through it when the person replaces it: it takes the place
+   * its send kept while the person was asked, ahead of the files dropped
+   * after it. It answers undefined when the person cancelled it before
+   * `work` ran.
+   *
+   * `replacing` says whether `work` deletes the printer's file to make room.
+   * It is true by default. A send that keeps both files lands under a free
+   * name and deletes nothing, so it passes false, and its row reads as
+   * checking the printer and not as deleting a file.
+   */
+  async inTurn<T>(
+    deviceId: string,
+    work: () => Promise<T>,
+    { replacing = true }: { replacing?: boolean } = {},
+  ): Promise<T | undefined> {
+    const held = this.#held.get(deviceId);
+    if (held !== undefined) {
+      this.#held.delete(deviceId);
+      const asking = this.#jobs.find((job) => job.id === held.jobId);
+      if (asking === undefined) {
+        try {
+          await this.#free(deviceId);
+
+          return await work();
+        } finally {
+          held.handOn();
+        }
+      }
+
+      // A replace that meets a transfer started elsewhere waits like any
+      // file, and a cancel then leaves the printer's file and hands on.
+      const waiting = { ...asking, step: 'waiting' as const };
+      this.#put(waiting);
+      const turn = await this.#await(
+        waiting,
+        this.#free(deviceId),
+        held.handOn,
+      );
+      if (turn === undefined) {
+        this.#end(held.jobId);
+
+        return undefined;
+      }
+      this.#put({
+        ...waiting,
+        step: 'sending',
+        replacing,
+        keptBoth: !replacing,
+      });
+      try {
+        return await work();
+      } finally {
+        this.#end(held.jobId);
+        turn();
+      }
+    }
+
+    const { before, handOn } = this.#queue(deviceId);
+    try {
+      await before;
+      await this.#free(deviceId);
+
+      return await work();
+    } finally {
+      handOn();
+    }
+  }
+
+  /**
+   * The oldest kept file sent to this printer whose name a file already holds
+   * in the storage, while it waits for the person's answer.
+   */
+  takenIn(deviceId: string): StorageTaken | undefined {
+    return this.#asking.find((one) => one.deviceId === deviceId);
+  }
+
+  /**
+   * Answers the question `takenIn` holds. Yes replaces the storage's file and
+   * goes on with the send; no ends it as cancelled, and the storage's file
+   * stays.
+   */
+  answerTaken(id: string, replace: boolean): void {
+    const asked = this.#asking.find((one) => one.id === id);
+    if (asked === undefined) return;
+    this.#asking = this.#asking.filter((one) => one !== asked);
+    asked.answer(replace);
   }
 
   /**
@@ -367,6 +933,21 @@ export class Sends {
     const job = this.#jobs.find((held) => `job:${String(held.id)}` === id);
     if (job === undefined) {
       void this.#running.stop(id.slice('transfer:'.length));
+
+      return;
+    }
+    if (job.step === 'waiting') {
+      this.#aborts.get(job.id)?.abort();
+
+      return;
+    }
+    // A transfer the server already runs is stopped there, so it ends even
+    // once every byte went. Before that the request is aborted.
+    if (job.streamed === true && job.step === 'sending') {
+      this.#transfers(job.deviceId).cancelUpload(
+        job.destination,
+        this.#transferOf(job)?.transferId,
+      );
 
       return;
     }
@@ -388,16 +969,43 @@ export class Sends {
    */
   reset(): void {
     this.#resets += 1;
+    const asking = this.#asking;
+    this.#asking = [];
+    for (const asked of asking) asked.answer(false);
+    for (const job of this.#jobs) {
+      if (job.streamed === true && job.step === 'sending') {
+        this.#transfers(job.deviceId).cancelUpload(job.destination);
+      }
+    }
     this.#jobs = [];
     this.#flights.clear();
     for (const flight of this.#aborts.values()) flight.abort();
     this.#aborts.clear();
+    for (const held of this.#held.values()) held.handOn();
+    this.#held.clear();
+  }
+
+  // Waits for the person's answer about the storage's file under a job's name.
+  #ask(job: Job): Promise<boolean> {
+    return new Promise((answer) => {
+      this.#asking = [
+        ...this.#asking,
+        {
+          id: `job:${String(job.id)}`,
+          deviceId: job.deviceId,
+          name: job.name,
+          print: job.print,
+          answer,
+        },
+      ];
+    });
   }
 
   #upload(
     storage: string,
     path: string,
     file: File,
+    replace = false,
   ): Promise<SavedObject | undefined> {
     const key = `${storage}/${path}`;
     const running = this.#flights.get(key);
@@ -407,7 +1015,7 @@ export class Sends {
     )
       return running.flight;
 
-    const flight = this.#storage.upload(storage, path, file);
+    const flight = this.#storage.upload(storage, path, file, replace);
     this.#flights.set(key, { file, flight });
     const forget = (): void => {
       if (this.#flights.get(key)?.flight === flight) this.#flights.delete(key);
@@ -418,11 +1026,12 @@ export class Sends {
   }
 
   // Sends one temporary copy up, with its progress kept on the job. It
-  // answers what the server saved, or how the upload ended when it did not.
+  // answers what the server saved, or how the upload ended when it did not:
+  // cancelled, or the server's fault.
   async #uploadTemporary(
     job: Job,
     file: File,
-  ): Promise<SavedObject | 'cancelled' | 'failed'> {
+  ): Promise<SavedObject | 'cancelled' | { readonly fault: DataFault }> {
     const flight = new AbortController();
     this.#aborts.set(job.id, flight);
     try {
@@ -438,20 +1047,186 @@ export class Sends {
       );
       if ('saved' in answer) return answer.saved;
 
-      return flight.signal.aborted ? 'cancelled' : 'failed';
+      return flight.signal.aborted ? 'cancelled' : { fault: answer.fault };
     } finally {
       this.#aborts.delete(job.id);
     }
   }
 
+  // Takes the job's place in its printer's line. A free printer answers at
+  // once, so a cancel never falls between the row and its abort; otherwise
+  // it answers once every earlier send ended, or undefined when cancelled.
+  #turn(job: Job): (() => void) | Promise<(() => void) | undefined> {
+    const { before, handOn } = this.#queue(job.deviceId);
+    if (before === undefined && !this.#busy(job.deviceId)) return handOn;
+
+    const ready = (before ?? Promise.resolve()).then(() =>
+      this.#free(job.deviceId),
+    );
+
+    return this.#await(job, ready, handOn);
+  }
+
+  // Whether the server is running a transfer to the printer that this tab's
+  // line does not know of: one another tab or another person started.
+  #busy(deviceId: string): boolean {
+    return this.#running.rows.some((row) => row.deviceId === deviceId);
+  }
+
+  // Settles once the server runs no transfer to the printer, so a file waits
+  // for one started elsewhere instead of meeting it as busy. A transfer leaves
+  // the running ones on its settled frame, and a frame lost without a
+  // continuity event would hold the line for good, so the running transfers
+  // are read again every RECHECK_MS while a file waits.
+  #free(deviceId: string): Promise<void> {
+    if (!this.#busy(deviceId)) return Promise.resolve();
+
+    return new Promise((resolve) => {
+      const recheck = setInterval(() => {
+        void this.#running.load();
+      }, RECHECK_MS);
+      const stop = $effect.root(() => {
+        $effect(() => {
+          if (this.#busy(deviceId)) return;
+          clearInterval(recheck);
+          resolve();
+          queueMicrotask(stop);
+        });
+      });
+    });
+  }
+
+  // Puts one more send at the end of the printer's line. `before` settles
+  // once every send ahead has ended, and is undefined for a free printer;
+  // `handOn` lets the next one go.
+  #queue(deviceId: string): {
+    before: Promise<void> | undefined;
+    handOn: () => void;
+  } {
+    const before = this.#lanes.get(deviceId);
+    let handOn = (): void => undefined;
+    const mine = new Promise<void>((resolve) => {
+      handOn = resolve;
+    });
+    const last = before === undefined ? mine : before.then(() => mine);
+    this.#lanes.set(deviceId, last);
+    void last.then(() => {
+      if (this.#lanes.get(deviceId) === last) this.#lanes.delete(deviceId);
+    });
+
+    return { before, handOn };
+  }
+
+  // Waits for the send before this one, or for the person to cancel this one.
+  async #await(
+    job: Job,
+    before: Promise<void>,
+    handOn: () => void,
+  ): Promise<(() => void) | undefined> {
+    const flight = new AbortController();
+    this.#aborts.set(job.id, flight);
+    const cancelled = new Promise<void>((resolve) => {
+      flight.signal.addEventListener('abort', () => {
+        resolve();
+      });
+    });
+    try {
+      await Promise.race([before, cancelled]);
+    } finally {
+      this.#aborts.delete(job.id);
+    }
+    if (!flight.signal.aborted) return handOn;
+
+    handOn();
+
+    return undefined;
+  }
+
   // The newest running transfer that moves this job's file to its printer.
   #transferOf(job: Job): RunningTransferRow | undefined {
-    return runningTransferOf(this.#running.rows, {
+    // A file sent straight names no storage and no source, so another
+    // client's file of the same name would match too. Its length tells the
+    // two apart, unless that is the same as well.
+    const rows =
+      job.streamed === true
+        ? this.#running.rows.filter((row) => row.bytesTotal === job.total)
+        : this.#running.rows;
+    // A file that keeps both moves under a free name, so it is found by the
+    // stored file it moves and by the folder and name it lands as.
+    if (job.keptBoth === true) {
+      return runningTransferOf(
+        rows.filter((row) => freeNameOf(job.destination, row.path)),
+        { deviceId: job.deviceId, storage: job.storage, source: job.source },
+      );
+    }
+
+    return runningTransferOf(rows, {
       deviceId: job.deviceId,
       storage: job.storage,
       source: job.source,
       path: job.destination,
     });
+  }
+
+  // The upload of a file going straight to the printer, while it goes.
+  #streamOf(job: Job): BrowserUpload | undefined {
+    return this.#transfers(job.deviceId).uploads.find(
+      (row) => row.path === job.destination,
+    );
+  }
+
+  // Whether the browser still has bytes of a file going straight to the
+  // printer to send.
+  #holdsBytes(job: Job): boolean {
+    const stream = this.#streamOf(job);
+
+    return stream !== undefined && stream.sent < stream.total;
+  }
+
+  // A file going straight to the printer, as its row is drawn. Its step and
+  // its progress come from the upload while the browser sends it, and from
+  // the transfer once only the server's answer is left.
+  #streamedRow(job: Job, relay: RunningTransferRow | undefined): SendRow {
+    const stream = job.step === 'sending' ? this.#streamOf(job) : undefined;
+    const checking = stream?.step === 'checking';
+    // A replace deletes the printer's file while the server opens the
+    // transfer. Until the transfer is listed the row says so and offers no
+    // stop, as the row of a stored copy does: a stop then could leave the
+    // printer with neither file.
+    const replacing =
+      job.step === 'sending' && job.replacing === true && relay === undefined;
+    let step: SendStep = job.step;
+    if (checking) step = 'checking';
+    else if (replacing) step = 'replacing';
+    let progress: number | null = null;
+    if (stream !== undefined && !checking && !replacing && stream.total > 0) {
+      progress = Math.min(stream.sent / stream.total, 1);
+    } else if (stream === undefined && relay !== undefined) {
+      progress = this.#running.progress(relay.transferId);
+    }
+    let canCancel = job.step === 'waiting';
+    if (job.step === 'sending') {
+      canCancel =
+        relay === undefined
+          ? !replacing && this.#holdsBytes(job)
+          : relay.canStop;
+    }
+
+    return {
+      id: `job:${String(job.id)}`,
+      deviceId: job.deviceId,
+      printerName: job.printerName,
+      // A file that keeps both lands under a free name, so its row says that
+      // name once its transfer runs.
+      name: relay === undefined ? job.name : nameOf(relay.path),
+      path: relay?.path ?? job.destination,
+      step,
+      progress,
+      mine: true,
+      startedBy: undefined,
+      canCancel,
+      stopping: relay !== undefined && this.#running.stopping(relay.transferId),
+    };
   }
 
   #put(job: Job): void {
@@ -473,6 +1248,7 @@ export class Sends {
   }
 
   #progressOf(job: Job, relay: RunningTransferRow | undefined): number | null {
+    if (job.step === 'waiting' || job.step === 'asking') return null;
     if (job.step === 'uploading' && !job.kept) {
       return job.total > 0 ? Math.min(job.sent / job.total, 1) : null;
     }

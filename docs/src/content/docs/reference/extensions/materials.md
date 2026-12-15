@@ -14,7 +14,7 @@ Materials keeps the filament and resin a farm has on its shelves. Its catalogue 
 Before you switch it on, decide two things:
 
 - **Where its data goes.** The catalogue, the spools and the locations live in a database of the extension's own. The install dialog asks for it: a SQLite file in the extension's data directory, which is the default, or a Postgres database.
-- **Where the catalogue comes from.** It is downloaded from GitHub over https when a person loads it under Settings, Extensions, Materials. A server with no way out sets `catalogue_url` to a mirror inside its network, and `catalogue_ca` to the certificate that mirror's is signed with.
+- **Where the catalogue comes from.** By default it is downloaded from GitHub over https when a person loads it under Settings, Extensions, Materials. A server with no way out has three other ways. It sets `catalogue_url` to a mirror inside its network, and `catalogue_ca` to the certificate that mirror's is signed with. Or a person uploads the catalogue ZIP in the same place. Or you set `catalogue_path` to a catalogue ZIP on the server's disk. The extension then imports it each time it starts, and turns off the download and the upload.
 
 The server decides every request before the extension sees it. Reading takes `view_resource` on the extension, and changing anything takes `operate_resource`. Changing the material on a printer tool also takes `operate` on that printer: the extension asks the server, as itself, whether the person has it. It keeps each answer for 30 seconds, so a person whose `operate` is taken away may still change that printer's tools for up to 30 seconds. A custom material belongs to the person who made it; the spools and locations are shared.
 
@@ -28,7 +28,7 @@ A catalogue of filament materials, and the spools a person has of them.
 
 | | |
 |---|---|
-| version | 0.2.5 |
+| version | 0.3.6 |
 | licence | OCL v1.1 + Micro v1 + NoSaaS v1 + SWAtt v1 |
 | module path | `github.com/prusa3d/materials` |
 | namespace | `com.github.aux.prusa3d.materials` |
@@ -49,15 +49,17 @@ It connects outside Prusa Connect to:
 - **Catalogue**: a tab on the module's page under Settings, Extensions
 - **Locations**: a tab on the module's page under Settings, Extensions
 - **Tools**: a tab of its own on each printer's page
+- **`printer-positions`**: a component other modules may draw on their own pages
 
 ## What it needs {#what-it-needs}
 
-- a server release `>=0.0.1-alpha.7`
+- a server release `>=0.1.0-beta.2`
 - the server methods `access.check`, `bus.subscribe`, `device.get`, `device.list`
 - the permissions `observe`, approved at install
 - to ask whether a person may `operate`, approved at install
 - a data directory of its own, which an update and a removal keep
 - a database of its own, SQLite or Postgres, chosen at install
+- routes whose request body the server writes into its data directory, with the largest body each asks for: `POST /catalogue/upload up to 64 MiB`
 
 ## Settings {#settings}
 
@@ -68,6 +70,7 @@ An operator writes them under `config:` in the extension's entry of the configur
 | `max_spools` | int | `2000` | How many spools the module holds before it refuses to add another. |
 | `catalogue_url` | string | `https://github.com/OpenPrintTag/openprinttag-database/archive/refs/heads/main.zip` | The https address the OpenPrintTag catalogue ZIP is downloaded from. |
 | `catalogue_ca` | string | none | A PEM file the catalogue download trusts beside the system roots. |
+| `catalogue_path` | string | none | A catalogue ZIP on this server's disk, imported each time the module starts. |
 
 ## Events {#events}
 
@@ -83,6 +86,7 @@ Every path is under `/api/v1/modules/com.github.aux.prusa3d.materials`. The exte
 | `GET /catalogue` | The catalogue and its import. |
 | `GET /catalogue/brands` | The catalogue brands. |
 | `POST /catalogue/download` | Download the catalogue. |
+| `POST /catalogue/upload` | Upload the catalogue. |
 | `POST /custom-materials` | Make a custom material. |
 | `DELETE /custom-materials/{uuid}` | Delete a custom material. |
 | `PATCH /custom-materials/{uuid}` | Replace a custom material. |
@@ -102,6 +106,7 @@ Every path is under `/api/v1/modules/com.github.aux.prusa3d.materials`. The exte
 | `GET /printers/{device}/tools` | A printer's tools. |
 | `DELETE /printers/{device}/tools/{tool}` | Unassign a tool. |
 | `PUT /printers/{device}/tools/{tool}` | Assign a material or a spool. |
+| `DELETE /printers/{device}/tools/{tool}/pending` | Cancel a choice made during a load. |
 | `POST /printers/{device}/tools/{tool}/spool` | Add the spool a printer read. |
 | `GET /spools` | Every spool in stock. |
 | `POST /spools` | Add spools. |

@@ -5,8 +5,16 @@ export interface SliderFieldProps {
   value: number;
   /** Called once per settled value: on release, on Enter, on blur. */
   onCommit: (next: number) => void;
+  /**
+   * Called with `true` when the field comes to hold a typed figure outside
+   * the range, and with `false` when it stops, by typing, the slider or a new
+   * `value`. Nothing is committed meanwhile, so a caller that sends on its
+   * own button holds that button back.
+   */
+  onRefusal?: ((refused: boolean) => void) | undefined;
   min: number;
   max: number;
+  /** When supplied, the numeric field also snaps to this increment. */
   step?: number;
   /** Printed after the field, and part of both controls' accessible names. */
   unit: string;

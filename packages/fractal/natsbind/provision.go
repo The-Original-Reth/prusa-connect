@@ -66,7 +66,7 @@ func (b *Binding) dialSelf(name string, option nats.Option) (*nats.Conn, error) 
 				"name", name, "subject", subject, "error", err)
 		}),
 	}
-	if b.cfg.TLS.Serves() {
+	if b.cfg.servesTLS() {
 		opts = append(opts, nats.Secure(ClientTLS(b.anchors, "")))
 	}
 	conn, err := nats.Connect(srv.ClientURL(), opts...)

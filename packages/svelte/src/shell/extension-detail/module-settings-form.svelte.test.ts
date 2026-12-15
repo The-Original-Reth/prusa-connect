@@ -22,7 +22,7 @@ describe('ModuleSettingsForm', () => {
       onreload: vi.fn(),
     });
 
-    const field = page.getByLabelText('shelf_size (required)');
+    const field = page.getByLabelText('Shelf size (required)');
     await field.fill('1.5');
     await page.getByRole('button', { name: 'Save' }).click();
     expect(onsave).not.toHaveBeenCalled();
@@ -31,6 +31,26 @@ describe('ModuleSettingsForm', () => {
     await field.fill('6');
     await page.getByRole('button', { name: 'Save' }).click();
     expect(onsave).toHaveBeenCalledWith({ shelf_size: 6 });
+  });
+
+  it('draws the title and the value in use a module gave a setting', async () => {
+    await render(ModuleSettingsForm, {
+      options: [{ key: 'address', type: 'string', summary: '', default: '' }],
+      hints: {
+        address: {
+          title: 'Camera connection address',
+          placeholder: '192.168.1.20',
+        },
+      },
+      config: {},
+      saving: false,
+      onsave: vi.fn().mockResolvedValue(true),
+      onreload: vi.fn(),
+    });
+
+    const field = page.getByLabelText('Camera connection address');
+    await expect.element(field).toHaveValue('');
+    await expect.element(field).toHaveAttribute('placeholder', '192.168.1.20');
   });
 
   it('never shows a stored secret and sends the marker back', async () => {
@@ -43,7 +63,7 @@ describe('ModuleSettingsForm', () => {
       onreload: vi.fn(),
     });
 
-    await expect.element(page.getByLabelText('token')).toHaveValue('');
+    await expect.element(page.getByLabelText('Token')).toHaveValue('');
     await page.getByRole('button', { name: 'Save' }).click();
     expect(onsave).toHaveBeenCalledWith({ token: 'xxxxx' });
   });
@@ -91,11 +111,11 @@ describe('ModuleSettingsForm', () => {
       onreload: vi.fn(),
     });
 
-    await page.getByLabelText('name').fill('mine');
+    await page.getByLabelText('Name').fill('mine');
     await page.getByRole('button', { name: 'Save' }).click();
     await screen.rerender({ conflict: true, config: { name: 'theirs' } });
 
-    await expect.element(page.getByLabelText('name')).toHaveValue('mine');
+    await expect.element(page.getByLabelText('Name')).toHaveValue('mine');
   });
 
   it('leaves a cleared secret out of the config', async () => {

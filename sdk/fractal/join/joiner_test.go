@@ -357,6 +357,43 @@ func TestANodeWithChildrenFollowsItsParentToANewAddress(t *testing.T) {
 	})
 }
 
+// TestARootWithChildrenAsksNobody: a node that holds a child must not join a
+// parent other than the one that granted its Node Path. No node granted the path of a root, so a root that
+// has nodes below it and is then told to join sends no request. The node
+// above then records no admission for a node that would refuse its grant.
+func TestARootWithChildrenAsksNobody(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := &scriptedRequester{now: time.Now, answers: []answer{granted(time.Now().Add(time.Hour))}}
+		j, store := newJoiner(t, r, func(c *JoinerConfig) {
+			c.HasChildren = func() bool { return true }
+		})
+
+		type outcome struct {
+			Refused bool
+			Asked   int
+			Joined  bool
+		}
+
+		var got []outcome
+
+		// The second call shows that the refusal stays (MUST NOT retry).
+		for range 2 {
+			_, err := j.Join(context.Background())
+			_, joined, loadErr := store.LoadMembership(context.Background())
+			if loadErr != nil {
+				t.Fatalf("read the membership: %v", loadErr)
+			}
+
+			got = append(got, outcome{Refused: errors.Is(err, ErrHasChildren), Asked: r.calls(), Joined: joined})
+		}
+
+		if want := []outcome{{Refused: true}, {Refused: true}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("the two joins ended as %+v, want %+v", got, want)
+		}
+	})
+}
+
 // TestAJoinDuringARefusedRenewalAsksNothing covers fractal.md, After the Join
 // Exchange: a node that refuses a grant MUST NOT retry. A Join that starts
 // while a renewal checks the grant waits for that check. The check refuses the

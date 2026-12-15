@@ -36,6 +36,10 @@ type RegistrationAnnounced struct {
 	Serial   string `json:"serial,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Firmware string `json:"firmware,omitempty"`
+	// Replaces is the id of the device this machine is already here as, and
+	// empty for a machine the server has not met. Approving such a
+	// registration takes away the access that device has now.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 // RegistrationApproved is the data member of

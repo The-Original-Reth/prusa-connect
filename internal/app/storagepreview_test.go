@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -39,7 +40,7 @@ func TestStatCarriesWhatTheSlicerWroteIntoTheFile(t *testing.T) {
 		who := subjectOf(config.Default().Principal)
 		sliced := slicerFile(t, "cube10.bgcode")
 
-		_, err := plane.Save(t.Context(), who, "bench", "cube10.bgcode", bytes.NewReader(sliced))
+		_, err := plane.Save(t.Context(), who, "bench", "cube10.bgcode", bytes.NewReader(sliced), false)
 		require.NoError(t, err)
 
 		entry, err := plane.Stat(t.Context(), who, "bench", "cube10.bgcode")
@@ -64,20 +65,65 @@ func TestStatCarriesWhatTheSlicerWroteIntoTheFile(t *testing.T) {
 	})
 }
 
+// A file replaced by one of the same length inside the same second keeps its
+// size and its modification time, so only its digest tells the two apart.
+func TestThePreviewCacheTellsASameSizeSameSecondReplace(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		plane := planeOver(t, root)
+		plane.previews = newPreviewCache(config.DefaultPreviewCacheBytes)
+
+		who := subjectOf(config.Default().Principal)
+		first := slicerFile(t, "cube10.gcode")
+		second := bytes.Replace(first, []byte("; filament_type = PLA"), []byte("; filament_type = ABS"), 1)
+		require.Len(t, second, len(first))
+		require.NotEqual(t, first, second)
+
+		fixed := time.Unix(1_700_000_000, 0)
+		onDisk := filepath.Join(root, "a.gcode")
+
+		save := func(body []byte, replace bool) {
+			_, err := plane.Save(t.Context(), who, "bench", "a.gcode", bytes.NewReader(body), replace)
+			require.NoError(t, err)
+			require.NoError(t, os.Chtimes(onDisk, fixed, fixed))
+		}
+
+		save(first, false)
+
+		before, err := plane.Stat(t.Context(), who, "bench", "a.gcode")
+		require.NoError(t, err)
+		require.NotNil(t, before.Print)
+		require.Equal(t, "PLA", before.Print.Material)
+
+		save(second, true)
+
+		after, err := plane.Stat(t.Context(), who, "bench", "a.gcode")
+		require.NoError(t, err)
+		require.Equal(t, before.Size, after.Size)
+		require.Equal(t, before.Modified, after.Modified)
+		require.NotEmpty(t, after.SHA256)
+		require.NotNil(t, after.Print)
+		require.Equal(t, "ABS", after.Print.Material)
+	})
+}
+
 // A file that holds no print says nothing, rather than failing the stat a
-// listing page makes for every row it shows.
+// listing page makes for every row it shows. Such a file reaches the storage
+// past the upload's head check, put there by hand or before the check existed.
 func TestStatOfAFileThatIsNotAPrintSaysNothing(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		plane := planeOver(t, t.TempDir())
+		root := t.TempDir()
+		plane := planeOver(t, root)
 		plane.previews = newPreviewCache(config.DefaultPreviewCacheBytes)
 
 		who := subjectOf(config.Default().Principal)
 
-		_, err := plane.Save(t.Context(), who, "bench", "notes.gcode",
-			bytes.NewReader([]byte("the printer is on the second floor\n")))
-		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "notes.gcode"),
+			[]byte("the printer is on the second floor\n"), 0o600))
 
 		entry, err := plane.Stat(t.Context(), who, "bench", "notes.gcode")
 		require.NoError(t, err)
@@ -123,6 +169,59 @@ func TestThePreviewCacheIsKeyedByTheFileAndNotByItsName(t *testing.T) {
 
 	_, ok = cache.get(second)
 	require.False(t, ok, "a file of a different length is a different entry")
+}
+
+// A picture that replaces a verdict of no picture grows the cache, so the
+// oldest entry goes when the cache is then over its bound.
+func TestAPictureThatReplacesAVerdictKeepsTheCacheInItsBound(t *testing.T) {
+	t.Parallel()
+
+	cache := newPreviewCache(2048)
+	oldest := previewKey{device: "printer-1", path: "usb/old.gcode", size: 1, modified: 1}
+	taking := previewKey{device: "printer-1", path: "usb/flower.gcode", size: 2, modified: 2}
+
+	cache.put(oldest, printfile.Preview{})
+	cache.put(taking, printfile.Preview{})
+	cache.put(taking, printfile.Preview{Thumbnail: &printfile.Thumbnail{Bytes: make([]byte, 2048)}})
+
+	_, held := cache.get(oldest)
+	require.False(t, held, "the cache went over its bound and dropped nothing")
+
+	found, held := cache.get(taking)
+	require.True(t, held)
+	require.NotNil(t, found.Thumbnail)
+}
+
+// A printer asked about a file it is still taking answers with no picture,
+// under the version the whole file will have. The picture it sends once the
+// file has landed replaces that verdict, and a later answer without one does
+// not take a picture away.
+func TestAPictureReplacesAVerdictOfNoPicture(t *testing.T) {
+	t.Parallel()
+
+	cache := newPreviewCache(config.DefaultPreviewCacheBytes)
+	key := previewKey{device: "printer-1", path: "usb/flower.gcode", size: 3749911, modified: 1}
+	picture := &printfile.Thumbnail{Bytes: []byte("a picture"), MediaType: "image/png", Width: 380, Height: 285}
+
+	cache.put(key, printfile.Preview{})
+
+	found, ok := cache.get(key)
+	require.True(t, ok)
+	require.Nil(t, found.Thumbnail, "the first answer had no picture")
+
+	before := cache.bytes
+	cache.put(key, printfile.Preview{Thumbnail: picture})
+
+	found, ok = cache.get(key)
+	require.True(t, ok)
+	require.Equal(t, picture, found.Thumbnail, "the picture did not replace the verdict of no picture")
+	require.Greater(t, cache.bytes, before, "the picture's bytes are not counted")
+	require.Len(t, cache.order, 1, "one key is one entry")
+
+	cache.put(key, printfile.Preview{})
+
+	found, _ = cache.get(key)
+	require.Equal(t, picture, found.Thumbnail, "an answer without a picture took the picture away")
 }
 
 // Several callers asking for one file at the same moment cost one read of it.

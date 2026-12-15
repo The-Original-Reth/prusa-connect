@@ -10,6 +10,7 @@
     CHAMBER_TARGET_PATH,
     FLOW_PATH,
     currentHeadOf,
+    materialOf,
     nozzlePath,
     nozzleTargetPath,
     numberAt,
@@ -18,6 +19,7 @@
     toolsOf,
     toolArgument,
     SPEED_PATH,
+    STATE_PATH,
     type Device,
     type PreheatPreset,
   } from '../../domain';
@@ -36,7 +38,10 @@
     Popover,
     SpeedIcon,
     SpoolIcon,
+    Spinner,
     TemperatureReading,
+    ToggleGroup,
+    ToggleGroupItem,
     ValueEditor,
     type ValueChoice,
     type ValuePreset,
@@ -51,8 +56,12 @@
     NOZZLE_MAX_CELSIUS,
     refusalText,
     resolverFor,
+    textOf,
     VERBS,
   } from './controls/machine-controls';
+  import { slotLabel, toolLabel } from '../printers/tool-label';
+  import { toolRowsOf } from './tool-rows';
+  import NozzleEditor from './controls/nozzle-editor.svelte';
   import type { CommandPort, TelemetrySource } from './types';
 
   let {
@@ -92,23 +101,138 @@
   const resolve = $derived(
     commands === undefined || !device.connected
       ? () => ({ kind: 'absent' as const })
-      : resolverFor(device, commands),
+      : resolverFor(device, commands, textOf(telemetry, device, STATE_PATH)),
   );
   const busy = $derived(commands?.sending === true);
 
   const load = $derived(resolve(VERBS.loadFilament));
   const unload = $derived(resolve(VERBS.unloadFilament));
-  const filamentReason = $derived(groupReason([load, unload]));
-  // A load verb that declares no filament argument loads whatever the printer
-  // asks for, so it gets one plain button and no type picker.
-  const typed = $derived(
-    declaresArgument(device, VERBS.loadFilament, 'filament'),
-  );
+  const change = $derived(resolve(VERBS.changeFilament));
   let filamentOpen = $state(false);
+
+  /** A head or an MMU slot a load goes to, and the argument it is sent as. */
+  interface FilamentTarget {
+    label: string;
+    argument: 'slot' | 'tool';
+    value: string;
+    active: boolean;
+  }
+
+  // An MMU loads only the slot it is sent, so a printer whose load takes a
+  // slot is offered its slots. A tool changer whose verbs take a head is
+  // offered its heads. Either list opens on the one in use.
+  const slotTargets = $derived<FilamentTarget[]>(
+    declaresArgument(device, VERBS.loadFilament, 'slot')
+      ? toolRowsOf(device.tools)
+          .filter((row) => row.slot && row.tool !== null)
+          .map((row) => {
+            const value = row.id.slice(row.id.lastIndexOf('.') + 1);
+            const live = telemetry.value(`/tools/${row.id}/active`);
+
+            return {
+              label: slotLabel(value),
+              argument: 'slot',
+              value,
+              active:
+                typeof live === 'boolean' ? live : row.tool?.active === true,
+            };
+          })
+      : [],
+  );
+  const headTargets = $derived<FilamentTarget[]>(
+    tools.length > 1 && declaresArgument(device, VERBS.loadFilament, 'tool')
+      ? tools.map((tool) => ({
+          label: toolLabel(tool.index),
+          argument: 'tool',
+          value: toolArgument(tool.index),
+          active: tool.active,
+        }))
+      : [],
+  );
+  const targets = $derived(slotTargets.length > 0 ? slotTargets : headTargets);
+  // A pick belongs to the printer it was made on. The page keeps this
+  // component when the reader moves to another printer.
+  let picked = $state<{ device: string; value: string }>();
+  const target = $derived(
+    targets.find(
+      (entry) => picked?.device === device.id && entry.value === picked.value,
+    ) ??
+      targets.find((entry) => entry.active) ??
+      targets[0],
+  );
+  const targetArgument = $derived<Record<string, string>>(
+    target === undefined ? {} : { [target.argument]: target.value },
+  );
+
+  // A load into a head that holds filament pushes the new filament into the
+  // old, so such a head is offered a change, which unloads first. An MMU
+  // changes through its slots' load and unload: the change has no slot.
+  const loaded = $derived.by(() => {
+    if (slotTargets.length > 0) return undefined;
+    const material = materialOf(
+      telemetry,
+      device,
+      target?.argument === 'tool' ? target.value : '0',
+    );
+
+    return material === '' ? undefined : material;
+  });
+  const changing = $derived(change.kind !== 'absent' && loaded !== undefined);
+  // The verb that puts filament in: a change, or a load.
+  const fill = $derived(changing ? change : load);
+  const fillVerb = $derived(
+    changing ? VERBS.changeFilament : VERBS.loadFilament,
+  );
+  // A verb that declares no filament argument loads whatever the printer
+  // asks for, so it gets one plain button and no type picker.
+  const typed = $derived(declaresArgument(device, fillVerb, 'filament'));
+  // A change that is held says so while the unload still works. Its hint
+  // would promise an unload and a load the greyed types cannot start.
+  const filamentReason = $derived(
+    groupReason([fill, unload]) ??
+      (changing && fill.kind === 'disabled'
+        ? refusalText(fill.reason)
+        : undefined),
+  );
+  const filamentOffered = $derived(
+    [load, unload, change].some((verb) => verb.kind !== 'absent'),
+  );
+
+  /** What a load sends: the type, if any, and the target, if any. */
+  const loadArguments = (
+    filamentType?: string,
+  ): Record<string, string> | undefined => {
+    const args = {
+      ...(filamentType === undefined ? {} : { filament: filamentType }),
+      ...targetArgument,
+    };
+
+    return Object.keys(args).length === 0 ? undefined : args;
+  };
+
+  // An unload takes a head and never a slot: the head holds the filament of
+  // one slot at a time.
+  const unloadArguments = $derived(
+    target?.argument === 'tool' &&
+      declaresArgument(device, VERBS.unloadFilament, 'tool')
+      ? targetArgument
+      : undefined,
+  );
+
+  // A load or unload runs until the printer finishes it, which may wait for
+  // a person at the printer.
+  const RUNNING: Readonly<Record<string, string>> = {
+    [VERBS.loadFilament]: 'printerDetail.filament.loading',
+    [VERBS.unloadFilament]: 'printerDetail.filament.unloading',
+    [VERBS.changeFilament]: 'printerDetail.filament.changing',
+  };
+  const filamentRunning = $derived(
+    commands?.pending === undefined ? undefined : RUNNING[commands.pending],
+  );
 
   const sendFilament = (verb: string, args?: Record<string, string>): void => {
     filamentOpen = false;
-    commands?.onCommand(verb, args);
+    void commands?.onCommand(verb, args);
   };
 
   const celsius = (value: number | undefined): string =>
@@ -229,25 +353,11 @@
 
   // A tool changer whose verb takes no tool can only heat the active head,
   // which is the plain editor.
-  const toolChoices = $derived<ValueChoice[] | undefined>(
-    tools.length > 0 && declaresArgument(device, VERBS.nozzle, 'tool')
-      ? tools.map((tool) => ({
-          key: toolArgument(tool.index),
-          subject: t('printerDetailControls.tools.label', { n: tool.index }),
-          currentLabel: celsius(tool.temperature),
-          target: scale.shown(tool.target ?? 0),
-          targetLabel: t('printerDetail.chip.toolTarget', {
-            n: tool.index,
-            unit: scale.unit,
-          }),
-        }))
-      : undefined,
-  );
+  const perTool = $derived(declaresArgument(device, VERBS.nozzle, 'tool'));
 
-  const send = (chip: HeaterChip, next: number, choice?: ValueChoice): void => {
-    commands?.onCommand(chip.verb, {
+  const send = (chip: HeaterChip, next: number): void => {
+    void commands?.onCommand(chip.verb, {
       [chip.argument]: String(Math.round(scale.celsius(next))),
-      ...(choice === undefined ? {} : { tool: choice.key }),
     });
   };
 </script>
@@ -296,11 +406,48 @@
   </span>
 {/snippet}
 
-{#snippet heaterChip(chip: HeaterChip, icon: Snippet, choices?: ValueChoice[])}
+{#snippet badgeButton(
+  chip: HeaterChip,
+  icon: Snippet,
+  props: Record<string, unknown>,
+)}
+  <Badge variant="outline" size="md" numeric>
+    {#snippet child({ props: badge })}
+      <!-- The badge's attributes come last. The editor's name is
+           read out ahead of the reading rather than replacing it,
+           since WCAG 2.5.3 wants the shown text inside the name. -->
+      <!-- eslint-disable-next-line svelte/no-restricted-html-elements -- a Badge child is the documented way to make a pressable badge -->
+      <button {...props} {...badge} aria-label={undefined} type="button">
+        <span class="sr-only">{props['aria-label']},</span>
+        <TemperatureReading
+          {icon}
+          current={chip.current}
+          target={chip.target}
+          chamber={chip.chamber}
+        />
+        <ChevronDownIcon aria-hidden="true" />
+      </button>
+    {/snippet}
+  </Badge>
+{/snippet}
+
+{#snippet heaterChip(chip: HeaterChip, icon: Snippet, isNozzle: boolean)}
   <div>
     <dt class="sr-only">{chip.name}</dt>
     <dd>
-      {#if chip.settable}
+      {#if chip.settable && isNozzle}
+        <NozzleEditor
+          {resolve}
+          {busy}
+          onCommand={commands?.onCommand ?? (() => undefined)}
+          {perTool}
+          temperature={chip.current}
+          target={chip.target}
+          heads={tools}
+          choice={toolRow}
+          {trigger}
+        />
+      {:else if chip.settable}
         <ValueEditor
           label={chip.label}
           currentLabel={celsius(chip.current)}
@@ -312,39 +459,12 @@
           presets={chip.presets}
           disabled={busy}
           announceTarget={chip.target !== undefined}
-          {choices}
-          choice={toolRow}
-          {...chip.reason === undefined ? {} : { reason: chip.reason }}
-          onCommit={(next: number, choice?: ValueChoice) => {
-            send(chip, next, choice);
+          reason={chip.reason}
+          onCommit={(next: number) => {
+            send(chip, next);
           }}
-        >
-          {#snippet trigger({ props }: { props: Record<string, unknown> })}
-            <Badge variant="outline" size="md" numeric>
-              {#snippet child({ props: badge })}
-                <!-- The badge's attributes come last. The editor's name is
-                     read out ahead of the reading rather than replacing it,
-                     since WCAG 2.5.3 wants the shown text inside the name. -->
-                <!-- eslint-disable-next-line svelte/no-restricted-html-elements -- a Badge child is the documented way to make a pressable badge -->
-                <button
-                  {...props}
-                  {...badge}
-                  aria-label={undefined}
-                  type="button"
-                >
-                  <span class="sr-only">{props['aria-label']},</span>
-                  <TemperatureReading
-                    {icon}
-                    current={chip.current}
-                    target={chip.target}
-                    chamber={chip.chamber}
-                  />
-                  <ChevronDownIcon aria-hidden="true" />
-                </button>
-              {/snippet}
-            </Badge>
-          {/snippet}
-        </ValueEditor>
+          {trigger}
+        />
       {:else}
         <Badge variant="outline" size="md" numeric>
           <TemperatureReading
@@ -357,30 +477,34 @@
       {/if}
     </dd>
   </div>
+
+  {#snippet trigger({ props }: { props: Record<string, unknown> })}
+    {@render badgeButton(chip, icon, props)}
+  {/snippet}
 {/snippet}
 
 <dl class="flex flex-wrap items-center gap-2">
-  {@render heaterChip(nozzle, nozzleIcon, toolChoices)}
+  {@render heaterChip(nozzle, nozzleIcon, true)}
 
   {#if activeTool !== undefined}
     <div>
       <dt class="sr-only">{t('printerDetail.chip.tool')}</dt>
       <dd>
         <Badge variant="outline" size="md" numeric>
-          {t('printerDetail.chip.toolNumber', { n: activeTool })}
+          {toolLabel(activeTool)}
         </Badge>
       </dd>
     </div>
   {/if}
-  {@render heaterChip(bed, bedIcon)}
+  {@render heaterChip(bed, bedIcon, false)}
   {#if hasChamber}
-    {@render heaterChip(chamber, chamberIcon)}
+    {@render heaterChip(chamber, chamberIcon, false)}
   {/if}
 
-  <div>
+  <div class={!filamentOffered ? 'hidden' : undefined}>
     <dt class="sr-only">{t('printerDetail.chip.material')}</dt>
     <dd>
-      {#if load.kind === 'absent' && unload.kind === 'absent'}
+      {#if !filamentOffered}
         <Badge variant="outline" size="md" numeric>
           <SpoolIcon role="img" aria-label={t('printerDetail.chip.material')} />
           {@render materialText()}
@@ -398,7 +522,12 @@
                       role="img"
                       aria-label={t('printerDetail.chip.material')}
                     />
-                    {@render materialText()}
+                    {#if filamentRunning === undefined}
+                      <span>{t('printerDetailInfo.filament.handling')}</span>
+                    {:else}
+                      <Spinner />
+                      <span>{t(filamentRunning)}</span>
+                    {/if}
                     <ChevronDownIcon aria-hidden="true" />
                   </button>
                 {/snippet}
@@ -407,34 +536,89 @@
           </PopoverTrigger>
           <PopoverContent class="flex flex-col gap-3">
             <PopoverHeader>
-              <PopoverTitle>{t('printerDetail.filament.heading')}</PopoverTitle>
-              {#if filamentReason !== undefined}
+              <PopoverTitle
+                >{t(
+                  changing
+                    ? 'printerDetail.filament.change'
+                    : 'printerDetail.filament.heading',
+                )}</PopoverTitle
+              >
+              {#if filamentRunning !== undefined}
+                <PopoverDescription>
+                  {t('printerDetail.filament.atPrinter')}
+                </PopoverDescription>
+              {:else if filamentReason !== undefined}
                 <PopoverDescription>{filamentReason}</PopoverDescription>
+              {:else if changing}
+                <PopoverDescription>
+                  {t('printerDetail.filament.changeHint', {
+                    material: loaded ?? '',
+                  })}
+                </PopoverDescription>
               {/if}
             </PopoverHeader>
+            {#if targets.length > 1}
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                aria-label={t(
+                  target?.argument === 'slot'
+                    ? 'printerDetail.filament.slot'
+                    : 'printerDetail.filament.tool',
+                )}
+                class="flex-wrap justify-start"
+                value={target?.value ?? ''}
+                onValueChange={(next: string) => {
+                  if (next !== '') picked = { device: device.id, value: next };
+                }}
+              >
+                {#each targets as entry (entry.value)}
+                  <ToggleGroupItem value={entry.value}
+                    >{entry.label}</ToggleGroupItem
+                  >
+                {/each}
+              </ToggleGroup>
+            {/if}
             <!-- A filament type, never a material from a catalogue. -->
-            {#if load.kind !== 'absent' && !typed}
+            {#if fill.kind !== 'absent' && !typed}
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={blocked(load, busy)}
+                disabled={blocked(fill, busy)}
                 onclick={() => {
-                  sendFilament(VERBS.loadFilament);
+                  sendFilament(fillVerb, loadArguments());
                 }}
               >
-                {t('printerDetail.filament.load')}
+                {t(
+                  changing
+                    ? 'printerDetail.filament.change'
+                    : 'printerDetail.filament.load',
+                )}
               </Button>
-            {:else if load.kind !== 'absent'}
+            {:else if fill.kind !== 'absent'}
+              <!-- A load that names no type lets the printer read the tag of
+                   the spool on its holder, or ask for the type on its screen.
+                   A type named here wins over the tag. A change that names
+                   none asks for the type on the printer's screen. -->
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={blocked(fill, busy)}
+                onclick={() => {
+                  sendFilament(fillVerb, loadArguments());
+                }}
+              >
+                {t('printerDetail.filament.loadFromPrinter')}
+              </Button>
               <div class="grid grid-cols-3 gap-2">
                 {#each PREHEAT_PRESETS as preset (preset.material)}
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={blocked(load, busy)}
+                    disabled={blocked(fill, busy)}
                     onclick={() => {
-                      sendFilament(VERBS.loadFilament, {
-                        filament: preset.material,
-                      });
+                      sendFilament(fillVerb, loadArguments(preset.material));
                     }}
                   >
                     {preset.material}
@@ -448,7 +632,7 @@
                 size="sm"
                 disabled={blocked(unload, busy)}
                 onclick={() => {
-                  sendFilament(VERBS.unloadFilament);
+                  sendFilament(VERBS.unloadFilament, unloadArguments);
                 }}
               >
                 {t('printerDetail.filament.unload')}

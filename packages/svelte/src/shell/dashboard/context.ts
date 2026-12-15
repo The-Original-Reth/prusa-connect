@@ -8,7 +8,8 @@
 //
 // A module's card reads none of this. It reads the host object it was given
 // (ADR-20261008-sww rule 21), and the core's own cards read the same stores here.
-import { getContext, setContext } from 'svelte';
+import { getContext, setContext, type Snippet } from 'svelte';
+import type { CameraFeed } from '../printer-cameras/types';
 
 import type { DashboardEditor, Dashboards, SharedTelemetry } from '../../data';
 import type { LeaveCheck } from '../../router';
@@ -53,6 +54,7 @@ export interface DashboardContext {
   readonly printers: FleetViews;
   readonly telemetry: SharedTelemetry;
   readonly cameras: CameraFrames;
+  readonly cameraWorkspace?: Snippet<[CameraFeed]>;
   readonly clock: Clock;
   readonly cards: CardCatalogue;
   readonly navigation: DashboardNavigation;

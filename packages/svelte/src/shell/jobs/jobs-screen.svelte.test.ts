@@ -1,3 +1,4 @@
+import { createRawSnippet } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -20,6 +21,9 @@ import {
 } from './fixtures';
 import JobsScreen from './jobs-screen.svelte';
 
+/** The send button, which names how many printers it sends to once one is ticked. */
+const PRINT = /^Print( on \d+ printers?)?$/;
+
 /** The printer that ran the first two prints, in the state a test names. */
 const rack = (state: string): Device => ({
   ...fakeDevice('prn-rack-3', 'MK4S, print farm rack 3'),
@@ -37,7 +41,7 @@ const outcome = (ok: boolean): PrintOutcome => ({
 });
 
 /** Five rows a page, so twelve prints make a pager worth pressing. */
-const store = remembering({ pageSize: 5 });
+const store = remembering({ picks: true, pageSize: 5 });
 
 /** The file link leading the first row of the table. */
 const firstTableHref = (): string | null =>
@@ -51,9 +55,18 @@ const dataRows = (): NodeListOf<HTMLElement> =>
 const panel = (): HTMLElement | null =>
   document.querySelector<HTMLElement>('[data-slot="popover-content"]');
 
-/** A panel stays open after a pick, so it is shut before the next one opens. */
+/**
+ * A panel stays open after a pick, so it is shut before the next one opens.
+ * The column's sort button shares the facet's name, so the trigger is the
+ * button of that name outside the table.
+ */
 const inPanel = async (trigger: string, value: string): Promise<void> => {
-  await page.getByRole('button', { name: new RegExp(trigger) }).click();
+  const button = page
+    .getByRole('button', { name: new RegExp(`^${trigger}`) })
+    .elements()
+    .find((node) => node.closest('table') === null);
+  if (button === undefined) throw new Error(`no ${trigger} facet`);
+  await page.elementLocator(button).click();
   await expect.poll(panel).not.toBeNull();
   const surface = panel();
   if (surface === null) throw new Error('no panel opened');
@@ -102,15 +115,20 @@ describe('JobsScreen', () => {
       .toHaveAttribute('aria-sort', 'none');
     expect(firstTableHref()).toBe('/jobs/prn-rack-3%3A42');
 
-    // A second press reverses the column, and the oldest print leads.
-    await page.getByRole('button', { name: 'Started' }).click();
+    // A press on the sorted header reverses it, and the oldest print leads.
+    await page.getByRole('button', { name: 'Started', exact: true }).click();
     await expect
       .element(header('Started'))
       .toHaveAttribute('aria-sort', 'ascending');
     await expect.poll(firstTableHref).toBe('/jobs/prn-mk3s%3A89');
 
-    // Handing the order to the other column starts it longest first.
-    await page.getByRole('button', { name: 'Duration' }).click();
+    // The other header takes the order ascending, and a second press reverses
+    // it, longest first.
+    await page.getByRole('button', { name: 'Duration', exact: true }).click();
+    await expect
+      .element(header('Duration'))
+      .toHaveAttribute('aria-sort', 'ascending');
+    await page.getByRole('button', { name: 'Duration', exact: true }).click();
     await expect
       .element(header('Duration'))
       .toHaveAttribute('aria-sort', 'descending');
@@ -118,6 +136,56 @@ describe('JobsScreen', () => {
       .element(header('Started'))
       .toHaveAttribute('aria-sort', 'none');
     await expect.poll(firstTableHref).toBe('/jobs/prn-rack-3%3A40');
+  });
+
+  // The job-column slot: a module's column is headed with the title it
+  // declared, and each print's cell is drawn by the host's snippet, in the
+  // table and in the narrow rows alike.
+  it('draws a module column with its heading and one cell a print', async () => {
+    const cell = createRawSnippet(
+      (columnId: () => string, jobId: () => string) => ({
+        render: () =>
+          `<span data-testid="cell">${columnId()}|${jobId()}</span>`,
+      }),
+    );
+    const columns = [{ id: 'com.example.spools.used', label: 'Filament' }];
+
+    for (const [view, each] of [
+      ['table', 5],
+      ['rows', 5],
+    ] as const) {
+      const viewStore = {
+        read: () => JSON.stringify({ picks: true, view, pageSize: 5 }),
+        write: () => undefined,
+      };
+      const { unmount } = await render(JobsScreen, {
+        props: { jobs: jobsRead(), store: viewStore, columns, cell },
+      });
+
+      await expect
+        .poll(() => page.getByTestId('cell').elements().length)
+        .toBe(each);
+      expect(
+        page
+          .getByTestId('cell')
+          .elements()[0]
+          ?.textContent.startsWith('com.example.spools.used|'),
+      ).toBe(true);
+      if (view === 'table') {
+        await expect
+          .element(page.getByRole('columnheader', { name: 'Filament' }))
+          .toBeVisible();
+      }
+      await unmount();
+    }
+  });
+
+  it('draws no module column where the host passes none', async () => {
+    await render(JobsScreen, { props: { jobs: jobsRead(), store } });
+
+    await expect
+      .element(page.getByRole('columnheader', { name: 'Filament' }))
+      .not.toBeInTheDocument();
   });
 
   it('narrows by file name and returns to the first page', async () => {
@@ -247,13 +315,16 @@ describe('JobsScreen', () => {
         dialog.getByRole('checkbox', { name: /MK4S, print farm rack 3/ }),
       )
       .toBeChecked();
-    await dialog.getByRole('button', { name: 'Print' }).click();
+    await dialog.getByRole('button', { name: PRINT }).click();
 
-    // The printer already holds the file, so nothing names a storage.
-    expect(sent).toEqual([
+    // The printer already holds the file, so nothing names a storage. The
+    // size names the file with its path, so the core starts no file of
+    // another size there.
+    expect(sent).toStrictEqual([
       {
         deviceId: 'prn-rack-3',
         path: '/usb/Bracket_Left_Reinforced_v4_FINAL.gcode',
+        size: 1_000_041,
       },
     ]);
     await expect.poll(() => onPrinted.mock.calls).toEqual([[['prn-rack-3']]]);
@@ -277,7 +348,7 @@ describe('JobsScreen', () => {
       )
       .toBeVisible();
     await expect
-      .element(dialog.getByRole('button', { name: 'Print' }))
+      .element(dialog.getByRole('button', { name: PRINT }))
       .toBeDisabled();
     expect(onPrint).not.toHaveBeenCalled();
   });
@@ -294,10 +365,7 @@ describe('JobsScreen', () => {
 
     await menu('Bracket_Left_Reinforced_v4_FINAL.gcode');
     await page.getByRole('menuitem', { name: 'Print again' }).click();
-    await page
-      .getByRole('dialog')
-      .getByRole('button', { name: 'Print' })
-      .click();
+    await page.getByRole('dialog').getByRole('button', { name: PRINT }).click();
 
     await expect
       .element(page.getByText('core.printer/COMMAND_REFUSED'))

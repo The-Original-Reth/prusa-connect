@@ -27,6 +27,12 @@ const readyTimeout = 30 * time.Second
 // listener to. Only this process reaches it.
 const loopbackHost = "127.0.0.1"
 
+// The names of the listeners of the NATS server, as Status shows them.
+const (
+	protocolClient = "nats"
+	protocolLeaf   = "nats-leaf"
+)
+
 // jetStreamDir is the folder in the data directory where JetStream, the part
 // of NATS that stores messages on disk, keeps the streams and the key-value
 // buckets.
@@ -91,7 +97,7 @@ func startServer(ctx context.Context, p serverParams) (*server.Server, *server.O
 	if applyErr := p.accounts.applyTo(opts); applyErr != nil {
 		return nil, nil, applyErr
 	}
-	if p.cfg.TLS.Serves() {
+	if p.cfg.servesTLS() {
 		// Join requests arrive on the client listener from nodes that have no
 		// certificate yet, so the listener asks for no client certificate. It
 		// accepts no connection without TLS.
@@ -108,7 +114,7 @@ func startServer(ctx context.Context, p serverParams) (*server.Server, *server.O
 		}
 		leaf.Host, leaf.Port = leafHost, leafPort
 		leaf.Advertise = advertisedLeafAddr(p.cfg.AdvertisedLeafRemote)
-		if p.cfg.TLS.Serves() {
+		if p.cfg.servesTLS() {
 			leaf.TLSConfig = serverTLS(p.cfg.TLS)
 		}
 	}
@@ -132,7 +138,7 @@ func startServer(ctx context.Context, p serverParams) (*server.Server, *server.O
 		return nil, nil, ErrServerNotReady
 	}
 	p.accounts.attachServer(srv)
-	if !p.cfg.TLS.Serves() {
+	if p.cfg.warnsOfTLS() {
 		p.cfg.Logger.WarnContext(ctx,
 			"tls is off on this node, so its connections are not encrypted and not protected against changes",
 			"node", p.path)
@@ -232,7 +238,7 @@ func splitAddr(addr string) (host string, port int, err error) {
 // default port and the second one could not start. This node's own connections
 // find the port through server.ClientURL.
 func clientAddr(cfg Config) (host string, port int, err error) {
-	if !cfg.AcceptsChildren {
+	if !cfg.AcceptsChildren || cfg.LocalOnly {
 		return loopbackHost, server.RANDOM_PORT, nil
 	}
 	return splitAddr(cfg.ClientListen)
@@ -242,6 +248,9 @@ func clientAddr(cfg Config) (host string, port int, err error) {
 // empty it is the host of the client listener and the client port plus
 // DefaultLeafPortOffset, or a free port when the client port is a free one.
 func leafAddr(cfg Config, clientHost string, clientPort int) (host string, port int, err error) {
+	if cfg.LocalOnly {
+		return loopbackHost, server.RANDOM_PORT, nil
+	}
 	if cfg.LeafListen != "" {
 		return splitAddr(cfg.LeafListen)
 	}
@@ -258,11 +267,22 @@ func listeners(srv *server.Server) []Listener {
 	if err != nil || varz == nil {
 		return nil
 	}
-	out := []Listener{{Protocol: "nats", Address: varz.Host, Port: varz.Port}}
+	out := []Listener{{Protocol: protocolClient, Address: varz.Host, Port: varz.Port}}
 	if varz.LeafNode.Port != 0 {
-		out = append(out, Listener{Protocol: "nats-leaf", Address: varz.LeafNode.Host, Port: varz.LeafNode.Port})
+		out = append(out, Listener{Protocol: protocolLeaf, Address: varz.LeafNode.Host, Port: varz.LeafNode.Port})
 	}
 	return out
+}
+
+// listenerOf returns the address of the listener of one protocol as a host and
+// a port, or "" when the server has no such listener.
+func listenerOf(srv *server.Server, protocol string) string {
+	for _, one := range listeners(srv) {
+		if one.Protocol == protocol {
+			return net.JoinHostPort(one.Address, strconv.Itoa(one.Port))
+		}
+	}
+	return ""
 }
 
 // serverLogger writes the log lines of the embedded NATS server to the node's

@@ -48,6 +48,30 @@ registry, so it cannot drift. The ones worth knowing before you read it:
 | `routes` | none | rewrite and filter rules, applied in order, first match wins |
 | `default_action` | `forward` | what happens to a topic no route matched: `forward` or `drop` |
 
+## Give the sink permission to read the printers
+
+A new sink has no permission. Until it has one, it publishes
+`v1/server/online` and no printer topic.
+
+In the setup wizard, tick **Allow this to read all my printers** under the
+broker. The wizard then writes the permission for the sink it declares. Leave
+the box clear and the sink starts with none.
+
+If you declared the sink in your own file, or left the box clear, an
+administrator sends one grant on the organization. It covers every printer,
+and each printer you add later:
+
+```console
+$ curl -s -H "Authorization: Bearer $TOKEN" -X POST http://127.0.0.1:8080/api/v1/grants/org/local \
+    -H 'content-type: application/json' -d '{"relation":"viewer","subject":"sink:mqtt"}'
+```
+
+`mqtt` is the name of the instance under `resources.sink`. The sink starts to
+publish within a second, with no restart. For one printer only, send the same
+body to `/api/v1/grants/device/{printer}`.
+[Writing your first module](./writing-your-first-module.md#mint-a-token-and-read-the-count)
+shows how to get the token.
+
 ## Topic model
 
 The namespace has three roots:
@@ -77,11 +101,14 @@ A value is published when it changes and not on a timer.
 | `v1/devices/printers/{uuid}/data/tools/{tool_id}/material` | 1 | yes | when the material in the tool changes, empty when nothing is loaded or not known |
 | `v1/devices/printers/{uuid}/data/tools/{tool_id}/temp/nozzle/current` | 0 | no | when a head's nozzle moves by a whole degree |
 | `v1/devices/printers/{uuid}/data/tools/{tool_id}/temp/nozzle/target` | 1 | no | when a head's nozzle target changes, `0` when the heater is off |
+| `v1/devices/printers/{uuid}/data/temp/heatbed/current` | 0 | no | when the bed moves by a whole degree |
+| `v1/devices/printers/{uuid}/data/temp/heatbed/target` | 1 | no | when the bed target changes, `0` when the heater is off |
+| `v1/devices/printers/{uuid}/data/temp/chamber/current` | 0 | no | when the chamber moves by a whole degree, on a printer that reports a chamber |
 | `v1/events/{origin}/{event type}` | 1 | no | once for each durable event |
 
-The other topics of the frozen namespace are not published. They are the bed
-and chamber temperatures, the axis positions and the speed. They are also the
-job progress, the time remaining, the dialog and the blocking reasons. A client
+The other topics of the frozen namespace are not published. They are the axis
+positions and the speed. They are also the job progress, the time remaining,
+the dialog and the blocking reasons. The chamber target has no topic. A client
 reads those values from the HTTP API or from the event stream.
 
 ## Tool topics
@@ -115,7 +142,9 @@ On a retained topic, an empty payload also deletes the retained message. So
 a subscriber that joins later reads nothing on that topic, and not an old
 value. A subscriber reads an empty payload as a value that is not known.
 
-The sink needs a grant on the printer, like every reader. When it can first
+The sink needs a grant before it can read a printer, like every reader. See
+[Give the sink permission to read the printers](#give-the-sink-permission-to-read-the-printers).
+When it can first
 read a printer, it publishes every tool topic once, so the retained topics
 hold a value before anything changes. At that moment it also clears the
 topics of each tool it published before that is no longer in the tree.

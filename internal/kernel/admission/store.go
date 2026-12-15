@@ -102,4 +102,11 @@ type Store interface {
 	// one that is not there is not an error: the caller wanted it gone and it
 	// is gone.
 	Forget(ctx context.Context, connector, code string) error
+
+	// Replace writes one registration and removes the row under the code
+	// replaced, on the connector the record names. Both happen or neither
+	// does. A driver calls it when an operator approves a registration in
+	// place of the one a device already holds: the two rows are two tokens,
+	// and a store that made half of the change would leave both or none.
+	Replace(ctx context.Context, replaced string, record Record) error
 }

@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { deviceThumbnailUrlOf } from '@prusa/connect-ui/data';
   import { translateFor } from '@prusa/connect-ui/i18n';
   import { type JobRow, JobsScreen } from '@prusa/connect-ui/shell';
+  import { getSlotContext, SlotOutlet } from '@prusa/connect-ui/slots';
+  import { onMount } from 'svelte';
 
-  import { client } from '../client';
   import { APP_NAMESPACE } from '../i18n';
   import { PATHS, printedHref } from '../routes';
   import type { AppContext } from '../screens';
@@ -11,6 +11,23 @@
   const t = translateFor(APP_NAMESPACE);
 
   let { ctx }: { ctx: AppContext } = $props();
+
+  // The columns modules declare for the job-column slot. They come from the
+  // manifests, so a column's heading is drawn before its bundle has loaded,
+  // and each cell's outlet loads it.
+  const slots = getSlotContext();
+  // The headings come from the declarations, and no outlet is on the page to
+  // read them until a column exists. So the screen reads the listing itself,
+  // without importing a bundle: the cells' outlets import the bundles.
+  onMount(() => {
+    void slots?.loader?.discover();
+  });
+  const columns = $derived(
+    (slots?.registry.declaredSections('job-column') ?? []).map((entry) => ({
+      id: `${entry.namespace}.${entry.id}`,
+      label: entry.title,
+    })),
+  );
 
   const fleet = $derived(ctx.fleet);
   const jobs = $derived(ctx.jobs);
@@ -41,11 +58,18 @@
   const transitions = $derived(
     ctx.deviceStates.transitionsOf(fleet.devices.map((device) => device.kind)),
   );
+
+  const observeOnly = $derived(
+    new Set(
+      fleet.devices
+        .filter((device) => device.actions?.includes('operate') === false)
+        .map((device) => device.id),
+    ),
+  );
 </script>
 
-<div class="flex flex-col gap-3">
+{#snippet notice()}
   {#if printerName !== undefined}
-    <!-- The line sits above the screen, which has no place for it. -->
     <p class="text-sm text-muted-foreground">
       {t('app.jobs.printer', { name: printerName })}
       <a
@@ -56,20 +80,29 @@
       </a>
     </p>
   {:else if jobs.cut}
-    <!-- The line sits above the screen, which has no place for it. -->
     <p class="text-sm text-muted-foreground">
       {t('app.jobs.cut', { shown: jobs.shown })}
     </p>
   {/if}
-  <JobsScreen
-    {jobs}
-    devices={fleet.devices}
-    {transitions}
-    onPrint={ctx.print}
-    onPrinted={(printers: readonly string[]) => {
-      ctx.go(printedHref(printers));
-    }}
-    thumbnailFor={(row: JobRow) =>
-      deviceThumbnailUrlOf(client, row.printerId, row.path)}
-  />
-</div>
+{/snippet}
+
+{#snippet cell(columnId: string, jobId: string)}
+  <SlotOutlet screen="jobs" name="job-column" entry={columnId} {jobId} />
+{/snippet}
+
+<JobsScreen
+  {notice}
+  {columns}
+  {cell}
+  {jobs}
+  devices={fleet.devices}
+  {transitions}
+  onPrint={ctx.print}
+  onPrinted={(printers: readonly string[]) => {
+    ctx.go(printedHref(printers));
+  }}
+  thumbnailFor={(row: JobRow) =>
+    row.path && !observeOnly.has(row.printerId)
+      ? ctx.deviceThumbnail?.(row.printerId, row.path, row.size)
+      : undefined}
+/>

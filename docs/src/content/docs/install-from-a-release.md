@@ -157,7 +157,7 @@ for. Only somebody who can read this log has it, so nobody else on your
 network can set the server up first:
 
 ```text
-time=2026-09-29T15:43:22.583+02:00 level=INFO msg=starting version=0.1.0 config=config/config.yaml overlay=config/config.d/resources.json
+time=2026-09-29T15:43:22.583+02:00 level=INFO msg=starting version=0.1.0 config=/home/you/prusa-connect/config/config.yaml overlay=config/config.d/resources.json
 time=2026-09-29T15:43:22.590+02:00 level=WARN msg="no configuration file, so the server runs on its defaults and has no storage for uploads" looked_at=/home/you/prusa-connect/config/config.yaml
 time=2026-09-29T15:43:22.641+02:00 level=WARN msg="this server has recorded nothing about identity; it serves the first run and nothing else, and asks for this setup code" setup="POST /api/v1/setup" setup_code=X4ZF-VBX9-GMPH
 

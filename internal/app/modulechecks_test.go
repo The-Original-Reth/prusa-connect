@@ -57,7 +57,7 @@ func TestAnInstallOverHTTPSaysItGaveTheChecks(t *testing.T) {
 
 		installer := newModuleInstaller(core, configPath, host.graph, nil, nil, host.graph, discard())
 
-		held, err := installer.Install(t.Context(), "user:"+core.Principal, httpapi.ModuleRelease{
+		held, err := installAt(t.Context(), installer, "user:"+core.Principal, httpapi.ModuleRelease{
 			Module: theModulePath, Version: "1.0.0", From: aRelease(t, checkingManifest(), true), Approve: approve,
 		})
 		closeHost()
@@ -95,12 +95,12 @@ func TestChecksAreHeldToWhatTheOperatorWasShown(t *testing.T) {
 func TestAnUpdateKeepsTheChecksTheOperatorLeft(t *testing.T) {
 	t.Parallel()
 
-	kept, added := keptChecks([]string{"operate", "configure"}, []string{"operate", "configure"},
-		[]string{"operate"}, nil)
+	kept, added := keptLines([]string{"operate", "configure"}, []string{"operate", "configure"},
+		[]string{"operate"}, nil, checkRequest)
 	require.Equal(t, []string{"operate"}, kept)
 	require.Empty(t, added)
 
-	kept, added = keptChecks([]string{"operate"}, nil, nil, nil)
+	kept, added = keptLines([]string{"operate"}, nil, nil, nil, checkRequest)
 	require.Equal(t, []string{"operate"}, kept)
 	require.Equal(t, []string{"check operate"}, added)
 }

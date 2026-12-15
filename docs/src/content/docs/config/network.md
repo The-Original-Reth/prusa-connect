@@ -19,8 +19,10 @@ listen on one network only, by writing its address before the colon. The setup
 wizard asks for it on both of its paths.
 
 A web page served from another address, such as a dashboard you host
-yourself, may call the API only when its origin is listed in
-`core.api.allowed_origins`. A reverse proxy in front of the server, such as
+yourself, may call the API only when the server allows its origin. List the
+origin in `core.api.allowed_origins`, or add it under Settings, Server,
+Network. An extension can bring an origin too, which an administrator approves
+when they install it. A reverse proxy in front of the server, such as
 nginx or Traefik, belongs in `core.trusted_proxies`. The server then reads the
 real address of each visitor from the header the proxy adds.
 
@@ -43,9 +45,10 @@ Every key has a working default, so a file with no `core:` block starts a server
 | key | type | default | required | what it does |
 |---|---|---|---|---|
 | <a id="key-core-api-addr"></a>`core.api.addr` | text | `:8080` | no | The host and port the HTTP API, the web app and the event stream are served on. |
-| <a id="key-core-api-allowed-origins"></a>`core.api.allowed_origins` | list of text | empty | no | Browser origins that may call this API from a page this server did not serve itself. A wildcard is refused. |
+| <a id="key-core-api-allowed-origins"></a>`core.api.allowed_origins` | list of text | empty | no | Browser origins that may call this API from a page this server did not serve. The Settings list and switched-on extensions add to it. A wildcard is refused. |
 | <a id="key-core-api-request-timeout"></a>`core.api.request_timeout` | duration | `30s` | no | How long one request may take before the server stops waiting for its own handler and answers 504. |
 | <a id="key-core-api-stream-timeout"></a>`core.api.stream_timeout` | duration | `6h` | no | The same limit for the routes that stream events or transfer a file. It may not be shorter than request_timeout. |
+| <a id="key-core-api-max-upload-size"></a>`core.api.max_upload_size` | number | `209715200` | no | The largest file, in bytes, one upload to a storage or a printer may be, from 1 MiB to just under 4 GiB. A reverse proxy has its own limit. |
 | <a id="key-core-time-server-enabled"></a>`core.time_server.enabled` | true or false | `false` | no | Answer SNTP requests on UDP port 123 with this machine's clock, for devices on a network with no internet. The web app's switch wins once a person uses it. |
 | <a id="key-core-trusted-proxies"></a>`core.trusted_proxies` | list of text | empty | no | The networks a reverse proxy reaches this server from, as CIDR blocks or single addresses. X-Forwarded-For is read only from those. |
 | <a id="key-core-events-heartbeat"></a>`core.events.heartbeat` | duration | `15s` | no | How often an idle event stream writes a keep-alive frame. Keep it under whatever closes idle connections on the way to the reader. |

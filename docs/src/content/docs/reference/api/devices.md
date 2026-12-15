@@ -43,6 +43,7 @@ document whose `code` names the missing action, and the
 | start, pause, cancel, home, or set a temperature | [`send-device-command`](#send-device-command), with a verb from the capability set |
 | browse a printer's storage | [`list-device-storages`](#list-device-storages), then [`list-device-files`](#list-device-files) |
 | put a file on the printer, or take one off | [`send-device-file`](#send-device-file), [`delete-device-file`](#delete-device-file) |
+| send a file straight from the client to a printer that reads it once | [`upload-device-file`](#upload-device-file) |
 | make or remove a folder | [`create-device-folder`](#create-device-folder), [`delete-device-folder`](#delete-device-folder) |
 | watch or stop a file the server is sending | [`list-device-transfers`](#list-device-transfers), [`stop-device-transfer`](#stop-device-transfer) |
 | tag a machine in your own words | [`set-device-tags`](#set-device-tags) |
@@ -386,6 +387,7 @@ The server answers `200`:
     "core.command.beep",
     "core.command.cancel_object",
     "core.command.cancel_printer_ready",
+    "core.command.change_filament",
     "core.command.create_folder",
     "core.command.delete_file",
     "core.command.delete_folder",
@@ -542,7 +544,7 @@ Serves the thumbnail the printer reads out of a .gcode or .bgcode file on its ow
 |---|---|---|---|---|
 | `device_id` | path | `string` | yes | The device's identity, as the listing reports it. |
 | `path` | query | `string` | yes | The storage-prefixed print file, such as usb/part.bgcode. |
-| `size` | query | `integer` | no | The file's size as the listing reported it. With modified, it names the version of the file, and a picture this server holds for that version is served without asking the printer. Absent or zero always asks. |
+| `size` | query | `integer` | no | The file's size as the listing or a print's record reported it. With modified, it names the version of the file, and a picture this server holds for that version is served without asking the printer. Without modified, the time comes from the held listing of the folder. A file of another size is not served and answers core.storage/NO_THUMBNAIL. Absent or zero takes the held listing's version and checks no size. |
 | `modified` | query | `integer` | no | The file's modification time as the listing reported it, in seconds since the Unix epoch. Zero is a printer that reported none. |
 | `If-None-Match` | header | `string` | no | The entity tag of the picture this client already has. A picture with the same tag answers 304 with no body. |
 
@@ -991,12 +993,12 @@ Every printer carries an `issues` array saying what this server has found wrong 
 | `with_issues` | query | `boolean` | no | Return only the printers carrying at least one issue. It narrows items and total; the issues rollup stays over every printer this caller may see, so a client filtering to the problems still knows how large the fleet behind them is. |
 | `tag` | query | `array or null` | no | Return only the devices carrying every one of these tags, comma separated. The match is on the whole tag and ignores case, joiners and emoji selectors, so petg only finds PETG only. It narrows items and total and never the issues rollup, and it can only narrow: a tag decides no permission. |
 | `labels` | query | `array or null` | no | Deprecated. The tag filter spelled as labels, each key or key=value, comma separated. key=value finds the tag key: value, and a bare key finds the tag key or any tag that starts with key and a colon. A term that is not a valid label key or value is refused. Use tag instead. This parameter is removed in a later release. |
-| `state` | query | `array or null` | no | Return only the devices reporting one of these machine states, comma separated. The values are the machine's own words, from the vocabulary the device kind declares, and the match ignores case. A device reporting none of them is left out. |
+| `state` | query | `array or null` | no | Return only the devices reporting one of these machine states, comma separated. The values are the machine's own words, from the vocabulary the device kind declares, plus OFFLINE, which matches every device that is not connected, and the match ignores case. A device that is not connected does not match the last state it reported. A device reporting none of them is left out. |
 | `model` | query | `array or null` | no | Return only the devices of one of these models, comma separated. The values are the machine's own spelling, as get-device-model-vocabulary lists them, and the match ignores case. |
 | `search` | query | `string` | no | Return only the devices whose name, model, serial or unit id contains this text, ignoring case, and the devices whose model the catalogue shows under a name that contains it. It is a substring match, so the last digits of a serial read off the sticker are enough. The device id is not searched: it is minted here and means nothing to a person typing. |
 | `retired` | query | `one of exclude, include, only` | no | What to do with the devices an operator retired. exclude is the default and leaves them out, because a retired device is a record of a machine that is no longer here. include puts them back, which is how the records of a machine that changed hands are read. only answers with those alone. |
 | `severity` | query | `array or null` | no | Return only the devices carrying an issue of one of these severities, comma separated: error, warning, info. It narrows items and total and never the issues rollup. |
-| `sort` | query | `one of urgency, name, model, state, last_seen, id` | no | Order the answer by this field. Omitted is urgency: errors first, then printers waiting for a person, then silent ones, then the rest; ties are broken by device id. The order is applied before the page is cut, so paging through a sorted fleet walks it once. |
+| `sort` | query | `one of urgency, name, model, state, last_seen, id, camera` | no | Order the answer by this field. Omitted is urgency: errors first, then printers waiting for a person, then silent ones, then the rest; ties are broken by device id. camera puts first the printers that have a camera the caller may see, and orders each group by name and then by device id. With desc the printers without a camera come first, and the names stay in ascending order. The order is applied before the page is cut, so paging through a sorted fleet walks it once. |
 | `order` | query | `one of asc, desc` | no | Which way to read the sort field. It is asc unless you say otherwise, and it applies to the sort field, or to urgency when sort is omitted. |
 
 - credential: bearer token. The client method is `listDevices`
@@ -1292,6 +1294,7 @@ The server answers `200`:
         "core.command.beep",
         "core.command.cancel_object",
         "core.command.cancel_printer_ready",
+        "core.command.change_filament",
         "core.command.create_folder",
         "core.command.delete_file",
         "core.command.delete_folder",
@@ -1522,6 +1525,7 @@ The server answers `200`:
         "core.command.beep",
         "core.command.cancel_object",
         "core.command.cancel_printer_ready",
+        "core.command.change_filament",
         "core.command.create_folder",
         "core.command.delete_file",
         "core.command.delete_folder",
@@ -1599,6 +1603,10 @@ The server answers `200`:
     {
       "default_order": "asc",
       "field": "id"
+    },
+    {
+      "default_order": "asc",
+      "field": "camera"
     }
   ],
   "total": 12
@@ -1791,7 +1799,7 @@ Starts a print in one call. Name `path` alone to print a file the machine alread
 
 A printer refuses a file sent to a name it already holds. When this server sent that same version of the stored file there since it started, and the printer's copy has not changed since, that copy is printed and nothing is sent. Any other file there is refused with core.printer/FILE_NAME_TAKEN, and the request sent again with `replace` true deletes it and sends this one.
 
-It returns when the printer has answered the start command, so with a storage it takes as long as the transfer does. A client that stops waiting stops neither the transfer nor the start command that follows it. A printer that refuses the command answers 200 with `command.ok` false, the way send-device-command does, and the transfer that already happened is reported beside it. A path carrying a .. segment is refused here and never reaches the printer.
+It returns when the printer has answered the start command, so with a storage it takes as long as the transfer does. A client that stops waiting stops neither the transfer nor the start command that follows it. A transfer a person stopped never starts its print, even when the file arrived. The start command is sent only to a printer that is connected at that moment. For a printer that is away it is refused at once with core.printer/SESSION_ENDED, and it never waits for the printer to come back. A printer that is not ready to print refuses the start itself. A printer that refuses the command answers 200 with `command.ok` false, the way send-device-command does, and the transfer that already happened is reported beside it. A path carrying a .. segment is refused here and never reaches the printer. A stored `source` with no print extension that does not start like G-code, relayed to a `path` named .gcode, .bgcode, .gco or .g, is refused with 400 core.storage/NOT_A_PRINT_FILE before the printer is asked anything.
 
 It takes operate on the printer, and read_storage on the storage kind when a storage is named.
 
@@ -2080,7 +2088,7 @@ The server answers `200`:
 
 `POST /api/v1/devices/{device_id}/files`. Put a file on a printer's storage.
 
-Sends a file held by one of this deployment's storage resources to the printer, which fetches it over its own connection. It returns when the printer reports the file arrived, so it takes as long as the transfer does. A client that stops waiting does not stop the transfer: it runs until the file arrives, the stop route ends it, or core.api.stream_timeout passes. A file the printer already holds at `path` is refused with core.printer/FILE_NAME_TAKEN, and the request sent again with `replace` true deletes it and sends this one. A path carrying a .. segment is refused here and never reaches the printer, on the source as well as on the destination. It takes operate on the printer, because it writes to the machine, and read_storage on the storage kind, because the source is a storage's contents.
+Sends a file held by one of this deployment's storage resources to the printer, which fetches it over its own connection. It returns when the printer reports the file arrived, so it takes as long as the transfer does. A client that stops waiting does not stop the transfer: it runs until the file arrives, the stop route ends it, or core.api.stream_timeout passes. A file the printer already holds at `path` is refused with core.printer/FILE_NAME_TAKEN, and the request sent again with `replace` true deletes it and sends this one. A path carrying a .. segment is refused here and never reaches the printer, on the source as well as on the destination. A `path` named .gcode, .bgcode, .gco or .g whose source has no such name and does not start like G-code is refused with 400 core.storage/NOT_A_PRINT_FILE before the printer is asked anything. It takes operate on the printer, because it writes to the machine, and read_storage on the storage kind, because the source is a storage's contents.
 
 | parameter | in | type | required | description |
 |---|---|---|---|---|
@@ -2396,5 +2404,62 @@ Tells the printer to abandon the transfer and closes the record as cancelled. A 
 - errors: `400`, `401`, `403`, `404`, `409`, `422`, `500`, each a [problem document](../../error-codes.md)
 
 This operation has no sample: 204. Stopping a transfer is the whole answer, and the transfer's own record says how it ended.
+
+### `upload-device-file` {#upload-device-file}
+
+`PUT /api/v1/devices/{device_id}/files/content`. Upload a file straight to a printer.
+
+Sends the request body to the printer as a file, and stores no copy on this server. Only a printer whose capabilities carry core.feature.file_upload and core.feature.file_upload_sequential takes it: its driver reads the file once, from its first byte. Any other printer is refused with core.printer/CAPABILITY_NOT_SUPPORTED before the body is read. The request states the file's length in Content-Length. A request without it is refused with core.validation/LENGTH_REQUIRED, and a length over core.api.max_upload_size with core.validation/UPLOAD_TOO_LARGE, both before the body is read. The first 4 KiB of a file whose `path` has a print extension (.gcode, .bgcode, .gco, .g) are checked. If they are not G-code, the file is refused with 400 core.storage/NOT_A_PRINT_FILE before the printer is asked anything. A file the printer already holds at `path` is refused with core.printer/FILE_NAME_TAKEN, and `replace` and `keep_both` answer it as they do on send-device-file. A printer with no room for the file refuses it with core.printer/TRANSFER_REFUSED. These three refusals come before more of the body is read than those first 4 KiB. After any of them, the rest of the body is read for at most 10 seconds, and the connection is closed after the answer. It returns when the printer reports the file arrived. A client that goes away before the last byte ends the transfer. The stop route ends it at once, also while the server waits for the client's next bytes, and over HTTP/1.1 the connection is then closed after the answer. The transfer is listed with an empty storage and source. It takes operate on the printer, and write_storage on the storage kind, which a new file also needs on its way through a storage.
+
+| parameter | in | type | required | description |
+|---|---|---|---|---|
+| `device_id` | path | `string` | yes | The device's identity, as the listing reports it. |
+| `path` | query | `string` | yes | Where the file lands on the printer: storage-prefixed and relative, such as usb/part.bgcode. A path that starts or ends in white space, ends in a slash or a dot, or holds a control character, is refused. |
+| `replace` | query | `boolean` | no | Delete a file the printer already holds at path before sending this one. Without it such a file is refused with core.printer/FILE_NAME_TAKEN. |
+| `keep_both` | query | `boolean` | no | Send under a free name when the printer already holds a file at path, such as usb/part[1].bgcode, and keep the printer's file. Refused together with replace. |
+
+- credential: bearer token. The client method is `uploadDeviceFile`
+- request body: `application/octet-stream` (`binary`), required
+- response `200`: OK, `application/json` (`SendFileOutputBody`)
+- errors: `400`, `401`, `403`, `404`, `409`, `411`, `413`, `422`, `500`, each a [problem document](../../error-codes.md)
+
+#### Sample {#sample-upload-device-file}
+
+```sh
+curl -X PUT "http://127.0.0.1:8080/api/v1/devices/9f2a4c18-6d3b-4e07-b5a1-8c0f2d7e4b93/files/content?path=usb/models/warmup.gcode" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @warmup.gcode
+```
+
+```ts
+await client.uploadDeviceFile({
+  path: { device_id: "9f2a4c18-6d3b-4e07-b5a1-8c0f2d7e4b93" },
+  query: { path: "usb/models/warmup.gcode" },
+  body: `M104 S215
+M140 S60
+G28
+`,
+});
+```
+
+The server answers `200`:
+
+```json
+{
+  "path": "usb/models/warmup.gcode",
+  "transfer": {
+    "bytes_sent": 23,
+    "bytes_total": 23,
+    "ended_at": "2025-08-26T09:15:12Z",
+    "path": "usb/models/warmup.gcode",
+    "source": "",
+    "started_at": "2025-08-26T09:14:05Z",
+    "state": "done",
+    "storage": "",
+    "transfer_id": "01M1GRZD931RAKEXTQ7V15GC1K"
+  }
+}
+```
 
 <!-- end generated -->

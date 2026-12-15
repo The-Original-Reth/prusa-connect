@@ -10,8 +10,8 @@ describe('the home port', () => {
 
     expect(home.home).toBe('dashboard');
 
-    home.setHome('my-printer');
+    home.setHome('auto');
 
-    expect(home.home).toBe('my-printer');
+    expect(home.home).toBe('auto');
   });
 });

@@ -68,36 +68,36 @@ func TestAMethodBecomesOneCommand(t *testing.T) {
 		args     map[string]string
 	}{
 		"pause": {
-			iface: "Printer1", instance: fractal.InstanceID(printerOne), method: "PauseJob",
+			iface: "Printer1", instance: instanceOne, method: "PauseJob",
 			verb: "core.command.pause_print",
 		},
 		"print one file": {
-			iface: "Printer1", instance: fractal.InstanceID(printerOne), method: "PrintFile",
+			iface: "Printer1", instance: instanceOne, method: "PrintFile",
 			params: raws(`"file:///usb/part.bgcode"`), state: `"READY"`, verb: "core.command.start_print",
 			args: map[string]string{"path": "usb/part.bgcode"},
 		},
 		"home two axes": {
-			iface: "FDMPrinter1", instance: fractal.InstanceID(printerOne), method: "Home",
+			iface: "FDMPrinter1", instance: instanceOne, method: "Home",
 			params: raws(`true`, `false`, `true`), state: `"IDLE"`, verb: "core.command.home",
 			args: map[string]string{"axis": "XZ"},
 		},
 		"extrude without a feedrate": {
-			iface: "FDMPrinterHead1", instance: fractal.InstanceID(printerOne + "_1"),
+			iface: "FDMPrinterHead1", instance: instanceOne,
 			method: "Extrude", params: raws(`12.5`), state: `"READY"`, verb: "core.command.move_e",
 			args: map[string]string{"length": "12.5", "feedrate": "27"},
 		},
 		"extrude with a feedrate": {
-			iface: "FDMPrinterHead1", instance: fractal.InstanceID(printerOne + "_1"),
+			iface: "FDMPrinterHead1", instance: instanceOne,
 			method: "Extrude", params: raws(`12.5`, `599.6`), state: `"READY"`, verb: "core.command.move_e",
 			args: map[string]string{"length": "12.5", "feedrate": "600"},
 		},
 		"load a filament": {
-			iface: "FDMPrinterHead1", instance: fractal.InstanceID(printerOne + "_1"),
+			iface: "FDMPrinterHead1", instance: instanceOne,
 			method: "LoadFilament", params: raws(`"PETG"`), state: `"READY"`, verb: "core.command.load_filament",
 			args: map[string]string{"filament": "PETG"},
 		},
 		"load a filament the printer names otherwise": {
-			iface: "FDMPrinterHead1", instance: fractal.InstanceID(printerOne + "_1"),
+			iface: "FDMPrinterHead1", instance: instanceOne,
 			method: "LoadFilament", params: raws(`"TPU"`), state: `"READY"`, verb: "core.command.load_filament",
 			args: map[string]string{"filament": "FLEX"},
 		},
@@ -198,7 +198,7 @@ func TestARefusalByThisServerComesBackAsACode(t *testing.T) {
 			fleet, node := ready(t)
 			fleet.refuse = tc.refuse
 
-			owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+			owner := node.owner(t, "Printer1", instanceOne)
 
 			_, err := owner.Invoke(t.Context(), fractalnode.Call{Method: "PauseJob", Caller: "hq"})
 
@@ -231,7 +231,7 @@ func TestADeniedCallExecutesNothing(t *testing.T) {
 	fleet, node := ready(t)
 	fleet.refuse = deviceapi.ErrDenied
 
-	owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "Printer1", instanceOne)
 
 	_, err := owner.Invoke(t.Context(), fractalnode.Call{Method: "CancelJob", Caller: "hq"})
 
@@ -255,7 +255,7 @@ func TestADeviceThatSaysNoIsADeliberateRefusal(t *testing.T) {
 	fleet, node := ready(t)
 	fleet.machine = "the printer is not printing"
 
-	owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "Printer1", instanceOne)
 
 	_, err := owner.Invoke(t.Context(), fractalnode.Call{Method: "PauseJob", Caller: "hq"})
 
@@ -276,7 +276,7 @@ func TestAMethodThisServerDoesNotProvideIsNotFound(t *testing.T) {
 	t.Parallel()
 
 	fleet, node := ready(t)
-	owner := node.owner(t, "FDMPrinterHead1", fractal.InstanceID(printerOne+"_1"))
+	owner := node.owner(t, "FDMPrinterHead1", instanceOne)
 
 	_, err := owner.Invoke(t.Context(), fractalnode.Call{
 		Method: "SetNozzle",
@@ -303,7 +303,7 @@ func TestAMethodMissingAParameterIsRefusedBeforeTheDevice(t *testing.T) {
 	t.Parallel()
 
 	fleet, node := ready(t)
-	owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "Printer1", instanceOne)
 
 	_, err := owner.Invoke(t.Context(), fractalnode.Call{Method: "PrintFile", Caller: "hq"})
 
@@ -375,7 +375,7 @@ func TestFileURLs(t *testing.T) {
 			t.Parallel()
 
 			fleet, node := readyWith(t, map[string]string{"/state": `"READY"`})
-			owner := node.owner(t, tc.iface, fractal.InstanceID(printerOne))
+			owner := node.owner(t, tc.iface, instanceOne)
 
 			_, err := owner.Invoke(t.Context(), fractalnode.Call{
 				Method: tc.method,
@@ -409,7 +409,7 @@ func TestHomingNoAxisSendsNothing(t *testing.T) {
 	t.Parallel()
 
 	fleet, node := readyWith(t, map[string]string{"/state": `"IDLE"`})
-	owner := node.owner(t, "FDMPrinter1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "FDMPrinter1", instanceOne)
 
 	_, err := owner.Invoke(t.Context(), fractalnode.Call{
 		Method: "Home",
@@ -439,25 +439,25 @@ func TestARequestedChangeBecomesOneCommand(t *testing.T) {
 		args     map[string]string
 	}{
 		"a nozzle setpoint": {
-			iface: "FDMPrinterHead1", instance: fractal.InstanceID(printerOne + "_1"),
+			iface: "FDMPrinterHead1", instance: instanceOne,
 			props: fractal.Props{"targetNozzle": json.RawMessage(`215.5`)},
 			verb:  "core.command.set_nozzle_temperature",
 			args:  map[string]string{"nozzle_temperature": "216"},
 		},
 		"a bed setpoint": {
-			iface: "FDMPrinter1", instance: fractal.InstanceID(printerOne),
+			iface: "FDMPrinter1", instance: instanceOne,
 			props: fractal.Props{"targetBed": json.RawMessage(`59.4`)},
 			verb:  "core.command.set_bed_temperature",
 			args:  map[string]string{"bed_temperature": "59"},
 		},
 		"a heater turned off": {
-			iface: "FDMPrinterHead1", instance: fractal.InstanceID(printerOne + "_1"),
+			iface: "FDMPrinterHead1", instance: instanceOne,
 			props: fractal.Props{"targetNozzle": json.RawMessage(`null`)},
 			verb:  "core.command.set_nozzle_temperature",
 			args:  map[string]string{"nozzle_temperature": "0"},
 		},
 		"a speed override": {
-			iface: "Printer1", instance: fractal.InstanceID(printerOne),
+			iface: "Printer1", instance: instanceOne,
 			props: fractal.Props{"speed": json.RawMessage(`80`)},
 			verb:  "core.command.set_speed",
 			args:  map[string]string{"speed": "80"},
@@ -502,7 +502,7 @@ func TestAChangeOfSeveralPropertiesIsSentInNameOrder(t *testing.T) {
 
 	for range 20 {
 		fleet, node := ready(t)
-		owner := node.owner(t, "FDMPrinter1", fractal.InstanceID(printerOne))
+		owner := node.owner(t, "FDMPrinter1", instanceOne)
 
 		if _, err := owner.Desire(t.Context(), fractal.Props{
 			"targetBed": json.RawMessage(`60`),
@@ -528,7 +528,7 @@ func TestAChangeToAPropertyWithNoVerbIsRefused(t *testing.T) {
 	t.Parallel()
 
 	fleet, node := ready(t)
-	owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "Printer1", instanceOne)
 
 	if _, err := owner.Desire(t.Context(), fractal.Props{
 		"state": json.RawMessage(`"READY"`),
@@ -548,7 +548,7 @@ func TestAChangeThisServerCannotRenderIsRefused(t *testing.T) {
 	t.Parallel()
 
 	fleet, node := ready(t)
-	owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "Printer1", instanceOne)
 
 	if _, err := owner.Desire(t.Context(), fractal.Props{
 		"speed": json.RawMessage(`[1,2]`),
@@ -561,11 +561,10 @@ func TestAChangeThisServerCannotRenderIsRefused(t *testing.T) {
 	}
 }
 
-// TestACallForADeviceThatWentAwayIsNotFound: the interface instance of a
-// device stays registered after the device leaves, because Fractal has no
-// message that removes an interface. A method call for a printer the host no
-// longer lists returns CodeDeviceGone, also where a state rule would refuse
-// the printer as BLOCKED or a parameter is invalid.
+// TestACallForADeviceThatWentAwayIsNotFound: the node of a printer stops when
+// the host no longer lists the printer. A method call that is on its way at
+// that moment returns CodeDeviceGone, also where a state rule would refuse the
+// printer or a parameter is invalid.
 func TestACallForADeviceThatWentAwayIsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -587,13 +586,15 @@ func TestACallForADeviceThatWentAwayIsNotFound(t *testing.T) {
 				t.Fatalf("read the devices: %v", err)
 			}
 
+			owner := node.ownerOf(t, printerTwo, "Printer1", instanceOne)
+
 			fleet.remove(printerTwo)
 			fleet.refuse = deviceapi.ErrNoDevice
 			made.Touch(t.Context(), printerTwo)
 
 			call.Caller = "hq"
 
-			_, err := node.owner(t, "Printer1", fractal.InstanceID(printerTwo)).Invoke(t.Context(), call)
+			_, err := owner.Invoke(t.Context(), call)
 
 			raised, ok := errors.AsType[*fractal.Error](err)
 			if !ok {
@@ -627,8 +628,8 @@ func TestAMethodFollowsTheStateRulesOfTheVocabulary(t *testing.T) {
 		failed   = `"ERROR"`
 	)
 
-	head := fractal.InstanceID(printerOne + "_1")
-	one := fractal.InstanceID(printerOne)
+	head := instanceOne
+	one := instanceOne
 
 	for name, tc := range map[string]struct {
 		iface    fractal.InterfaceName
@@ -762,7 +763,7 @@ func TestAMethodCallAndTelemetryRunTogether(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "Printer1", instanceOne)
 	done := make(chan struct{})
 
 	go func() {
@@ -780,4 +781,43 @@ func TestAMethodCallAndTelemetryRunTogether(t *testing.T) {
 	}
 
 	<-done
+}
+
+// TestACommandRunsAsWhoeverTheCallerIs: the bridge asks who a command runs as
+// with the node that sent the call, so a call from the server of this printer
+// and a call from a server above can run as different principals.
+func TestACommandRunsAsWhoeverTheCallerIs(t *testing.T) {
+	t.Parallel()
+
+	fleet := newFleet(printer(printerOne, telemetry()))
+	node := newNode()
+
+	made, err := bridge.New(bridge.Config{
+		Fleet: fleet, Nodes: node, Mapping: mapping(t), Now: fixed(at()),
+		Principal: func(caller fractal.NodePath) string { return "for:" + string(caller) },
+	})
+	if err != nil {
+		t.Fatalf("build the bridge: %v", err)
+	}
+
+	if err = made.Sync(t.Context()); err != nil {
+		t.Fatalf("read the devices: %v", err)
+	}
+
+	owner := node.owner(t, "Printer1", instanceOne)
+
+	for _, caller := range []fractal.NodePath{"hq", "hq/brno"} {
+		if _, err = owner.Invoke(t.Context(), fractalnode.Call{Method: "PauseJob", Caller: caller}); err != nil {
+			t.Fatalf("pause the print for %s: %v", caller, err)
+		}
+	}
+
+	var got []string
+	for _, command := range fleet.sent() {
+		got = append(got, command.principal)
+	}
+
+	if want := []string{"for:hq", "for:hq/brno"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the commands ran as %v, want %v", got, want)
+	}
 }

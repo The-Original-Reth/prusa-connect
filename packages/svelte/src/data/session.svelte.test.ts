@@ -108,6 +108,117 @@ describe('why the sign-in is showing', () => {
     expect(session.ended).toBe('refused');
   });
 
+  it('a sign-in the browser then loses says its session was dropped', async () => {
+    // A Secure cookie set over a page the browser reached by plain http is
+    // thrown away: the login answers 200 and the very next read is refused.
+    // Nothing else tells the person why the form came back.
+    const { client } = stubAuth();
+    const session = new Session({
+      ...client,
+      getPrincipal: () =>
+        Promise.reject(new StubApiError('core.auth/UNAUTHORIZED', 401)),
+    });
+
+    await session.signIn('demo', 'a demo password');
+    flushSync();
+
+    expect(session.status).toBe('signed-out');
+    expect(session.cookieLost).toBe(true);
+  });
+
+  it('keeps saying so when the page reads again, as the first run does', async () => {
+    // The wizard signs in and then reads the session itself, and the read
+    // must not wipe what the sign-in found.
+    const { client } = stubAuth();
+    const session = new Session({
+      ...client,
+      getPrincipal: () =>
+        Promise.reject(new StubApiError('core.auth/UNAUTHORIZED', 401)),
+    });
+
+    await session.signIn('demo', 'a demo password');
+    await session.read();
+    flushSync();
+
+    expect(session.cookieLost).toBe(true);
+  });
+
+  it('a read that fails for another reason does not blame the cookie', async () => {
+    // A proxy that answers 503 right after a good login has said nothing
+    // about the cookie.
+    const { client } = stubAuth();
+    const session = new Session({
+      ...client,
+      getPrincipal: () =>
+        Promise.reject(new StubApiError('core.proxy/UNAVAILABLE', 503)),
+    });
+
+    await session.signIn('demo', 'a demo password');
+    flushSync();
+
+    expect(session.status).toBe('signed-out');
+    expect(session.cookieLost).toBe(false);
+  });
+
+  it('a later sign-in that holds clears it', async () => {
+    const { client } = stubAuth();
+    let holds = false;
+    const session = new Session({
+      ...client,
+      getPrincipal: () =>
+        holds
+          ? Promise.resolve({ principal: 'user:demo' })
+          : Promise.reject(new StubApiError('core.auth/UNAUTHORIZED', 401)),
+    });
+
+    await session.signIn('demo', 'a demo password');
+    expect(session.cookieLost).toBe(true);
+
+    // The person opens the app over https, and this sign-in holds.
+    holds = true;
+    await session.signIn('demo', 'a demo password');
+    flushSync();
+
+    expect(session.status).toBe('signed-in');
+    expect(session.cookieLost).toBe(false);
+  });
+
+  it('a sign-in that holds does not say the session was dropped', async () => {
+    const { client } = stubAuth();
+    const session = new Session(client);
+
+    await session.signIn('demo', 'a demo password');
+    flushSync();
+
+    expect(session.status).toBe('signed-in');
+    expect(session.cookieLost).toBe(false);
+  });
+
+  it('an open server that refuses the name keeps the refusal to show', async () => {
+    const client = {
+      ...stubAuth().client,
+      getPrincipal: () =>
+        Promise.reject(new StubApiError('core.auth/HOST_REFUSED', 403)),
+    };
+    const session = new Session(client);
+
+    await session.read();
+    flushSync();
+
+    expect(session.status).toBe('signed-out');
+    expect(session.error).toMatchObject({ code: 'core.auth/HOST_REFUSED' });
+  });
+
+  it('a plain sign-out refusal shows no error', async () => {
+    const { client } = stubAuth();
+    const session = new Session(client);
+
+    await session.read();
+    flushSync();
+
+    expect(session.error).toBeUndefined();
+  });
+
   it('a person who signs out is told they signed out', async () => {
     const { client } = stubAuth();
     const session = new Session(client);

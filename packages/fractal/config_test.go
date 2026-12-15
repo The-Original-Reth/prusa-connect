@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prusa3d/fractal-link/natsbind"
 	"github.com/prusa3d/fractal-link/natsbind/joinwire"
 )
 
@@ -55,8 +56,18 @@ func TestTheSmallestSettingsOfAServerThatJoins(t *testing.T) {
 		t.Errorf("the address of the server above is %q", cfg.ParentAddr)
 	}
 
-	if cfg.AcceptsChildren {
-		t.Error("the settings have no accept block, and AcceptsChildren is true")
+	// With no accept block the server takes only the nodes of its own
+	// printers, on this machine.
+	if !cfg.AcceptsChildren || !cfg.LocalOnly {
+		t.Errorf("the settings have no accept block, and the node accepts %v on this machine alone %v, want both true",
+			cfg.AcceptsChildren, cfg.LocalOnly)
+	}
+
+	// Nobody but the nodes of its own printers reaches such a server, and
+	// they all join when it starts.
+	if cfg.JoinsPerSecond < 100*natsbind.DefaultJoinsPerSecond {
+		t.Errorf("the server takes %v joins of its own printers each second, which makes a hundred of them wait",
+			cfg.JoinsPerSecond)
 	}
 
 	if cfg.DedupWindow != 5*time.Minute {

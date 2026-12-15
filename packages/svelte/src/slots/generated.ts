@@ -29,6 +29,7 @@ export const SLOT_NAMES = [
   'settings',
   'device-card',
   'device-section',
+  'device-info-section',
   'device-tab',
   'dashboard-card',
   'device-action',
@@ -38,6 +39,13 @@ export const SLOT_NAMES = [
   'file-tab',
   'camera-section',
   'camera-view',
+  'camera-overlay',
+  'device-file-action',
+  'device-upload-action',
+  'device-header',
+  'device-row',
+  'job-column',
+  'job-section',
 ] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 export type Screen =
@@ -47,31 +55,51 @@ export type Screen =
   | 'printers'
   | 'settings'
   | 'storage'
-  | 'print-dialog';
+  | 'print-dialog'
+  | 'jobs'
+  | 'job-detail';
 export type SectionSlot =
   | 'settings'
   | 'device-card'
   | 'device-section'
+  | 'device-info-section'
   | 'device-tab'
   | 'print-section'
   | 'file-view'
   | 'file-tab'
   | 'camera-section'
-  | 'camera-view';
-export type ActionSlot = 'device-action' | 'file-action';
+  | 'camera-view'
+  | 'camera-overlay'
+  | 'device-header'
+  | 'device-row'
+  | 'job-column'
+  | 'job-section';
+export type ActionSlot =
+  | 'device-action'
+  | 'file-action'
+  | 'device-file-action'
+  | 'device-upload-action';
 
 export const SLOT_KEYS = {
   settings: 'settings',
   'device-card': 'device_card',
   'device-section': 'device_section',
+  'device-info-section': 'device_info_section',
   'device-tab': 'device_tab',
   'print-section': 'print_section',
   'file-view': 'file_view',
   'file-tab': 'file_tab',
   'camera-section': 'camera_section',
   'camera-view': 'camera_view',
+  'camera-overlay': 'camera_overlay',
+  'device-header': 'device_header',
+  'device-row': 'device_row',
+  'job-column': 'job_column',
+  'job-section': 'job_section',
   'device-action': 'device_action',
   'file-action': 'file_action',
+  'device-file-action': 'device_file_action',
+  'device-upload-action': 'device_upload_action',
 } as const satisfies Record<SectionSlot | ActionSlot, keyof ModuleContributes>;
 
 export const SLOT_SCREENS = {
@@ -80,6 +108,7 @@ export const SLOT_SCREENS = {
   settings: 'settings',
   'device-card': 'printers',
   'device-section': 'printer-detail',
+  'device-info-section': 'printer-detail',
   'device-tab': 'printer-detail',
   'dashboard-card': 'dashboard',
   'device-action': 'printer-detail',
@@ -89,6 +118,13 @@ export const SLOT_SCREENS = {
   'file-tab': 'storage',
   'camera-section': 'printer-detail',
   'camera-view': 'printer-detail',
+  'camera-overlay': 'printer-detail',
+  'device-file-action': 'printer-detail',
+  'device-upload-action': 'printer-detail',
+  'device-header': 'printer-detail',
+  'device-row': 'printers',
+  'job-column': 'jobs',
+  'job-section': 'job-detail',
 } as const satisfies Record<SlotName, Screen>;
 
 export const SLOT_FORMS = {
@@ -97,6 +133,7 @@ export const SLOT_FORMS = {
   settings: 'section',
   'device-card': 'section',
   'device-section': 'section',
+  'device-info-section': 'section',
   'device-tab': 'section',
   'dashboard-card': 'card',
   'device-action': 'action',
@@ -106,6 +143,13 @@ export const SLOT_FORMS = {
   'file-tab': 'section',
   'camera-section': 'section',
   'camera-view': 'section',
+  'camera-overlay': 'section',
+  'device-file-action': 'action',
+  'device-upload-action': 'action',
+  'device-header': 'section',
+  'device-row': 'section',
+  'job-column': 'section',
+  'job-section': 'section',
 } as const satisfies Record<
   SlotName,
   'page' | 'section' | 'action' | 'card' | 'derived'
@@ -119,33 +163,49 @@ export interface SectionProps {
   settings: Record<string, never>;
   'device-card': { deviceId: string };
   'device-section': { deviceId: string };
+  'device-info-section': { deviceId: string };
   'device-tab': { deviceId: string };
   'print-section': { fileRef: string };
   'file-view': { fileRef: string };
   'file-tab': { fileRef: string };
   'camera-section': { camera: string };
   'camera-view': { camera: string };
+  'camera-overlay': { camera: string };
+  'device-header': { deviceId: string };
+  'device-row': { deviceId: string };
+  'job-column': { jobId: string };
+  'job-section': { jobId: string };
 }
 
 export interface ActionRuns {
   'device-action': (deviceId: string) => Promise<void>;
   'file-action': (fileRef: string) => Promise<void>;
+  'device-file-action': (printerFileRef: string) => Promise<void>;
+  'device-upload-action': (printerFileRef: string) => Promise<void>;
 }
 
 export type SectionOutletTarget =
   | { screen: 'settings'; name: 'settings' }
   | { screen: 'printers'; name: 'device-card'; deviceId: string }
   | { screen: 'printer-detail'; name: 'device-section'; deviceId: string }
+  | { screen: 'printer-detail'; name: 'device-info-section'; deviceId: string }
   | { screen: 'printer-detail'; name: 'device-tab'; deviceId: string }
   | { screen: 'print-dialog'; name: 'print-section'; fileRef: string }
   | { screen: 'storage'; name: 'file-view'; fileRef: string }
   | { screen: 'storage'; name: 'file-tab'; fileRef: string }
   | { screen: 'printer-detail'; name: 'camera-section'; camera: string }
-  | { screen: 'printer-detail'; name: 'camera-view'; camera: string };
+  | { screen: 'printer-detail'; name: 'camera-view'; camera: string }
+  | { screen: 'printer-detail'; name: 'camera-overlay'; camera: string }
+  | { screen: 'printer-detail'; name: 'device-header'; deviceId: string }
+  | { screen: 'printers'; name: 'device-row'; deviceId: string }
+  | { screen: 'jobs'; name: 'job-column'; jobId: string }
+  | { screen: 'job-detail'; name: 'job-section'; jobId: string };
 
 export type ActionOutletTarget =
   | { name: 'device-action'; deviceId: string }
-  | { name: 'file-action'; fileRef: string };
+  | { name: 'file-action'; fileRef: string }
+  | { name: 'device-file-action'; printerFileRef: string }
+  | { name: 'device-upload-action'; printerFileRef: string };
 
 export interface RegisterHandlers {
   page(path: string, component: Component): void;
@@ -179,6 +239,11 @@ export interface ModuleRegister {
     id: string,
     component: Component<SectionProps['device-section']>,
   ): void;
+  /** A card with its title on a printer's Printer tab, under its Connection card and above Issues. */
+  deviceInfoSection(
+    id: string,
+    component: Component<SectionProps['device-info-section']>,
+  ): void;
   /** A tab of the module's own on a printer's page, after the core's tabs. */
   deviceTab(id: string, component: Component<SectionProps['device-tab']>): void;
   /** A card a person places on a dashboard, sized on its grid and drawn with the settings the person chose. */
@@ -210,6 +275,29 @@ export interface ModuleRegister {
     id: string,
     component: Component<SectionProps['camera-view']>,
   ): void;
+  /** The controls of a camera of a type the module offers, drawn over its picture wherever the picture is drawn. */
+  cameraOverlay(
+    id: string,
+    component: Component<SectionProps['camera-overlay']>,
+  ): void;
+  /** An item in the action menu of each file on a printer's Files tab. A folder has none. */
+  deviceFileAction(id: string, run: ActionRuns['device-file-action']): void;
+  /** A choice for a file dropped on a printer's page. It runs once a copy is on its way, or once a file sent straight lands. */
+  deviceUploadAction(id: string, run: ActionRuns['device-upload-action']): void;
+  /** A place under a printer's header and telemetry, above its tabs, with no frame or heading of the host's. */
+  deviceHeader(
+    id: string,
+    component: Component<SectionProps['device-header']>,
+  ): void;
+  /** A small control at the end of each printer in every view of the listing, with no frame of the host's. */
+  deviceRow(id: string, component: Component<SectionProps['device-row']>): void;
+  /** A column of the module's own in the Jobs listing, after the core's. The title is its heading. */
+  jobColumn(id: string, component: Component<SectionProps['job-column']>): void;
+  /** A section on a print's page, under the core's details. */
+  jobSection(
+    id: string,
+    component: Component<SectionProps['job-section']>,
+  ): void;
   /** Hands a component to other modules' bundles, under a name ui.exports in the manifest names. */
   component(name: string, component: Component<never>): void;
 }
@@ -226,6 +314,9 @@ export const buildRegister = (handlers: RegisterHandlers): ModuleRegister => ({
   },
   deviceSection: (id, component) => {
     handlers.section('device-section', id, component);
+  },
+  deviceInfoSection: (id, component) => {
+    handlers.section('device-info-section', id, component);
   },
   deviceTab: (id, component) => {
     handlers.section('device-tab', id, component);
@@ -253,6 +344,27 @@ export const buildRegister = (handlers: RegisterHandlers): ModuleRegister => ({
   },
   cameraView: (id, component) => {
     handlers.section('camera-view', id, component);
+  },
+  cameraOverlay: (id, component) => {
+    handlers.section('camera-overlay', id, component);
+  },
+  deviceFileAction: (id, run) => {
+    handlers.action('device-file-action', id, run);
+  },
+  deviceUploadAction: (id, run) => {
+    handlers.action('device-upload-action', id, run);
+  },
+  deviceHeader: (id, component) => {
+    handlers.section('device-header', id, component);
+  },
+  deviceRow: (id, component) => {
+    handlers.section('device-row', id, component);
+  },
+  jobColumn: (id, component) => {
+    handlers.section('job-column', id, component);
+  },
+  jobSection: (id, component) => {
+    handlers.section('job-section', id, component);
   },
   component: (name, component) => {
     handlers.component?.(name, component);

@@ -5,9 +5,11 @@ import (
 	"io"
 	"slices"
 
+	"github.com/prusa3d/prusa-connect/internal/app/config/install"
 	"github.com/prusa3d/prusa-connect/internal/app/resource"
 	"github.com/prusa3d/prusa-connect/internal/authz"
 	"github.com/prusa3d/prusa-connect/internal/kernel/ref"
+	"github.com/prusa3d/prusa-connect/sdk/manifest"
 )
 
 // moduleReport is what one install prints: where the files landed, what the
@@ -58,9 +60,20 @@ type moduleReport struct {
 	listsPeople bool
 	// calls is each module the install lets this one call the routes of.
 	calls []string
+	// public is each route the install lets anybody reach, with no caller.
+	public []string
+	// staged is each route whose body the install lets the host write to a
+	// file, with its limit.
+	staged []install.StagedRoute
+	// headers is each request header the install lets the host pass to the
+	// module, with the reason the module gives.
+	headers []manifest.RequestHeader
 	// checks is each action the install lets this one ask about for a person
 	// without taking it as itself.
 	checks []string
+	// origins is each browser origin the install lets this one add to the
+	// origins the API answers.
+	origins []string
 	// recordsMiB is the room an approved install granted the module's records,
 	// in mebibytes, and zero for one that kept the default.
 	recordsMiB int
@@ -101,6 +114,22 @@ type moduleReport struct {
 	databaseBack bool
 }
 
+// peopleRequests is the request line of each permission about people a
+// manifest asks for: asking about the absent and listing them.
+func peopleRequests(declared manifest.Manifest) []string {
+	var out []string
+
+	if declared.CheckAbsentPeople {
+		out = append(out, "permission "+checkAbsentPeople)
+	}
+
+	if declared.ListPeople {
+		out = append(out, "permission "+listPeople)
+	}
+
+	return out
+}
+
 // reportOf gathers what the install did, so the printing is one function with
 // no decisions left in it.
 func reportOf(
@@ -121,7 +150,7 @@ func reportOf(
 		checked:   checked,
 	}
 
-	for _, required := range recordedRequirements(held.manifest.Requires) {
+	for _, required := range recordedRequirements(held.manifest) {
 		out.requires = append(out.requires, required.Describe())
 	}
 
@@ -142,7 +171,11 @@ func reportOf(
 
 	if approve {
 		out.calls = held.manifest.Calls
+		out.public = routeLines(held.manifest.Routes.Public)
+		out.staged = install.StagedRoutesOf(held.manifest.Routes.Staged)
+		out.headers = held.manifest.Routes.Headers
 		out.checks = held.manifest.Checks
+		out.origins = held.manifest.AllowedOrigins
 	}
 
 	if approve {
@@ -158,49 +191,59 @@ func reportOf(
 		return out
 	}
 
-	if held.manifest.Needs.Data {
-		out.requests = append(out.requests, dataRequest)
-	}
-
-	if held.manifest.Needs.Database {
-		out.requests = append(out.requests, databaseRequest)
-	}
-
-	for _, action := range held.manifest.Permissions {
-		out.requests = append(out.requests, "permission "+action)
-	}
-
-	for _, action := range held.manifest.Checks {
-		out.requests = append(out.requests, checkRequest(action))
-	}
-
-	if held.manifest.CheckAbsentPeople {
-		out.requests = append(out.requests, "permission "+checkAbsentPeople)
-	}
-
-	if held.manifest.ListPeople {
-		out.requests = append(out.requests, "permission "+listPeople)
-	}
-
-	for _, namespace := range held.manifest.Calls {
-		out.requests = append(out.requests, callRequest(namespace))
-	}
-
-	if held.manifest.RecordsMiB > 0 {
-		out.requests = append(out.requests, recordsRequest(held.manifest.RecordsMiB))
-	}
-
-	if held.manifest.Needs.MemoryMiB > 0 {
-		out.requests = append(out.requests, memoryRequest(held.manifest.Needs.MemoryMiB))
-	}
-
-	for endpoint, name := range held.manifest.Events {
-		out.requests = append(out.requests, "event "+endpoint+" as "+namespace+"."+name)
-	}
-
-	slices.Sort(out.requests)
+	out.requests = requestLines(held.manifest, namespace)
 
 	return out
+}
+
+// requestLines is every request of a manifest nobody approved, one line each
+// in the words requests uses, sorted.
+func requestLines(asking manifest.Manifest, namespace string) []string {
+	var lines []string
+
+	if asking.Needs.Data {
+		lines = append(lines, dataRequest)
+	}
+
+	if asking.Needs.Database {
+		lines = append(lines, databaseRequest)
+	}
+
+	for _, action := range asking.Permissions {
+		lines = append(lines, "permission "+action)
+	}
+
+	for _, action := range asking.Checks {
+		lines = append(lines, checkRequest(action))
+	}
+
+	lines = append(lines, peopleRequests(asking)...)
+
+	for _, namespace := range asking.Calls {
+		lines = append(lines, callRequest(namespace))
+	}
+
+	lines = append(lines, routeRequests(asking.Routes)...)
+
+	for _, origin := range asking.AllowedOrigins {
+		lines = append(lines, originRequest(origin))
+	}
+
+	if asking.RecordsMiB > 0 {
+		lines = append(lines, recordsRequest(asking.RecordsMiB))
+	}
+
+	if asking.Needs.MemoryMiB > 0 {
+		lines = append(lines, memoryRequest(asking.Needs.MemoryMiB))
+	}
+
+	for endpoint, name := range asking.Events {
+		lines = append(lines, "event "+endpoint+" as "+namespace+"."+name)
+	}
+
+	slices.Sort(lines)
+
+	return lines
 }
 
 // memoryGranted is what `module add -approve` prints for the module's memory
@@ -275,6 +318,8 @@ func report(out io.Writer, held moduleReport) {
 		fmt.Fprintf(out, "  may call    the routes of %s (calls)\n", namespace)
 	}
 
+	reportRoutes(out, held)
+
 	if held.recordsMiB > 0 {
 		fmt.Fprintf(out, "  records     %s\n", recordsGranted(held.recordsMiB))
 	}
@@ -299,9 +344,51 @@ func report(out io.Writer, held moduleReport) {
 		return
 	}
 
-	fmt.Fprintln(out, "  enabled     no. Run the same line with -approve, or switch it on through the API")
+	fmt.Fprintln(out, "  enabled     no. Run the same line with -approve, "+
+		"or have an organization administrator switch it on through the API")
 
 	for _, request := range held.requests {
 		fmt.Fprintf(out, "  asks for    %s\n", request)
+	}
+}
+
+// routeRequests is the request line of each route and each header of the
+// routes block: a route with no caller, a staged route and a request header.
+func routeRequests(routes manifest.Routes) []string {
+	var out []string
+
+	for _, route := range routes.Public {
+		out = append(out, publicRequest(route.String()))
+	}
+
+	for _, route := range install.StagedRoutesOf(routes.Staged) {
+		out = append(out, stagedRequest(route))
+	}
+
+	for _, header := range install.RequestHeadersOf(routes.Headers) {
+		out = append(out, headerRequest(header))
+	}
+
+	return out
+}
+
+// reportRoutes writes what an approved install granted of the routes block,
+// and the browser origins it lets call the API.
+func reportRoutes(out io.Writer, held moduleReport) {
+	for _, route := range held.public {
+		fmt.Fprintf(out, "  public      %s, answered without a signed-in caller (routes.public)\n", route)
+	}
+
+	for _, route := range held.staged {
+		fmt.Fprintf(out, "  upload      %s, up to %d MiB (routes.staged)\n", route.Route(), route.MaxMiB)
+	}
+
+	for _, header := range held.headers {
+		fmt.Fprintf(out, "  header      %s, passed to the module (%s) (routes.headers)\n",
+			header.Name, header.Reason)
+	}
+
+	for _, origin := range held.origins {
+		fmt.Fprintf(out, "  answers     pages of %s that call the API from a browser (allowed_origins)\n", origin)
 	}
 }

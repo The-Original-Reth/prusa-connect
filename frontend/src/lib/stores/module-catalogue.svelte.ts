@@ -131,8 +131,9 @@ export interface InstallOutcome {
 
 /**
  * The resource kinds a module can be declared under. The server lets a
- * person install, update and remove modules when they may configure any of
- * them, and each module only under its own kind.
+ * person read the module listing and remove modules when they may configure
+ * any of them, and each module only under its own kind. Installing and
+ * updating also take an organization administrator.
  */
 export const MODULE_KINDS: readonly string[] = [
   'storage',
@@ -182,8 +183,9 @@ const NO_REQUESTS: ModuleRequests = {
   records_mib: 0,
 };
 
-// The release an install asks for. A marketplace row names no address, so the
-// server takes the release and its digest from the marketplace itself.
+// The release an install asks for. No row names an address or a digest: the
+// server takes the release and its digest from its own catalogue, by module
+// and version.
 const releaseOf = (
   offer: ModuleOffer,
   version: string,
@@ -193,8 +195,6 @@ const releaseOf = (
   database?: DatabaseChoice,
   dependencies: readonly ModulePlanned[] = [],
 ): components['schemas']['ModuleRelease'] => {
-  const fromMarketplace = offer.origin === 'marketplace';
-
   return {
     module: offer.module,
     version,
@@ -211,8 +211,6 @@ const releaseOf = (
     ...(expect?.database === true && database !== undefined
       ? { database: { ...database } }
       : {}),
-    ...(fromMarketplace ? {} : { from: offer.source }),
-    ...(!fromMarketplace && offer.sha256 ? { sha256: offer.sha256 } : {}),
     // The modules the plan the person was shown adds (ADR-20261027-e6k rule
     // 15), each pinned to the bytes the plan named and held to the requests
     // it showed. A row that did not list its requests showed none, so the
@@ -278,6 +276,8 @@ export interface InstanceChange {
   memory_mib?: number;
   /** The operator's switch-off; null returns to the server default. */
   switch_off?: { failures: number; window_seconds: number } | null;
+  /** The largest body of each staged route the install approved, in MiB. */
+  staged_routes?: { method: string; path: string; max_mib: number }[];
 }
 
 export class ModuleCatalogue {
@@ -317,7 +317,7 @@ export class ModuleCatalogue {
   #writeConflict = $state(false);
   #writeModule = $state<string | undefined>(undefined);
   #writeFor = $state<
-    'switch' | 'settings' | 'visibility' | 'memory' | undefined
+    'switch' | 'settings' | 'visibility' | 'memory' | 'uploads' | undefined
   >(undefined);
   #plans = $state.raw<Readonly<Record<string, InstallPlan>>>({});
   // The plan reads in flight, so a second caller waits for the same answer
@@ -392,9 +392,10 @@ export class ModuleCatalogue {
   }
 
   /**
-   * Whether the person may install, update and remove modules at all, and
-   * undefined until the server has said. The server decides again on every
-   * request, so an unknown answer leaves the actions to it.
+   * Whether the person may manage modules at all, and undefined until the
+   * server has said. Installing and updating also take mayAdministerOrg. The
+   * server decides again on every request, so an unknown answer leaves the
+   * actions to it.
    */
   get mayManage(): boolean | undefined {
     const access = this.#access;
@@ -406,7 +407,11 @@ export class ModuleCatalogue {
     return answers.length === MODULE_KINDS.length ? false : undefined;
   }
 
-  /** Whether the person may switch the marketplace, which takes an organization administrator. */
+  /**
+   * Whether the person is an organization administrator, who alone switches
+   * the marketplace and installs or updates a module. An administrator
+   * configures every kind, so the auth kind stands for the organization.
+   */
   get mayAdministerOrg(): boolean | undefined {
     return this.#access?.[ORG_ADMIN_KIND];
   }
@@ -462,7 +467,8 @@ export class ModuleCatalogue {
   }
 
   /** What the last write changed: the module's switch, or its settings. */
-  get writeFor(): 'switch' | 'settings' | 'visibility' | 'memory' | undefined {
+  get writeFor():
+    'switch' | 'settings' | 'visibility' | 'memory' | 'uploads' | undefined {
     return this.#writeFor;
   }
 
@@ -922,6 +928,7 @@ export class ModuleCatalogue {
     this.#writeModule = this.#writing;
     if (change.hidden_contributions !== undefined)
       this.#writeFor = 'visibility';
+    else if (change.staged_routes !== undefined) this.#writeFor = 'uploads';
     else if (
       change.on_over_memory !== undefined ||
       change.memory_mib !== undefined ||
@@ -948,12 +955,23 @@ export class ModuleCatalogue {
           // The write replaces the whole spec: leaving the list out clears it.
           hidden_contributions:
             change.hidden_contributions ?? instance.hidden_contributions ?? [],
-          // Leaving these out resets the operator's memory budget,
+          // Only a module that runs a process has a memory budget, and the
+          // server refuses on_over_memory on any other instance. For one
+          // that has, leaving these out resets the operator's memory budget,
           // on_over_memory and switch-off.
-          memory_mib: change.memory_mib ?? instance.memory_mib ?? 0,
-          on_over_memory:
-            change.on_over_memory ?? instance.on_over_memory ?? 'stop',
+          ...(instance.runtime === 'service'
+            ? {
+                memory_mib: change.memory_mib ?? instance.memory_mib ?? 0,
+                on_over_memory:
+                  change.on_over_memory ?? instance.on_over_memory ?? 'stop',
+              }
+            : {}),
           ...(switchOff === undefined ? {} : { switch_off: switchOff }),
+          // A route left out keeps its limit, so a write of another field
+          // sends none.
+          ...(change.staged_routes === undefined
+            ? {}
+            : { staged_routes: change.staged_routes }),
         },
       });
 
@@ -972,8 +990,14 @@ export class ModuleCatalogue {
       return false;
     } finally {
       if (resets === this.#resets) {
-        this.#writing = undefined;
-        await Promise.all([this.#changed(), this.readMemory()]);
+        // The write stays open until the listing is read again. A second
+        // save sooner would send the version from before this one, and the
+        // server would refuse the person's own change as someone else's.
+        try {
+          await Promise.all([this.#changed(), this.readMemory()]);
+        } finally {
+          if (resets === this.#resets) this.#writing = undefined;
+        }
       }
     }
   }

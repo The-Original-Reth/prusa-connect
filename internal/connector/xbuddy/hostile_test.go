@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -717,6 +718,9 @@ type hostile struct {
 	// dialogPatches is how many patches arrived for each of those paths, which
 	// is what separates a field reported once from one reported per frame.
 	dialogPatches map[string]int
+	// failWrites makes every write the session makes to the printer fail, as
+	// a socket that went bad does, while reads still arrive.
+	failWrites *atomic.Bool
 }
 
 func standHostile(t *testing.T) *hostile {
@@ -747,6 +751,7 @@ func standHostileWith(t *testing.T, log *slog.Logger, deadline time.Duration) *h
 	session := newSession(settings{
 		identity:        connectorapi.Identity{Vendor: Vendor, Model: "MK4", Serial: "SN-HOSTILE"},
 		caps:            caps,
+		sends:           connectorapi.Set{VerbStartInlineDownload: {Flag: true}},
 		storage:         defaultStorage,
 		queueDepth:      4,
 		log:             log,
@@ -759,11 +764,11 @@ func standHostileWith(t *testing.T, log *slog.Logger, deadline time.Duration) *h
 	})
 	t.Cleanup(func() { _ = session.Close() })
 
-	printer := &hostile{session: session, dialed: make(chan struct{}, 4)}
+	printer := &hostile{session: session, dialed: make(chan struct{}, 4), failWrites: new(atomic.Bool)}
 
 	var upgrader websocket.Upgrader
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -777,6 +782,8 @@ func standHostileWith(t *testing.T, log *slog.Logger, deadline time.Duration) *h
 
 		printer.dialed <- struct{}{}
 	}))
+	server.Listener = failingListener{Listener: server.Listener, fail: printer.failWrites}
+	server.Start()
 	t.Cleanup(server.Close)
 
 	printer.url = "ws://" + strings.TrimPrefix(server.URL, "http://")

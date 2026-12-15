@@ -305,17 +305,20 @@ step "the demo account signs in" wait_for 60 sign_in
 # and the whole sent back under the tag the read carried. An entry under
 # resources: in the configuration file would hide the install's whole
 # declaration instead.
-point_at_fixture() {
+configure() {
 	instance=$BASE_URL/api/v1/resources/sink/$NAME
 	call -D "$WORK/headers" "$instance" || return 1
 	tag=$(sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' "$WORK/headers" | tr -d '\r')
-	python3 -I - "$WORK/out.json" "https://127.0.0.1:$FIXTURE_PORT/catalogue.zip" "$WORK/ca.pem" > "$WORK/spec.json" <<- 'PY' || return 1
+	python3 -I - "$WORK/out.json" "$@" > "$WORK/spec.json" <<- 'PY' || return 1
 	import json, sys
 	spec = json.load(open(sys.argv[1]))
-	spec.setdefault("config", {}).update(catalogue_url=sys.argv[2], catalogue_ca=sys.argv[3])
+	spec.setdefault("config", {}).update(arg.split("=", 1) for arg in sys.argv[2:])
 	print(json.dumps(spec))
 	PY
 	call -X PUT "$instance" -H 'content-type: application/json' -H "If-Match: $tag" --data-binary @"$WORK/spec.json"
+}
+point_at_fixture() {
+	configure "catalogue_url=https://127.0.0.1:$FIXTURE_PORT/catalogue.zip" "catalogue_ca=$WORK/ca.pem"
 }
 step "the module is pointed at the fixture's catalogue" point_at_fixture
 step "the module's routes answer" wait_for 60 get /catalogue
@@ -361,6 +364,38 @@ order() {
 		[ "$(json_field "$WORK/out.json" "d['stock_spools']")" = 2 ]
 }
 step "the starred material is listed first" order
+
+# The same ZIP again, uploaded through the staged route: the host writes the
+# body to disk and the module finds the catalogue unchanged.
+upload() {
+	call -X POST "$BASE_URL$MOUNT/catalogue/upload" -H 'content-type: application/octet-stream' \
+		--data-binary @"$WORK/catalogue.zip"
+}
+step "the same catalogue uploads" upload
+
+unchanged() {
+	idle || return $?
+	[ "$(json_field "$WORK/out.json" "d['import'].get('unchanged')")" = True ]
+}
+step "the upload runs to idle and finds the catalogue unchanged" wait_for 60 unchanged
+
+# The same ZIP named by catalogue_path: the module imports it when the new
+# config reaches it, and refuses the download from then on.
+step "the module is pointed at the catalogue file" configure "catalogue_path=$WORK/catalogue.zip"
+
+managed() {
+	get /catalogue || return 1
+	[ "$(json_field "$WORK/out.json" "d['managed']")" = True ] || return 1
+	unchanged
+}
+step "the catalogue file imports, unchanged, and the catalogue reads managed" wait_for 60 managed
+
+refused_managed() {
+	status=$(curl -sS -b "$WORK/cookies" -o "$WORK/out.json" -w '%{http_code}' -X POST \
+		"$BASE_URL$MOUNT/catalogue/download" -H 'content-type: application/json' -d '{}') || return 1
+	[ "$status" = 409 ] && [ "$(json_field "$WORK/out.json" "d['code']")" = materials/CATALOGUE_MANAGED ]
+}
+step "the download is refused while the config names the file" refused_managed
 
 echo "OK    the materials module passed $STEPS steps"
 echo

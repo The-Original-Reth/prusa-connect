@@ -6,16 +6,18 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 )
 
-// The two ways a process learns it is inside a container. Docker writes the
-// file into every container it starts, and Kubernetes sets the name in every
-// pod. Neither is configuration: the core takes that from its own file. They
-// say where the process is, and the second startup line is written only
-// inside a container.
+// The ways a process learns it is inside a container. Docker writes the first
+// file into every container it starts, Podman writes the second, and
+// Kubernetes sets the name in every pod. None is configuration: the core takes
+// that from its own file. They say where the process is, and the second
+// startup line is written only inside a container.
 const (
 	dockerEnvironmentFile = "/.dockerenv"
+	podmanEnvironmentFile = "/run/.containerenv"
 	kubernetesHostName    = "KUBERNETES_SERVICE_HOST"
 )
 
@@ -29,12 +31,15 @@ type announcedInterface struct {
 	// loopback is an interface only this machine reaches, such as lo0 on
 	// macOS, which carries a link-local address.
 	loopback bool
+	// veth is a container's end of a bridge network. A macvlan or ipvlan
+	// link, or a host NIC, has another driver.
+	veth bool
 }
 
 // announce writes the startup lines: one naming every address that went out,
 // and inside a container one more saying the address reaches nobody.
 func (a *Announcer) announce(ctx context.Context, port int) {
-	interfaces := announcedInterfaces()
+	interfaces := a.listed()
 
 	// host_records says who answers for the host name, so an operator reading
 	// why a client finds the service and not the address knows where to look.
@@ -64,11 +69,13 @@ func announcementLine(instance string, addresses []netip.Addr, services []string
 // leaves this machine.
 //
 // It is written for the shipped container, where the process sits on a bridge
-// network of its own. mDNS is multicast and multicast stays on one link, so a
+// network of its own and its one interface is a veth link
+// (ADR-20261123-b7n). mDNS is multicast and multicast stays on one link, so a
 // published TCP port forwards nothing here: the announcement reaches the other
 // containers on that bridge and no machine on the network.
 func bridgeWarning(containerised bool, interfaces []announcedInterface) string {
-	if !containerised || len(interfaces) != 1 || !allPrivate(interfaces[0].addresses) {
+	if !containerised || len(interfaces) != 1 || !interfaces[0].veth ||
+		!allPrivate(interfaces[0].addresses) {
 		return ""
 	}
 
@@ -79,8 +86,10 @@ func bridgeWarning(containerised bool, interfaces []announcedInterface) string {
 
 // inContainer reports whether this process runs in a container.
 func inContainer() bool {
-	if _, err := os.Stat(dockerEnvironmentFile); err == nil {
-		return true
+	for _, file := range []string{dockerEnvironmentFile, podmanEnvironmentFile} {
+		if _, err := os.Stat(file); err == nil {
+			return true
+		}
 	}
 
 	_, set := os.LookupEnv(kubernetesHostName)
@@ -107,19 +116,14 @@ func announcedInterfaces() []announcedInterface {
 		}
 
 		for _, address := range addresses {
-			prefix, parseErr := netip.ParsePrefix(address.String())
-			if parseErr != nil {
+			network, isNetwork := address.(*net.IPNet)
+			if !isNetwork {
 				continue
 			}
 
-			bits := prefix.Bits()
-			if prefix.Addr().Is4In6() {
-				bits -= ipv6Bits - ipv4Bits
-			}
-
-			if addr := prefix.Addr().Unmap(); hostAddress(addr, bits) {
-				announced.addresses = append(announced.addresses, addr)
-				announced.prefixes = append(announced.prefixes, netip.PrefixFrom(addr, bits).Masked())
+			if prefix, valid := interfacePrefix(network); valid && hostAddress(prefix.Addr(), prefix.Bits()) {
+				announced.addresses = append(announced.addresses, prefix.Addr())
+				announced.prefixes = append(announced.prefixes, prefix.Masked())
 			}
 		}
 
@@ -128,7 +132,46 @@ func announcedInterfaces() []announcedInterface {
 		}
 	}
 
+	// Only a lone interface can make the container warning, so only it is probed.
+	if len(out) == 1 {
+		out[0].veth = isVeth(out[0].name)
+	}
+
 	return out
+}
+
+// boundAddr is the address the API listener binds, read from its host:port.
+// It is invalid when the listener takes every address, which an empty host,
+// 0.0.0.0 and :: do, or when the host is a name rather than an address.
+func boundAddr(listen string) netip.Addr {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return netip.Addr{}
+	}
+
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.IsUnspecified() {
+		return netip.Addr{}
+	}
+
+	return addr.WithZone("").Unmap()
+}
+
+// boundTo is the interface that holds the bound address, carrying that address
+// alone, because a client sent to any other address finds no listener. An
+// invalid address, or one no interface holds, keeps every interface: a server
+// bound to loopback behind a reverse proxy still has to hear the printers.
+func boundTo(interfaces []announcedInterface, bound netip.Addr) []announcedInterface {
+	for _, one := range interfaces {
+		if at := slices.Index(one.addresses, bound); bound.IsValid() && at >= 0 {
+			one.addresses = []netip.Addr{bound}
+			one.prefixes = []netip.Prefix{one.prefixes[at]}
+
+			return []announcedInterface{one}
+		}
+	}
+
+	return interfaces
 }
 
 // hostAddress reports whether another machine can open this address. A

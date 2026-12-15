@@ -11,7 +11,11 @@ import {
   PATTERNS,
   extensionDetailHref,
   jobsOfPrinterHref,
+  printersTaggedHref,
+  retiredOf,
+  routes,
   settingsRoute,
+  tagsOf,
   storageFileHref,
   storageHref,
 } from './routes';
@@ -199,4 +203,23 @@ test('server settings child routes are matched without reviving maintenance in t
       (item) => item.href === PATHS.settingsMaintenance,
     ),
   ).toBe(false);
+});
+
+test('the retired list is an address of its own, beside the tags', () => {
+  expect(printersTaggedHref([])).toBe('/printers');
+  expect(printersTaggedHref([], true)).toBe('/printers?retired=1');
+
+  const href = printersTaggedHref(['a b', 'c'], true);
+  const search = href.slice(href.indexOf('?'));
+  expect(retiredOf(search)).toBe(true);
+  expect(tagsOf(search)).toEqual(['a b', 'c']);
+  expect(retiredOf('?tag=a')).toBe(false);
+});
+
+test('the Printers entry goes straight to the home printer when one is given', () => {
+  const href = (printers?: string) =>
+    routes(true, printers).find(({ id }) => id === 'printers')?.href;
+
+  expect(href()).toBe('/printers');
+  expect(href('/printers/a')).toBe('/printers/a');
 });

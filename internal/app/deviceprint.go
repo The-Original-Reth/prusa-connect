@@ -13,6 +13,8 @@ import (
 	"github.com/prusa3d/prusa-connect/internal/authz"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpapi"
 	"github.com/prusa3d/prusa-connect/sdk/connectorapi"
+	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
+	"github.com/prusa3d/prusa-connect/sdk/event"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
 )
 
@@ -81,15 +83,16 @@ func (d *devices) Print(
 	ctx context.Context, principal string, id string, request httpapi.DevicePrint,
 ) (httpapi.DevicePrintResult, error) {
 	return outliveCaller(ctx, d, id, request.Path, func(relaying context.Context) (httpapi.DevicePrintResult, error) {
-		return d.printing(relaying, principal, id, request, nil)
+		return d.printing(relaying, principal, id, request, nil, true)
 	})
 }
 
 // printing is Print, telling opened the transfer as soon as its record is
-// written. opened is nil for a caller that waits for the whole print.
+// written. opened is nil for a caller that waits for the whole print. Without
+// start it only lands the file, and sends no start command.
 func (d *devices) printing(
 	ctx context.Context, principal string, id string, request httpapi.DevicePrint,
-	opened func(httpapi.DeviceTransfer),
+	opened func(httpapi.DeviceTransfer), start bool,
 ) (httpapi.DevicePrintResult, error) {
 	if err := httpapi.ValidatePrint(request); err != nil {
 		return httpapi.DevicePrintResult{}, err
@@ -97,8 +100,27 @@ func (d *devices) printing(
 
 	out := httpapi.DevicePrintResult{Path: request.Path}
 
+	if request.Size > 0 {
+		if err := d.holdsFile(ctx, principal, id, request.Path, request.Size); err != nil {
+			return httpapi.DevicePrintResult{}, err
+		}
+	}
+
 	if request.Storage != "" {
-		transfer, err := d.send(ctx, principal, id, httpapi.DeviceUpload(request), opened, true)
+		// A print starts on the file, so a stop that crosses the file's
+		// arrival settles the transfer as cancelled and the print is not
+		// started.
+		track := func(transfer httpapi.DeviceTransfer) {
+			if start {
+				d.transfers.startsPrint(transfer.TransferID)
+			}
+
+			if opened != nil {
+				opened(transfer)
+			}
+		}
+
+		transfer, err := d.send(ctx, principal, id, request.Upload(), track, true)
 
 		switch {
 		case errors.Is(err, errHeldSame):
@@ -107,12 +129,24 @@ func (d *devices) printing(
 			return httpapi.DevicePrintResult{}, err
 		default:
 			out.Transfer = &transfer
+			// keep_both may have sent it under a free name.
+			out.Path = transfer.Path
 		}
+	}
+
+	if !start {
+		return out, nil
+	}
+
+	// A transfer settled as cancelled is one a person stopped, even when the
+	// file arrived.
+	if out.Transfer != nil && out.Transfer.State == event.TransferCancelled {
+		return httpapi.DevicePrintResult{}, printStopped(out.Path, out.Transfer.Reason)
 	}
 
 	result, err := d.Command(ctx, principal, id, httpapi.PrinterCommand{
 		Verb: httpapi.StartPrintVerb,
-		Args: map[string]string{httpapi.StartPrintPathArgument: request.Path},
+		Args: map[string]string{httpapi.StartPrintPathArgument: out.Path},
 	})
 	if err != nil {
 		return httpapi.DevicePrintResult{}, err
@@ -121,6 +155,64 @@ func (d *devices) printing(
 	out.Command = result
 
 	return out, nil
+}
+
+// holdsFile refuses a file the printer does not hold at that size. The held
+// listing of its folder answers when it names the file, and the printer is
+// asked when it does not. A printer that says the path names no file holds no
+// file there that this print can start, and a folder has no size to match.
+// Every other refusal, such as a printer
+// in its error state, keeps the printer's reason.
+//
+// The question does not wait for the picture questions, so a print is not held
+// behind the pictures a page is loading.
+func (d *devices) holdsFile(ctx context.Context, principal string, id string, path string, size int64) error {
+	entry, err := d.reachLive(ctx, principal, id, authz.ActionOperate)
+	if err != nil {
+		return err
+	}
+
+	held := d.listedVersion(id, path).size
+	if held == 0 {
+		listing, asked := entry.session.List(ctx, path)
+		if errors.Is(asked, connectorapi.ErrNothingAtPath) {
+			return noFileOfSize(path)
+		}
+
+		if asked != nil {
+			return asked
+		}
+
+		held = listing.Directory.Size
+	}
+
+	if held != size {
+		return noFileOfSize(path)
+	}
+
+	return nil
+}
+
+// noFileOfSize is the refusal of a print whose file the printer does not hold
+// at the size the request named.
+func noFileOfSize(path string) error {
+	return fault.StorageFileNotFound.
+		New("the printer holds no file of that name and size").
+		With(fault.StringParam("path", path))
+}
+
+// printStopped is what the caller of a print is told when a person stopped its
+// transfer and the file arrived anyway, so the print was not started. It
+// carries the code, event and stop reason a stop during the relay gives (see
+// sendFailure), because to the caller the two are the same.
+func printStopped(path string, reason string) error {
+	return connectorapi.TransferFailed.
+		New("the transfer was stopped, so the print was not started").
+		With(
+			fault.StringParam("path", path),
+			fault.StringParam("event", "stopped"),
+			fault.StringParam("reason", reason),
+		)
 }
 
 // StartPrint begins a print and answers once the transfer has opened.
@@ -142,12 +234,41 @@ func (d *devices) printing(
 func (d *devices) StartPrint(
 	ctx context.Context, principal string, id string, request httpapi.DevicePrint,
 ) (httpapi.DevicePrintResult, error) {
+	return d.startDetached(ctx, principal, id, request, true)
+}
+
+// StartSend is StartPrint without the start command: it lands a file from a
+// storage on the printer and answers once the transfer has opened. A printer
+// that already holds the file answers with no transfer.
+func (d *devices) StartSend(
+	ctx context.Context, principal string, id string, request httpapi.DevicePrint,
+) (httpapi.DevicePrintResult, error) {
+	if request.Storage == "" {
+		return httpapi.DevicePrintResult{}, fmt.Errorf("%w: a send names the storage the file comes from",
+			deviceapi.ErrInvalidQuery)
+	}
+
+	return d.startDetached(ctx, principal, id, request, false)
+}
+
+// startDetached is StartPrint and StartSend.
+func (d *devices) startDetached(
+	ctx context.Context, principal string, id string, request httpapi.DevicePrint, start bool,
+) (httpapi.DevicePrintResult, error) {
 	if err := httpapi.ValidatePrint(request); err != nil {
 		return httpapi.DevicePrintResult{}, err
 	}
 
+	// A file the printer already holds moves nothing, so the only thing to do
+	// is to start it. A send never starts a file, so it is refused here too,
+	// and not only by the caller.
 	if request.Storage == "" {
-		return d.printing(ctx, principal, id, request, nil)
+		if !start {
+			return httpapi.DevicePrintResult{}, fmt.Errorf("%w: a send names the storage the file comes from",
+				deviceapi.ErrInvalidQuery)
+		}
+
+		return d.printing(ctx, principal, id, request, nil, true)
 	}
 
 	if _, err := d.reachLive(ctx, principal, id, authz.ActionOperate); err != nil {
@@ -214,22 +335,24 @@ func (d *devices) StartPrint(
 		result, err := d.printing(relaying, principal, id, request, func(opened httpapi.DeviceTransfer) {
 			transfer = opened.TransferID
 			started <- opened
-		})
+		}, start)
 		if err == nil && transfer == "" {
 			printed <- result
 		}
 
+		printSettled(relaying, d.log, request.Storage, request.Source, err)
+
 		if err != nil {
 			failed <- err
 
-			d.log.WarnContext(relaying, "a print started for a module did not finish",
+			d.log.WarnContext(relaying, "a transfer started for a module did not finish",
 				"device_id", id, "storage", request.Storage, "path", request.Path, "error", err.Error())
 		}
 	}()
 
 	select {
 	case transfer := <-started:
-		return httpapi.DevicePrintResult{Path: request.Path, Transfer: &transfer}, nil
+		return httpapi.DevicePrintResult{Path: transfer.Path, Transfer: &transfer}, nil
 	case result := <-printed:
 		return result, nil
 	case err := <-failed:

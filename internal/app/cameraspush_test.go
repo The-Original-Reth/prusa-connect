@@ -139,10 +139,10 @@ func readingCameraConfig(name, printer string, device *cameraDevice) devicestore
 // pushPlaneOn is the media plane over a real supervision plane running whatever
 // the configuration text declares, reading the graph the case hands it.
 //
-// It is mediaPlaneOn with the camera as an argument. The cases here turn on
+// It is mediaPlaneOn with the cameras as an argument. The cases here turn on
 // which driver is behind the instance, which is exactly what that helper
 // fixes.
-func pushPlaneOn(t *testing.T, store *authz.Store, camera devicestore.Camera) *cameras {
+func pushPlaneOn(t *testing.T, store *authz.Store, declared ...devicestore.Camera) *cameras {
 	t.Helper()
 
 	types, err := builtin.Registry()
@@ -161,7 +161,7 @@ func pushPlaneOn(t *testing.T, store *authz.Store, camera devicestore.Camera) *c
 		require.NoError(t, <-stopped)
 	})
 
-	addCameras(t, store, host, camera)
+	addCameras(t, store, host, declared...)
 
 	return newCameras(store, host, &countingRelay{}, discard())
 }

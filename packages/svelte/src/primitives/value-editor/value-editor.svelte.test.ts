@@ -111,15 +111,90 @@ describe('ValueEditor', () => {
     await expect.element(field()).toHaveValue(235);
   });
 
-  it('clamps a figure outside the range', async () => {
+  // A figure outside the range is refused where it is typed, never lowered to
+  // the nearest end without a word.
+  it('refuses a figure above the range and says why', async () => {
+    const onCommit = vi.fn();
+    await editor({ onCommit });
+    await openEditor();
+    const set = page.getByRole('button', { name: 'Set', exact: true });
+
+    await field().fill('400');
+    await expect.element(page.getByText('At most 300°C')).toBeVisible();
+    await expect.element(field()).toHaveAttribute('aria-invalid', 'true');
+    await expect.element(set).toBeDisabled();
+
+    // Leaving the field keeps the figure as typed, with its error.
+    await userEvent.tab();
+    await expect.element(field()).toHaveValue(400);
+    await expect.element(page.getByText('At most 300°C')).toBeVisible();
+
+    await field().fill('300');
+    await expect
+      .element(page.getByText('At most 300°C'))
+      .not.toBeInTheDocument();
+    await set.click();
+    expect(onCommit).toHaveBeenCalledOnce();
+    expect(onCommit).toHaveBeenCalledWith(300, undefined);
+  });
+
+  it('refuses a figure below the range and says why', async () => {
     const onCommit = vi.fn();
     await editor({ onCommit });
     await openEditor();
 
-    await field().fill('400');
-    await page.getByRole('button', { name: 'Set', exact: true }).click();
+    await field().fill('-5');
+    await userEvent.tab();
+    await expect.element(page.getByText('At least 0°C')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: 'Set', exact: true }))
+      .toBeDisabled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
 
-    expect(onCommit).toHaveBeenCalledWith(300, undefined);
+  // With a floor of 32, as in Fahrenheit, the first digits of almost any
+  // figure are below it while the rest is still being typed.
+  it('waits for the field to be left before it says a figure is too low', async () => {
+    const onCommit = vi.fn();
+    await editor({ onCommit, unit: '°F', min: 32, max: 572, target: 32 });
+    await openEditor();
+    const set = page.getByRole('button', { name: 'Set', exact: true });
+    const field = page.getByRole('spinbutton', { name: 'Target (°F)' });
+
+    await field.clear();
+    await userEvent.type(field, '2');
+    await expect.element(set).toBeDisabled();
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+    await expect.element(field).not.toHaveAttribute('aria-invalid');
+
+    await userEvent.type(field, '12');
+    await expect.element(set).toBeEnabled();
+
+    await field.fill('2');
+    await userEvent.tab();
+    await expect.element(page.getByText('At least 32°F')).toBeVisible();
+    await expect.element(set).toBeDisabled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  // The draft follows only an in-range figure, so after 5 and 6 it holds 5.
+  it('sends nothing from a field that was emptied', async () => {
+    const onCommit = vi.fn();
+    await editor({ onCommit, min: 0, max: 55, target: 0 });
+    await openEditor();
+    const set = page.getByRole('button', { name: 'Set', exact: true });
+
+    await field().clear();
+    await userEvent.type(field(), '56');
+    await expect.element(page.getByText('At most 55°C')).toBeVisible();
+    await field().clear();
+    await expect.element(set).toBeDisabled();
+
+    // A press on Set takes the focus from the field first.
+    await set.click({ force: true });
+    await expect.element(field()).toHaveValue(null);
+    await expect.element(set).toBeDisabled();
+    expect(onCommit).not.toHaveBeenCalled();
   });
 
   // Two presets can hold the same figure.

@@ -14,9 +14,9 @@ import (
 // document.
 const appSettingsPath = "/api/v1/ui"
 
-// AppSettings is core.frontend on the wire: the name, the language, the theme
-// and the brand file the page draws with, the address printers dial, and how
-// a new printer joins.
+// AppSettings is core.frontend on the wire: the name, the language and the
+// theme the page draws with, the address printers dial, and how a new printer
+// joins.
 //
 // It takes no credential, and it carries nothing private. Whether printers are
 // approved on arrival is not a secret: anybody who can dial /p/ws learns it
@@ -30,7 +30,6 @@ type AppSettings struct {
 	Title              string         `json:"title"                          doc:"The name in the browser tab and at the head of the sidebar."`
 	DefaultLanguage    string         `json:"default_language"               doc:"The catalogue the page falls back to when the browser asks for one this app does not ship."`
 	Theme              string         `json:"theme"                          doc:"system, light or dark. system follows whatever the operating system asks for."`
-	Skin               string         `json:"skin"                           doc:"The brand file the component library reads its primary colour out of, named without its .css. \"default\" is the orange seed in the theme itself."`
 	PrinterAddress     string         `json:"printer_address,omitempty"      doc:"The origin a printer dials, which the add-printer page writes into the printer's settings file. Absent means the origin the page was opened on."`
 	SupportURL         string         `json:"support_url,omitempty"          doc:"Where the app's Support link points. Empty keeps the assistant on the beta portal."`
 	APIReference       string         `json:"api_reference,omitempty"        doc:"The path of this server's API reference page. Absent in a build that leaves the page out."                                                                                                                                                    readOnly:"true"`
@@ -42,6 +41,7 @@ type AppSettings struct {
 	Upgrades           bool           `json:"upgrades"                       doc:"Whether this server prepares upgrades and keeps backups. False where core.upgrade.enabled is off, and the app then shows neither."                                                                                                            readOnly:"true"`
 	SafeMode           *SafeModeState `json:"safe_mode,omitempty"            doc:"Present while this run is in safe mode: every module is off, whatever the configuration says, until the server restarts normally. It never names who asked for it."                                                                           readOnly:"true"`
 	DiagnosticsSendURL string         `json:"diagnostics_send_url,omitempty" doc:"Where the browser sends the diagnostics bundle. Absent when core.diagnostics.send_url is empty."`
+	MaxUploadBytes     int64          `json:"max_upload_bytes"               doc:"The largest file, in bytes, this server takes in one upload, to a storage or straight to a printer. It is core.api.max_upload_size, so a page can refuse a larger file before sending it."                                                    readOnly:"true"`
 	Diagnostics        bool           `json:"diagnostics"                    doc:"Whether this server serves the diagnostics bundle. False in a build that leaves it out, where core.diagnostics.enabled is off, and on an install with open access that does not switch it on; then the app hides the download."               readOnly:"true"`
 }
 
@@ -61,14 +61,15 @@ type appSettingsOutput struct {
 // document does not depend on whether this build carries an app: a build
 // without one answers the same shape with enabled false.
 func registerAppSettings(
-	api huma.API, settings AppSettings, dashboards, modules, upgrades bool, diagnostics func() bool,
+	api huma.API, settings AppSettings, dashboards, modules, upgrades bool, maxUpload int64, diagnostics func() bool,
+	printerAddress func(configured string) string,
 ) {
 	register(api, huma.Operation{
 		OperationID: "get-ui-settings",
 		Method:      http.MethodGet,
 		Path:        appSettingsPath,
 		Summary:     "How this deployment's web app looks",
-		Description: "Reports the name, the fallback language, the theme and the brand file this " +
+		Description: "Reports the name, the fallback language and the theme this " +
 			"server's own page draws with, and whether that page is served here at all. It takes no " +
 			"credential, because the page reads it before it paints and before anybody has signed in. " +
 			"It names no account, no printer and no module. It does say whether a new printer waits " +
@@ -81,7 +82,9 @@ func registerAppSettings(
 		settings.Dashboards = dashboards
 		settings.Modules = modules
 		settings.Upgrades = upgrades
+		settings.MaxUploadBytes = maxUpload
 		settings.Diagnostics = diagnostics()
+		settings.PrinterAddress = printerAddress(settings.PrinterAddress)
 
 		return &appSettingsOutput{Body: settings}, nil
 	})

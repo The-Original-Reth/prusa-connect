@@ -10,6 +10,8 @@ import (
 
 	"github.com/prusa3d/prusa-connect/internal/authz"
 	"github.com/prusa3d/prusa-connect/internal/kernel/ref"
+	"github.com/prusa3d/prusa-connect/internal/transport/http/httpfault"
+	"github.com/prusa3d/prusa-connect/sdk/fault"
 )
 
 // What the old backlog asks of the install surface: the three addresses answer,
@@ -145,6 +147,43 @@ func TestInstallingAModuleReachesTheInstallerWithTheReleaseThatWasAskedFor(t *te
 	t.Logf("observed: %s", rec.Body.String())
 }
 
+// A release older than the installed one is the installer's refusal to make.
+// The surface answers it as a conflict that names the module, and carries the
+// caller's allow_downgrade to the installer.
+func TestInstallAnswers409WhenTheInstallerRefusesADowngrade(t *testing.T) {
+	t.Parallel()
+
+	installer := &recordingInstaller{
+		fail: httpfault.ModuleDowngrade("github.com/acme/spools", "1.0.0", "1.4.0"),
+	}
+
+	rec := call(t, serverWithInstaller(t, installer, permittingGrants{&fakeGrantStore{}}).Handler(),
+		http.MethodPost, "/api/v1/modules", `{"module":"github.com/acme/spools","version":"1.0.0"}`)
+
+	body := requireProblem(t, rec, http.StatusConflict)
+	require.Equal(t, "core.resource/MODULE_DOWNGRADE_REFUSED", body.Code.String())
+	require.Equal(t, "github.com/acme/spools", paramString(t, body.Params, "name"))
+}
+
+func TestInstallPassesAllowDowngradeToTheInstaller(t *testing.T) {
+	t.Parallel()
+
+	installer := &recordingInstaller{installed: ModuleInstallation{Instance: "sink:spools"}}
+	handler := serverWithInstaller(t, installer, permittingGrants{&fakeGrantStore{}}).Handler()
+
+	rec := call(t, handler, http.MethodPost, "/api/v1/modules",
+		`{"module":"github.com/acme/spools","version":"1.0.0","allow_downgrade":true}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	rec = call(t, handler, http.MethodPost, "/api/v1/modules",
+		`{"module":"github.com/acme/spools","version":"1.0.0"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	require.Len(t, installer.releases, 2)
+	require.True(t, installer.releases[0].AllowDowngrade)
+	require.False(t, installer.releases[1].AllowDowngrade, "a body that omits it reached the installer allowing it")
+}
+
 // The settings arrive as the object the caller wrote, so the installer writes
 // them into the declaration exactly as sent. Anything else is refused before
 // the installer is called.
@@ -252,6 +291,39 @@ func TestACallerWhoAdministersNoKindStagesNothing(t *testing.T) {
 
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	require.Empty(t, installer.releases, "the release was staged for a caller the graph refused")
+}
+
+// A module runs as this server, so a caller who configures every resource kind
+// and holds no admin role on the organization installs nothing.
+func TestOnlyAnOrganizationAdminInstallsAModule(t *testing.T) {
+	t.Parallel()
+
+	installer := &recordingInstaller{}
+	refused := fault.New(authz.CodeAccessDenied(), "the subject holds no admin role on this org")
+
+	rec := call(t, serverWithInstaller(t, installer, permittingGrants{&fakeGrantStore{refuse: refused}}).Handler(),
+		http.MethodPost, "/api/v1/modules",
+		`{"module":"github.com/acme/spools","version":"1.4.0","from":"/srv/releases/spools"}`)
+
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "org:local")
+	require.Empty(t, installer.releases, "the release was staged for a caller who is no organization admin")
+}
+
+// A plan feeds an install, so the same caller is refused a plan too.
+func TestOnlyAnOrganizationAdminPlansAnInstall(t *testing.T) {
+	t.Parallel()
+
+	refused := fault.New(authz.CodeAccessDenied(), "the subject holds no admin role on this org")
+
+	grants := permittingGrants{&fakeGrantStore{refuse: refused}}
+	handler := serverWithInstaller(t, &recordingInstaller{}, grants).Handler()
+
+	rec := call(t, handler, http.MethodPost, "/api/v1/modules/plan",
+		`{"module":"github.com/acme/spools","version":"1.4.0"}`)
+
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "org:local")
 }
 
 func TestUninstallingAModuleNamesTheNamespaceItWasAskedFor(t *testing.T) {

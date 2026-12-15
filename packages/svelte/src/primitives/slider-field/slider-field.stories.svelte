@@ -1,5 +1,6 @@
 <script module lang="ts">
   import { defineMeta } from '@storybook/addon-svelte-csf';
+  import { userEvent, within } from 'storybook/test';
 
   import SliderFieldHarness from '../../test/slider-field-harness.svelte';
   import SliderField from './slider-field.svelte';
@@ -26,7 +27,21 @@
   <SliderFieldHarness />
 </Story>
 
-<Story name="Out Of Range Clamps" tags={['!dev', '!autodocs']} asChild>
+<Story name="Out Of Range Is Refused" tags={['!dev', '!autodocs']} asChild>
+  <SliderFieldHarness />
+</Story>
+
+<!-- A typed figure over the ceiling: the field is marked and says the limit,
+     and nothing is sent. -->
+<Story
+  name="A Typed Figure Above The Range"
+  asChild
+  play={async ({ canvasElement }) => {
+    const field = within(canvasElement).getByRole('spinbutton');
+    await userEvent.clear(field);
+    await userEvent.type(field, '900{Enter}');
+  }}
+>
   <SliderFieldHarness />
 </Story>
 

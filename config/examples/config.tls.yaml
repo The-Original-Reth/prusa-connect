@@ -4,9 +4,8 @@
 # The two are separate sockets because the two clients cannot be satisfied at
 # once. A printer verifies against one CA certificate loaded from a USB stick
 # and speaks TLS 1.2 with a single ECDSA cipher suite; a browser verifies
-# against its own trust store and is held to TLS 1.3. One socket would make the
-# printer's floor everybody's floor, and would answer the whole API on whatever
-# network the printers are on.
+# against its own trust store. One socket would present one certificate to
+# both, and would answer the whole API on whatever network the printers are on.
 #
 # There is no minimum-version key on either listener. Each floor has one
 # correct answer, and nobody has to choose it.

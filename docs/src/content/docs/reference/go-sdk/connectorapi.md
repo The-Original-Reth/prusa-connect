@@ -203,6 +203,8 @@ const JobIDPath = "/job/id"
 
 JobIDPath is the machine's own id for the print: a number, or text such as a hash, in whatever form the machine gives it. A host keeps it as text and matches readings to a print with it. It does not name the print: the host gives each print a UUID, so an id the machine reuses after a reset is a print of its own. A driver that reports any other path here reports this one too. See JobIDRule.
 
+A host opens no print from a new id while /state is IDLE or READY. A driver reports a new id with a state that says the print is on the bed or has ended.
+
 ### `JobPathPath` {#connectorapi-jobpathpath}
 
 ```go
@@ -218,6 +220,14 @@ const JobDisplayPath = "/job/display"
 ```
 
 The paths a print is addressed at in the state tree.
+
+### `JobSizePath` {#connectorapi-jobsizepath}
+
+```go
+const JobSizePath = "/job/size"
+```
+
+JobSizePath is the printed file's length in bytes, for a machine that reports one. It is optional. A driver writes it with every path it writes, and writes null beside a path whose length the machine did not say. With the shown name it names the file, so a host does not show or start a file of another length under the print's path.
 
 ### `JobStatePath` {#connectorapi-jobstatepath}
 
@@ -452,6 +462,14 @@ const MaterialFullWeight = "material_package_instance/actual_netto_full_weight"
 ```
 
 MaterialFullWeight is the weight of the material when the spool was full, in grams, as a number: the OpenPrintTag actual\_netto\_full\_weight.
+
+### `MaterialNominalFullWeight` {#connectorapi-materialnominalfullweight}
+
+```go
+const MaterialNominalFullWeight = "material_package_instance/package/nominal_netto_full_weight"
+```
+
+MaterialNominalFullWeight is the weight of the material in a full package as sold, in grams, as a number: the OpenPrintTag nominal\_netto\_full\_weight. A tag that carries no actual weight often carries this one.
 
 ### `NozzleTemp` {#connectorapi-nozzletemp}
 
@@ -788,10 +806,10 @@ PrinterChanged reports a command that was waiting for a device and was never sen
 ```go
 var CommandUnanswered = fault.Register(
     fault.DomainPrinter(), "COMMAND_UNANSWERED", statusConflict, fault.Document(
-        "The printer lost its connection before it answered the command",
+        "The printer gave no usable answer to the command",
         "The command reached the printer, so it may have been carried out. Read the printer's state "+
-            "when it connects again and decide from that, rather than sending the command a second "+
-            "time. This server does not resend it for you.",
+            "once the server can read it again and decide from that, rather than sending the command "+
+            "a second time. This server does not resend it for you.",
         fault.RetryNever,
         fault.ShowDetail,
         "verb",
@@ -799,7 +817,7 @@ var CommandUnanswered = fault.Register(
     ))
 ```
 
-CommandUnanswered reports a command that reached the device and lost the connection before any event answered it. The command may have run, so nobody may resend it. The caller reads the device's state once it is reachable.
+CommandUnanswered reports a command that reached the device and got no answer the driver could use: the connection went, the deadline ran out, or the answer could not be read. The command may have run, so nobody may resend it. The caller reads the device's state once it is reachable.
 
 ### `CommandQueueFull` {#connectorapi-commandqueuefull}
 
@@ -1280,6 +1298,14 @@ var ErrListingRefused = errors.New("connectorapi: the device refused to report t
 
 ErrListingRefused reports a device that would not report what is at a path. The device's reason is the fault's machine reason.
 
+### `ErrNothingAtPath` {#connectorapi-errnothingatpath}
+
+```go
+var ErrNothingAtPath = errors.New("connectorapi: the device holds nothing at that path")
+```
+
+ErrNothingAtPath reports a device that said it holds nothing at the path it was asked about. A driver wraps it beside ErrListingRefused, so a caller tells a missing file from any other refusal without reading the device's own words.
+
 ### `ErrNoTransfers` {#connectorapi-errnotransfers}
 
 ```go
@@ -1311,6 +1337,14 @@ var ErrTransferBusy = errors.New("connectorapi: the device is already running a 
 ```
 
 ErrTransferBusy reports a device already running a transfer. A device runs one at a time.
+
+### `ErrContentSequential` {#connectorapi-errcontentsequential}
+
+```go
+var ErrContentSequential = errors.New("connectorapi: the file can be read only once, from its start")
+```
+
+ErrContentSequential reports a second open, or an open past offset 0, of a Content that can be read only once, from its start.
 
 ### `ErrInvalidDialect` {#connectorapi-errinvaliddialect}
 
@@ -1658,6 +1692,22 @@ const VerbFileUpload Capability = CorePrefix + "feature.file_upload"
 
 VerbFileUpload is the capability a device declares when it can be sent a file. It is a feature, not a command. A driver maps it to its own protocol.
 
+#### `VerbFileUploadSequential` {#connectorapi-verbfileuploadsequential}
+
+```go
+const VerbFileUploadSequential Capability = CorePrefix + "feature.file_upload_sequential"
+```
+
+VerbFileUploadSequential is the feature a device declares beside VerbFileUpload when its driver reads a file once, from its first byte to its last. The driver first makes room for the file. When it cannot, it refuses the file and never opens it. A host may then send it a file it does not store, such as the body of a request.
+
+#### `VerbSetPrinterReady` {#connectorapi-verbsetprinterready}
+
+```go
+const VerbSetPrinterReady Capability = CorePrefix + "command.set_printer_ready"
+```
+
+VerbSetPrinterReady is the command that makes a device ready for its next job. A state a transition of this verb leads to is the device's ready state.
+
 #### `ArgumentKey` {#connectorapi-argumentkey}
 
 ```go
@@ -1785,6 +1835,8 @@ type Content interface {
 ```
 
 Content is the bytes of one file a host offers to a device. A device may ask for any range in any order. An implementation must not keep the whole file in memory.
+
+A driver that declares VerbFileUploadSequential may be given a Content that can be read once, from offset 0. Any other Open fails the transfer. In the host's process it returns ErrContentSequential. A driver in a module sees the failure at its first read.
 
 ### `CountsLink` {#connectorapi-countslink}
 
@@ -2042,7 +2094,8 @@ Driver is a printer dialect. It is registered at compile time and keeps no per-d
 ```go
 type Endpoint struct {
     // Address is the driver-specific location of the device, such as a host and
-    // port or a serial device path.
+    // port or a serial device path. The host refuses an address holding "@" or
+    // "%40", so a driver never receives a user name or password here.
     Address string `json:"address"`
     // Options carries driver-specific settings the host does not interpret.
     Options map[string]string `json:"options,omitempty"`
@@ -2105,6 +2158,24 @@ type File struct {
     // Fill it only on Listing.Directory, when the listing is of that one file,
     // never on Entries. The bytes are untrusted, and the host checks them.
     Preview []byte `json:"preview,omitempty"`
+    // EstimatedSeconds is the print time the slicer estimated for a print
+    // file, in whole seconds, as the device read it out of the file. Like
+    // Preview it is filled only on Listing.Directory, when the listing is of
+    // the one file. Zero is a device or a file that names none.
+    EstimatedSeconds int64 `json:"estimated_seconds,omitempty"`
+    // PrinterModel, LayerHeightMM and Material are what the slicer wrote
+    // about the print: the printer it sliced for, such as XL2IS, the layer
+    // height in millimetres, and the material, one for each tool joined by
+    // a semicolon. Like Preview they are filled only on Listing.Directory.
+    // Empty or zero is a device or a file that names none.
+    PrinterModel  string  `json:"printer_model,omitempty"`
+    LayerHeightMM float64 `json:"layer_height_mm,omitempty"`
+    Material      string  `json:"material,omitempty"`
+    // ObjectsInfo is the slicer's objects_info value as the device sent it:
+    // the labelled objects of a print file with the outline of each, such as
+    // {"objects":[{"name":"Cube","polygon":[[10,10],[20,10],[20,20]]}]}. Like
+    // Preview it is filled only on Listing.Directory, and the host checks it.
+    ObjectsInfo string `json:"objects_info,omitempty"`
 }
 ```
 
@@ -2169,7 +2240,10 @@ type Filesystem interface {
     // relative. The empty path is the root, whose entries are the storages.
     // It may send a command to the device, and ctx bounds it. Call
     // RefusePathEscape first: a path that leaves its storage must be refused
-    // with PathNotAllowed and must never reach the device.
+    // with PathNotAllowed and must never reach the device. A device that
+    // refuses to report the path is a ListingRefused wrapping
+    // ErrListingRefused, and ErrNothingAtPath too when the device says the
+    // path holds nothing.
     List(ctx context.Context, path string) (Listing, error)
 }
 ```
@@ -2914,8 +2988,9 @@ type ReportedMaterial struct {
     // Type is the kind of material, and ColorRGBA its primary colour, empty
     // unless it is ValidColor.
     Type, ColorRGBA string
-    // FullWeight is the weight of the full spool in grams.
-    FullWeight *float64
+    // FullWeight is the weight of the full spool in grams, and
+    // NominalFullWeight the weight of a full package of it as sold.
+    FullWeight, NominalFullWeight *float64
     // Properties is the reported profile temperatures by name, each one of
     // ProfileTemperatures.
     Properties map[string]float64
@@ -3603,6 +3678,12 @@ type Transfers interface {
     // and the length there before it returns, and return TransferNotOnStorage
     // when they do not match. A driver that cannot list it returns nil and
     // sets Progress.Warning on its last report.
+    //
+    // A driver that declares VerbFileUploadSequential makes room for the file
+    // first, or refuses it with ErrTransferRefused without opening up.Content.
+    // Then it opens up.Content once, at offset 0, and reads it to the end. A
+    // read that fails ends the transfer, and no part of the file stays on the
+    // device.
     Send(ctx context.Context, up Upload) error
 }
 ```

@@ -16,7 +16,7 @@ export interface DataFault {
   /** The HTTP status, absent when no answer arrived. */
   readonly status: number | undefined;
   /** The problem document's parameters, for a message with placeholders. */
-  readonly params: Readonly<Record<string, string | number>>;
+  readonly params: Readonly<Record<string, string | number | boolean>>;
   /** The server's own English line, absent when there was none. */
   readonly message: string | undefined;
   /** The id the server stamped on the refusal, for a support ticket. Absent when the request never reached it. */
@@ -28,6 +28,13 @@ export const NETWORK_FAULT = 'ui.data/NETWORK';
 
 /** Something was thrown that is neither an `ApiError` nor a `NetworkError`. */
 export const UNKNOWN_FAULT = 'ui.data/UNKNOWN';
+
+/**
+ * An answer of 413 with no code. The core always sends a code with its own
+ * refusal of a body that is too large, so an answer without one came from
+ * something in front of it, such as a reverse proxy.
+ */
+export const TOO_LARGE_FAULT = 'ui.data/TOO_LARGE';
 
 /** The core declares an operation this build's generated client has no method for. */
 export const OPERATION_MISSING_FAULT = 'ui.data/OPERATION_MISSING';
@@ -56,12 +63,16 @@ const numberOf = (value: unknown): number | undefined =>
 
 const paramsOf = (
   value: unknown,
-): Readonly<Record<string, string | number>> => {
+): Readonly<Record<string, string | number | boolean>> => {
   if (typeof value !== 'object' || value === null) return {};
 
-  const kept: Record<string, string | number> = {};
+  const kept: Record<string, string | number | boolean> = {};
   for (const [name, given] of Object.entries(value)) {
-    if (typeof given === 'string' || typeof given === 'number') {
+    if (
+      typeof given === 'string' ||
+      typeof given === 'number' ||
+      typeof given === 'boolean'
+    ) {
       kept[name] = given;
     }
   }
@@ -76,7 +87,8 @@ const paramsOf = (
  * (`detail`, `trace_id`) are all read the same way.
  *
  * A thrown value with no code becomes `NETWORK_FAULT` when its name says the
- * request never reached the server, and `UNKNOWN_FAULT` otherwise.
+ * request never reached the server, `TOO_LARGE_FAULT` when its status is 413,
+ * and `UNKNOWN_FAULT` otherwise.
  */
 export const faultOf = (thrown: unknown): DataFault => {
   const shape: {
@@ -95,10 +107,14 @@ export const faultOf = (thrown: unknown): DataFault => {
       : (textOf(thrown) ?? textOf(shape.detail));
   const code = textOf(shape.code);
   const network = textOf(shape.name) === 'NetworkError';
+  const status = numberOf(shape.status);
+  let fallback = UNKNOWN_FAULT;
+  if (network) fallback = NETWORK_FAULT;
+  else if (status === 413) fallback = TOO_LARGE_FAULT;
 
   return {
-    code: code ?? (network ? NETWORK_FAULT : UNKNOWN_FAULT),
-    status: numberOf(shape.status),
+    code: code ?? fallback,
+    status,
     params: paramsOf(shape.params),
     message,
     traceId: textOf(shape.traceId) ?? textOf(shape.trace_id),

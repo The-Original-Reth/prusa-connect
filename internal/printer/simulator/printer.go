@@ -3,6 +3,7 @@ package simulator
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -71,6 +72,9 @@ type Config struct {
 	Firmware string
 	// BaseURL is the server, such as http://localhost:8080.
 	BaseURL string
+	// TLS is what the printer trusts on an https:// BaseURL. Nil trusts the
+	// system roots.
+	TLS *tls.Config
 	// Dial opens the transport. A test passes a net.Pipe dialler, which keeps
 	// the whole session inside a testing/synctest bubble. Nil means a real TCP
 	// socket, which does not.
@@ -98,6 +102,10 @@ type Config struct {
 	// of a server that writes larger chunks. A smaller value is a board that
 	// hangs up on a frame the default would take.
 	MaxChunkBytes int
+	// FilamentDuration is how long a load or an unload holds the machine at
+	// BUSY, heating the nozzle for the first half. Zero means two seconds. A
+	// real one takes a minute or more. See filament.go.
+	FilamentDuration time.Duration
 	// BusyDuration is how long a long move holds the machine at BUSY: G28 and
 	// G29 in busyGCodes. Zero means defaultBusyDuration. A real MK4 takes 80
 	// to 100 seconds, which is too long for a test, so this is a setting.
@@ -168,6 +176,14 @@ type Printer struct {
 	offline bool
 	online  chan struct{}
 	delay   time.Duration
+	// startStall is how long a valid START_PRINT holds the whole printer,
+	// stallFrame whether one telemetry frame leaves first, and stalled is true
+	// while it holds. See SetStartStall.
+	startStall time.Duration
+	stallFrame bool
+	stalled    bool
+	// silent is SetSilent.
+	silent bool
 	// acceptFirst answers every command with ACCEPTED before its own answer,
 	// as the Prusa Connect SDK does. See SetAcceptFirst.
 	acceptFirst bool
@@ -182,6 +198,9 @@ type Printer struct {
 	// means the id of the command that started it.
 	nextJobID uint32
 	lastJob   job
+	// announced is the state the last STATE_CHANGED told the host. See
+	// announceState.
+	announced string
 	// jobState is what JOB_INFO says the print is doing. It is not the machine's
 	// state: Buddy reports one of PRINTING, FINISHED and IDLE for a print and
 	// ten words for itself (Prusa-Firmware-Buddy/src/state/printer_state.cpp:563),
@@ -210,6 +229,17 @@ type Printer struct {
 	// blocksSession the connection they were sent on. See sendChanged.
 	blocksSent    map[string]string
 	blocksSession uint64
+	// filament is the filament of each tool that holds one, by tree id, and
+	// filamentOp the load or unload running now. filamentDone is the frames
+	// whose load or unload ended and that are still owed a FINISHED. See
+	// filament.go.
+	filament     map[string]*toolFilament
+	filamentOp   *filamentOp
+	filamentDone []uint32
+	// loadedSlot is the MMU slot whose filament is in the nozzle: the slot
+	// the last load reached. An idle printer reports it active, and an
+	// unload with no T empties it.
+	loadedSlot int
 	// filamentToLoad is the name the last M701 carried, and filamentAsked is
 	// whether one arrived at all. See FilamentToLoad.
 	filamentToLoad string
@@ -259,6 +289,8 @@ type job struct {
 	path    string
 	frames  int
 	printed int
+	// canceled says which of the file's labelled objects the print skips.
+	canceled []bool
 }
 
 // lastJob is the print the machine most recently held, kept after the job is
@@ -297,10 +329,11 @@ func New(cfg Config) (*Printer, error) {
 		emitter:      make(chan struct{}, 1),
 	}
 
-	transport := &http.Transport{DialContext: cfg.Dial}
+	transport := &http.Transport{DialContext: cfg.Dial, TLSClientConfig: cfg.TLS}
 	p.client = &http.Client{Transport: transport}
 	p.dialer = &websocket.Dialer{
 		NetDialContext:   cfg.Dial,
+		TLSClientConfig:  cfg.TLS,
 		Subprotocols:     []string{websocketSubprotocol},
 		HandshakeTimeout: defaultHandshakeTimeout,
 	}
@@ -443,6 +476,8 @@ func (p *Printer) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	conn.SetPingHandler(p.pingHandler(conn))
 
 	if !p.beginSession(conn) {
 		// The printer was taken offline while this dial was in flight. Serving

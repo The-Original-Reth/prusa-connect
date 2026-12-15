@@ -50,7 +50,7 @@
   "interfaces": [
     {
       "interface": "Device1",
-      "instance": "{device}",
+      "instance": "1",
       "properties": [
         { "name": "vendor", "field": "vendor" },
         { "name": "type", "field": "kind" },
@@ -61,7 +61,7 @@
     },
     {
       "interface": "UpgradableDevice1",
-      "instance": "{device}",
+      "instance": "1",
       "properties": [
         { "name": "firmwareVersion", "field": "firmware" }
       ],
@@ -76,7 +76,7 @@
     },
     {
       "interface": "Printer1",
-      "instance": "{device}",
+      "instance": "1",
       "properties": [
         { "name": "state", "state": "/state", "enum": "printerState" },
         {
@@ -108,7 +108,7 @@
     },
     {
       "interface": "FDMPrinter1",
-      "instance": "{device}",
+      "instance": "1",
       "properties": [
         { "name": "axisX", "state": "/axis/x" },
         { "name": "axisY", "state": "/axis/y" },
@@ -163,7 +163,7 @@
     },
     {
       "interface": "FDMPrinterHead1",
-      "instance": "{device}_{number}",
+      "instance": "{number}",
       "per": "head",
       "properties": [
         { "name": "tempNozzle", "state": "/tools/{tool}/nozzle_temp" },
@@ -217,7 +217,7 @@
     },
     {
       "interface": "PrintJob1",
-      "instance": "{device}",
+      "instance": "1",
       "activeIn": ["PRINTING", "PAUSED"],
       "properties": [
         { "name": "currentJobID", "state": "/job/id" },
@@ -228,13 +228,13 @@
     },
     {
       "interface": "FDMPrintJob1",
-      "instance": "{device}",
+      "instance": "1",
       "activeIn": ["PRINTING", "PAUSED"],
       "properties": [{ "name": "filamentUsed", "state": "/job/filament_used_mm" }]
     },
     {
       "interface": "FilamentSlot1",
-      "instance": "{device}_{number}",
+      "instance": "{number}",
       "per": "slot",
       "properties": [
         {

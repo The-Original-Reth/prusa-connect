@@ -94,10 +94,18 @@ type overlayFile struct {
 	// is absent until somebody uses the switch, and while it is absent
 	// core.time_server.enabled decides.
 	TimeServer *overlayTimeServer `json:"time_server,omitempty"`
+	// PrinterAddress is the origin printers dial, as a person set it in the
+	// web app. It is absent until somebody sets it, and while it is absent
+	// core.frontend.printer_address decides. A recorded empty address says
+	// the address follows the server.
+	PrinterAddress *overlayPrinterAddress `json:"printer_address,omitempty"`
 	// Marketplace is the marketplace switch a person chose in the web app. It
 	// is absent until somebody uses the switch, and while it is absent a
 	// configured core.marketplace.url is read.
 	Marketplace *overlayMarketplace `json:"marketplace,omitempty"`
+	// API is the browser origins a person added in the web app. It is absent
+	// until somebody stores a list.
+	API *overlayAPI `json:"api,omitempty"`
 	// Databases are the modules' own databases that no declaration grants. A
 	// removal leaves one, and so does an update that moved the module's data
 	// to another place. They stay until the operator purges them.
@@ -119,6 +127,12 @@ type overlayAdmission struct {
 // overlayTimeServer is the recorded time server switch.
 type overlayTimeServer struct {
 	Enabled bool `json:"enabled"`
+}
+
+// overlayPrinterAddress is the recorded printer address.
+type overlayPrinterAddress struct {
+	// Address is the origin, or empty for the address the server detects.
+	Address string `json:"address"`
 }
 
 // overlayDiscovery is the recorded hidden setting.
@@ -242,8 +256,10 @@ func document(read inputs) (Document, error) {
 	}
 
 	doc := merge(fileEntries, overlayEntries, read.version)
-	doc.Failures = slices.Concat(failures, overlayFailures)
-	doc.Endpoints = declaredEndpoints(overlay)
+
+	endpoints, endpointFailures := declaredEndpoints(overlay)
+	doc.Endpoints = endpoints
+	doc.Failures = slices.Concat(failures, overlayFailures, endpointFailures)
 
 	slices.SortFunc(doc.Failures, func(a, b Failure) int { return strings.Compare(a.Key, b.Key) })
 
@@ -404,9 +420,31 @@ func fileDeclaration(
 		return Declaration{}, err
 	}
 
+	if err = checkModuleOrigins(spec.Module); err != nil {
+		return Declaration{}, err
+	}
+
 	spec.Runtime, spec.Service, spec.Script, spec.Asset = installModeOf(modes, instance)
 
+	if err = readBackAs(instance, spec.Runtime); err != nil {
+		return Declaration{}, err
+	}
+
 	return Declaration{Ref: instance, Spec: spec, Source: SourceFile}, nil
+}
+
+// readBackAs is readBack for a kind whose reader reads only one runtime. The
+// dial supervisor reads a driver module back (ADR-20261123-sat). A driver
+// compiled into the server is declared under core.connectors, and nothing
+// reads one declared here.
+func readBackAs(instance ref.Ref, runtime install.Runtime) error {
+	if instance.Kind() != ref.KindDriver || runtime == install.RuntimeService {
+		return nil
+	}
+
+	return fmt.Errorf("nothing in this build reads back a builtin instance of kind driver, so %s would "+
+		"report ready and answer nothing. A driver compiled into the server is declared under "+
+		"core.connectors, and one here runs as a module with runtime service", instance)
 }
 
 // installFailures converts the failures of internal/app/config/install. An
@@ -700,7 +738,7 @@ func overlayDeclarations(overlay overlayFile) ([]Declaration, []Failure, error) 
 		// An overlay written by a build that accepted this kind still holds
 		// the entry, so it is refused here as well as at the API. The entry
 		// stays in the file and the operator reads the reason in the log.
-		if unread := readBack(instance); unread != nil {
+		if unread := overlayReadBack(instance, entry); unread != nil {
 			failures = append(failures, Failure{
 				Key: "resources." + entry.Kind + "." + entry.Name,
 				Err: fmt.Errorf("%w: overlay entry %s: %w", ErrConfigInvalid, instance, unread),
@@ -798,6 +836,10 @@ func overlayModule(instance ref.Ref, entry overlayEntry) (Declaration, error) {
 		return Declaration{}, err
 	}
 
+	if err = checkModuleOrigins(entry.Module); err != nil {
+		return Declaration{}, err
+	}
+
 	enabled := entry.Enabled
 
 	mode, err := install.Declared(instance, install.Entry{
@@ -850,4 +892,19 @@ func recorded(overlay overlayFile, instance ref.Ref) (ref.UID, int64) {
 	}
 
 	return uid, identity.Generation
+}
+
+// overlayReadBack is readBack and readBackAs for one overlay entry. An entry
+// that names no runtime is builtin.
+func overlayReadBack(instance ref.Ref, entry overlayEntry) error {
+	if err := readBack(instance); err != nil {
+		return err
+	}
+
+	runtime := install.RuntimeBuiltin
+	if named := strings.TrimSpace(entry.Runtime); named != "" {
+		runtime = install.Runtime(named)
+	}
+
+	return readBackAs(instance, runtime)
 }

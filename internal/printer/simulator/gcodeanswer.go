@@ -26,6 +26,8 @@ const (
 	gcodeTemperatureReport = "M105"
 	gcodePositionReport    = "M114"
 	gcodeLoadFilament      = "M701"
+	gcodeUnloadFilament    = "M702"
+	gcodeChangeFilament    = "M1600"
 	gcodeFlash             = "M997"
 )
 
@@ -145,8 +147,8 @@ func isFlash(line []byte) bool {
 }
 
 // Flashed is the path the last M997 named. asked is false when the host has sent
-// no M997, and path is empty when the last one named no file, which makes a real
-// machine flash the newest firmware on the stick when it restarts.
+// no M997, and path is empty when the last one named no file. The driver never
+// sends that form, because a real machine's firmware crashes on it.
 //
 // The simulator does not restart for it, as it does not for M999.
 func (p *Printer) Flashed() (path string, asked bool) {

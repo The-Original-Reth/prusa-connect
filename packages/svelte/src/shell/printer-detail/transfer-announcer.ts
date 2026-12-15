@@ -1,9 +1,17 @@
 // What says a file reached the printer.
 
-import { type PrintEnd, TRANSFER_RUNNING } from '../../data';
+import { type DataFault, type PrintEnd, TRANSFER_RUNNING } from '../../data';
 import { describeFault, t } from '../../i18n';
 import { toast } from '../../primitives';
 import type { PrinterTransferRow } from './status';
+
+// How long one failure of a file counts as already said.
+const SAID_ONCE_MS = 5000;
+
+// A transfer a person stopped answers its send with a fault too, and is not a
+// failure to tell them about.
+const stoppedByPerson = (fault: DataFault): boolean =>
+  fault.params.event === 'stopped';
 
 /**
  * Raises one toast per transfer that ends while the page is open.
@@ -23,6 +31,9 @@ export class TransferAnnouncer {
   #printer = '';
   #seen = new Map<string, string>();
   #listed = false;
+  // When each file was last said to have failed. A send that fails can be
+  // said by its row and by the caller that holds its answer.
+  #failed = new Map<string, number>();
 
   observe(
     printer: string,
@@ -54,7 +65,8 @@ export class TransferAnnouncer {
         // The row carries no fault code, so a refusal and a transfer that
         // broke on the way share one sentence with the server's reason.
         const reason = row.reason ?? '';
-        toast.error(
+        this.#fail(
+          name,
           reason === ''
             ? t('printerDetailFiles.transfers.lost', { name })
             : t('printerDetailFiles.transfers.lostBecause', { name, reason }),
@@ -66,17 +78,55 @@ export class TransferAnnouncer {
   }
 
   /**
+   * Says a file was not sent, with the reason the fault reads as. A send the
+   * server refused before any transfer began, such as a printer still fetching
+   * another file or a replace the printer refused to make room for, has no row,
+   * so nothing else says it. A send whose row also failed is said once when the
+   * two come within five seconds of each other.
+   */
+  notSent(name: string, fault: DataFault): void {
+    if (stoppedByPerson(fault)) return;
+
+    const text = describeFault(fault);
+    const reason = [text.title, text.detail].filter(Boolean).join(': ');
+    this.#fail(
+      name,
+      t('printerDetailFiles.transfers.lostBecause', { name, reason }),
+    );
+  }
+
+  // One failure of a file is said once, whichever of its row and its answer
+  // comes first.
+  #fail(name: string, text: string): void {
+    const now = Date.now();
+    const said = this.#failed.get(name);
+    this.#failed.set(name, now);
+    if (said !== undefined && now - said < SAID_ONCE_MS) return;
+
+    toast.error(text);
+  }
+
+  /**
+   * Says a file to be kept was not sent, because a folder holds its name in
+   * the storage it was to be kept in.
+   */
+  folderTaken(name: string): void {
+    toast.error(t('printerDetailFiles.keep.folderTaken', { name }));
+  }
+
+  /**
    * Says a file was not printed, with the reason the fault reads as. A file
    * the printer took and would not start is said to be on the printer, after
    * its landing; one whose request failed before the printer answered is only
    * said not to have printed.
    */
   notPrinted(name: string, ended: PrintEnd): void {
-    if (ended.fault === undefined) return;
+    if (ended.fault === undefined || stoppedByPerson(ended.fault)) return;
 
     const text = describeFault(ended.fault);
     const reason = [text.title, text.detail].filter(Boolean).join(': ');
-    toast.error(
+    this.#fail(
+      name,
       ended.answer === undefined
         ? t('printerDetailFiles.transfers.notPrinted', { name, reason })
         : t('printerDetailFiles.transfers.notStartedBecause', { name, reason }),

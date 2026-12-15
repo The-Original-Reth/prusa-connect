@@ -123,3 +123,34 @@ func TestAStreamAddressOfAnotherSchemeIsRefused(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestSentImagesCanDeclareTheirMinimumInterval(t *testing.T) {
+	t.Parallel()
+	camera := build(t, map[string]any{"min_interval": "10s"})
+	if got := camera.(cameraapi.Paced).MinInterval(); got != 10*time.Second {
+		t.Fatalf("minimum interval %v, want 10s", got)
+	}
+	receiver := camera.(cameraapi.Receiver)
+	if err := receiver.Accept(t.Context(), cameraapi.Snapshot{
+		Bytes: jpeg, MediaType: "image/jpeg", Taken: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	shot, err := camera.Snapshot(t.Context())
+	if err != nil || !bytes.Equal(shot.Bytes, jpeg) {
+		t.Fatalf("snapshot %v %v", shot.Bytes, err)
+	}
+}
+
+func TestSentImagesRejectAnInvalidMinimumInterval(t *testing.T) {
+	t.Parallel()
+	for _, value := range []any{"-1s", "invalid", 10, nil} {
+		camera, err := generic.New(cameraapi.ProviderSpec{
+			ID: "front", Type: generic.Type, Config: map[string]any{"min_interval": value},
+		})
+		if err == nil {
+			_ = camera.Close()
+			t.Fatalf("accepted invalid minimum interval %v", value)
+		}
+	}
+}

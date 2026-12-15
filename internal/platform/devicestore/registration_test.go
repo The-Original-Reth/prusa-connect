@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/prusa3d/prusa-connect/internal/kernel/admission"
+	"github.com/prusa3d/prusa-connect/internal/kernel/admission/admissiontest"
 )
 
 // aRegistration is one row with every column set, so a round trip that drops
@@ -155,5 +156,22 @@ func TestForgettingARegistrationRemovesItAndRepeatsCleanly(t *testing.T) {
 		require.Empty(t, rows)
 
 		require.NoError(t, store.Forget(t.Context(), "xbuddy", "ACDEF23456"))
+	})
+}
+
+// The driver's tests run on a store kept in a map. The same cases run here, so
+// that store and this one accept and refuse the same rows.
+func TestTheRegistrationStoreKeepsTheContract(t *testing.T) {
+	t.Parallel()
+
+	forEachEngine(t, func(t *testing.T, e engine) {
+		admissiontest.Contract(t, func(t *testing.T) admission.Store {
+			t.Helper()
+
+			store, err := NewRegistrations(e.Open(t), e.Engine, nil)
+			require.NoError(t, err)
+
+			return store
+		})
 	})
 }

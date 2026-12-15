@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -15,6 +20,7 @@ import (
 
 	"github.com/prusa3d/fractal-link/bridge"
 
+	"github.com/prusa3d/prusa-connect/sdk/accessapi"
 	"github.com/prusa3d/prusa-connect/sdk/fractal"
 	fractalnode "github.com/prusa3d/prusa-connect/sdk/fractal/node"
 	"github.com/prusa3d/prusa-connect/sdk/fractal/shadow"
@@ -655,4 +661,260 @@ func interfacesOf(t *testing.T, handler http.Handler, path, query string) interf
 // pathOf is a Node Path that does not change.
 func pathOf(path fractal.NodePath) func() fractal.NodePath {
 	return func() fractal.NodePath { return path }
+}
+
+// counted is a caller that counts the calls it was asked to send.
+type counted struct{ calls atomic.Int32 }
+
+func (c *counted) Call(context.Context, fractalnode.CallRequest) (fractal.RES, error) {
+	c.calls.Add(1)
+
+	return fractal.RES{}, nil
+}
+
+// deciding answers every question about a person with the same decision, or
+// with an error.
+type deciding struct {
+	allowed bool
+	err     error
+	asked   []accessapi.CheckParams
+}
+
+func (d *deciding) Check(_ context.Context, params accessapi.CheckParams) (accessapi.Decision, error) {
+	d.asked = append(d.asked, params)
+
+	return accessapi.Decision{Allowed: d.allowed}, d.err
+}
+
+// TestOnlyAPersonWhoMayOperateAPrinterCallsIt: before this server sends a call
+// to the node of one of its own printers, it asks its host whether the person
+// may operate that printer. The node of the printer sees only that this server
+// called. A node below that is not a printer of this server decides for itself.
+func TestOnlyAPersonWhoMayOperateAPrinterCallsIt(t *testing.T) {
+	t.Parallel()
+
+	const (
+		own     = "5f0c7a2e-6b1d-4c3a-9e8f-2a4b6c8d0e1f"
+		printed = "/nodes/hq/brno/" + own + "/interfaces/Printer1/1/methods/PauseJob"
+	)
+
+	type outcome struct {
+		Status int
+		Code   string
+		Sent   int32
+		Asked  []accessapi.CheckParams
+	}
+
+	question := []accessapi.CheckParams{
+		{Subject: reader, Action: "operate", ObjectType: "device", ObjectID: own},
+	}
+
+	for name, tc := range map[string]struct {
+		address   string
+		principal string
+		access    *deciding
+		want      outcome
+	}{
+		"a person who may operate the printer": {
+			address: printed, principal: reader, access: &deciding{allowed: true},
+			want: outcome{Status: http.StatusOK, Sent: 1, Asked: question},
+		},
+		"a person who may not": {
+			address: printed, principal: reader, access: &deciding{},
+			want: outcome{Status: http.StatusForbidden, Code: CallDenied.Code().String(), Asked: question},
+		},
+		"the host cannot say": {
+			address: printed, principal: reader, access: &deciding{err: errors.New("the host is busy")},
+			want: outcome{Status: http.StatusServiceUnavailable, Code: CallFailed.Code().String(), Asked: question},
+		},
+		"a server below, which decides for itself": {
+			address:   "/nodes/hq/brno/workshop/interfaces/Printer1/1/methods/PauseJob",
+			principal: reader, access: &deciding{},
+			want: outcome{Status: http.StatusOK, Sent: 1},
+		},
+		"a printer of a server below": {
+			address:   "/nodes/hq/brno/workshop/" + own + "/interfaces/Printer1/1/methods/PauseJob",
+			principal: reader, access: &deciding{},
+			want: outcome{Status: http.StatusOK, Sent: 1},
+		},
+		"a request the host did not forward": {
+			address: printed, access: &deciding{},
+			want: outcome{Status: http.StatusOK, Sent: 1},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			sender := &counted{}
+			state := &tree{}
+			state.serving(shadowOf(t), sender, pathOf("hq/brno"))
+			state.guarding(tc.access, func(id string) bool { return id == own }, slog.New(slog.DiscardHandler))
+
+			recorded := askAs(t, routes(state), tc.principal, http.MethodPost, tc.address)
+
+			var refusal struct {
+				Code string `json:"code"`
+			}
+
+			if recorded.Code != http.StatusOK {
+				if err := json.Unmarshal(recorded.Body.Bytes(), &refusal); err != nil {
+					t.Fatalf("read the refusal %s: %v", recorded.Body, err)
+				}
+			}
+
+			got := outcome{
+				Status: recorded.Code, Code: refusal.Code, Sent: sender.calls.Load(), Asked: tc.access.asked,
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the call ended as %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// observing lets a person observe the printers it names, and no other. It
+// cannot answer for the printer named unanswered.
+type observing map[string]bool
+
+const unanswered = "3c5e7a9b-1d2f-4b6a-8c0e-9f1a2b3c4d5e"
+
+func (o observing) Check(_ context.Context, params accessapi.CheckParams) (accessapi.Decision, error) {
+	if params.ObjectID == unanswered {
+		return accessapi.Decision{Allowed: true}, errors.New("the host is busy")
+	}
+
+	return accessapi.Decision{Allowed: params.Action == "observe" && o[params.ObjectID]}, nil
+}
+
+// TestAPersonListsOnlyThePrintersTheyMayObserve: the lists of the nodes below
+// show a printer of this server only to a person who may observe that printer,
+// as the core does for its own list of devices. A node of a server below is
+// shown to everyone, because that server decides what it reports. A printer the
+// host cannot answer for is hidden.
+func TestAPersonListsOnlyThePrintersTheyMayObserve(t *testing.T) {
+	t.Parallel()
+
+	const (
+		seen   = "5f0c7a2e-6b1d-4c3a-9e8f-2a4b6c8d0e1f"
+		hidden = "7a1e9c3b-2d4f-4a6b-8c0d-1e2f3a4b5c6d"
+	)
+
+	store := newShadow(t)
+	report(t, store, "hq/brno/"+seen, "Device1", "1", `{"serialNumber":"SN-SEEN"}`)
+	report(t, store, "hq/brno/"+hidden, "Device1", "1", `{"serialNumber":"SN-HIDDEN"}`)
+	report(t, store, "hq/brno/workshop/"+hidden, "Device1", "1", `{"serialNumber":"SN-BELOW"}`)
+	report(t, store, "hq/brno/"+unanswered, "Device1", "1", `{"serialNumber":"SN-UNANSWERED"}`)
+
+	state := &tree{}
+	state.serving(bridge.NewShadowView(store), &counted{}, pathOf("hq/brno"))
+	var logged bytes.Buffer
+
+	state.guarding(observing{seen: true}, func(id string) bool {
+		return id == seen || id == hidden || id == unanswered
+	}, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	type listed struct {
+		Nodes      []string
+		Interfaces []string
+	}
+
+	read := func(principal string) listed {
+		var nodes struct {
+			Items []struct {
+				Path string `json:"path"`
+			} `json:"items"`
+		}
+
+		var interfaces struct {
+			Items []struct {
+				Node string `json:"node"`
+			} `json:"items"`
+		}
+
+		for address, into := range map[string]any{"/nodes": &nodes, "/nodes/hq/brno": &interfaces} {
+			recorded := askAs(t, routes(state), principal, http.MethodGet, address)
+			if err := json.Unmarshal(recorded.Body.Bytes(), into); err != nil {
+				t.Fatalf("read the answer of %s, %s: %v", address, recorded.Body, err)
+			}
+		}
+
+		var got listed
+		for _, one := range nodes.Items {
+			got.Nodes = append(got.Nodes, one.Path)
+		}
+
+		for _, one := range interfaces.Items {
+			got.Interfaces = append(got.Interfaces, one.Node)
+		}
+
+		return got
+	}
+
+	// A request the person gave up is not the host failing to answer, so it
+	// warns of nothing.
+	gone, giveUp := context.WithCancel(t.Context())
+	giveUp()
+
+	abandoned, err := routesapi.Request{Method: http.MethodGet, Path: "/nodes", Principal: reader}.HTTP(gone)
+	if err != nil {
+		t.Fatalf("build the request: %v", err)
+	}
+
+	routes(state).ServeHTTP(httptest.NewRecorder(), abandoned)
+
+	if said := logged.String(); said != "" {
+		t.Errorf("a request that was given up wrote to the log:\n%s", said)
+	}
+
+	// One read as a person, outside the parallel cases, for what the log says.
+	read(reader)
+
+	if said := logged.String(); !strings.Contains(said, "level=WARN") || !strings.Contains(said, unanswered) ||
+		strings.Contains(said, hidden) {
+		t.Errorf("the log of a read with a printer the host cannot answer for is\n%s\n"+
+			"want one warning that names %s and none for a printer the host answered for", said, unanswered)
+	}
+
+	every := []string{
+		"hq/brno/" + seen, "hq/brno/" + hidden, "hq/brno/" + unanswered, "hq/brno/workshop/" + hidden,
+	}
+	sort.Strings(every)
+
+	some := []string{"hq/brno/" + seen, "hq/brno/workshop/" + hidden}
+
+	for name, tc := range map[string]struct {
+		principal string
+		want      listed
+	}{
+		"a person who may observe one printer": {
+			principal: reader,
+			want: listed{
+				Nodes:      []string{"hq/brno/" + seen, "hq/brno/workshop", "hq/brno/workshop/" + hidden},
+				Interfaces: some,
+			},
+		},
+		"a request the host did not forward": {
+			want: listed{
+				Nodes: []string{
+					"hq/brno/" + seen, "hq/brno/" + hidden, "hq/brno/" + unanswered,
+					"hq/brno/workshop", "hq/brno/workshop/" + hidden,
+				},
+				Interfaces: every,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := read(tc.principal)
+			sort.Strings(got.Nodes)
+			sort.Strings(got.Interfaces)
+			sort.Strings(tc.want.Nodes)
+			sort.Strings(tc.want.Interfaces)
+
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("the lists show\n%+v\nwant\n%+v", got, tc.want)
+			}
+		})
+	}
 }

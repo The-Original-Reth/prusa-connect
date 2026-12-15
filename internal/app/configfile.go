@@ -14,6 +14,15 @@ import (
 // configurationName is the file name a release ships the configuration under.
 const configurationName = "config.yaml"
 
+// logStarting writes the line a start opens with. It names the configuration
+// by its absolute path, because that is the path an admin command run from
+// another folder has to pass to -config.
+func logStarting(ctx context.Context, logger *slog.Logger, version, configPath, overlay string) {
+	logger.InfoContext(ctx, "starting",
+		"version", version,
+		"config", absolutePath(configPath), "overlay", overlay)
+}
+
 // warnMissingConfiguration logs a warning when the configuration file is not
 // there. The server still starts, on its defaults, and those declare no
 // storage, so a person who put config.yaml in the wrong folder sees a server
@@ -46,10 +55,7 @@ func warnMissingConfiguration(ctx context.Context, logger *slog.Logger, path str
 // path it names, and each config.yaml that exists in the folder the server
 // started in, beside the binary, or in a config folder beside the binary.
 func configurationHint(path string, exists func(string) bool, binaryDir string) (bool, string, []string) {
-	looked, err := filepath.Abs(path)
-	if err != nil {
-		looked = path
-	}
+	looked := absolutePath(path)
 
 	if exists(looked) {
 		return false, looked, nil
@@ -80,6 +86,16 @@ func configurationHint(path string, exists func(string) bool, binaryDir string) 
 	}
 
 	return true, looked, found
+}
+
+// absolutePath is path made absolute against the current folder, or path as it
+// is when the system cannot name that folder.
+func absolutePath(path string) string {
+	if absolute, err := filepath.Abs(path); err == nil {
+		return absolute
+	}
+
+	return path
 }
 
 // fileExists reports whether a regular file is at path. Any error but "not

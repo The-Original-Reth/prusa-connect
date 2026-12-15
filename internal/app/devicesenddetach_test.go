@@ -80,6 +80,15 @@ func (s *gatedSession) Send(ctx context.Context, _ connectorapi.Upload) error {
 func gatedPlane(t *testing.T, session *gatedSession) (*devices, string, string) {
 	t.Helper()
 
+	return planeHolding(t, session, session.patches)
+}
+
+// planeHolding is gatedPlane for any session, whose state channel is patches.
+func planeHolding(
+	t *testing.T, session connectorapi.Session, patches chan connectorapi.StatePatch,
+) (*devices, string, string) {
+	t.Helper()
+
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "part.gcode"), []byte("G28\n"), 0o600))
 
@@ -96,13 +105,13 @@ func gatedPlane(t *testing.T, session *gatedSession) (*devices, string, string) 
 		},
 		capability.NewResolver(profile.Registry{}, discard()), "")
 
-	_, err := host.Admit(context.WithoutCancel(t.Context()), session.identity)
+	_, err := host.Admit(context.WithoutCancel(t.Context()), session.Identity())
 	require.NoError(t, err)
 	require.NoError(t, host.Arrived(context.WithoutCancel(t.Context()), session))
 
-	t.Cleanup(func() { close(session.patches) })
+	t.Cleanup(func() { close(patches) })
 
-	id := plane.idOf(session.identity)
+	id := plane.idOf(session.Identity())
 	who := subjectOf(config.Default().Principal)
 
 	require.NoError(t, graph.Write(t.Context(),

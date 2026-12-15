@@ -2,12 +2,14 @@ package xbuddy
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/prusa3d/prusa-connect/internal/kernel/admission"
+	"github.com/prusa3d/prusa-connect/internal/kernel/admission/admissiontest"
 )
 
 // memoryRegistrations is admission.Store over a map, so what a restart reads is
@@ -36,7 +38,18 @@ func (m *memoryRegistrations) Load(_ context.Context, connector string) ([]admis
 	return out, nil
 }
 
+// Save refuses a second approved row for one fingerprint, as the index on the
+// host's table does. admissiontest.Contract holds the two stores to one rule.
 func (m *memoryRegistrations) Save(_ context.Context, record admission.Record) error {
+	if record.Approved {
+		for code, row := range m.rows {
+			if code != record.Code && row.Approved &&
+				row.Connector == record.Connector && row.Fingerprint == record.Fingerprint {
+				return fmt.Errorf("save %s: %s is already approved for %s", record.Code, code, record.Fingerprint)
+			}
+		}
+	}
+
 	if _, held := m.rows[record.Code]; !held {
 		m.order = append(m.order, record.Code)
 	}
@@ -50,6 +63,28 @@ func (m *memoryRegistrations) Forget(_ context.Context, _, code string) error {
 	delete(m.rows, code)
 
 	return nil
+}
+
+// Replace makes both changes or neither, as the host's transaction does.
+func (m *memoryRegistrations) Replace(ctx context.Context, replaced string, record admission.Record) error {
+	removed, held := m.rows[replaced]
+	delete(m.rows, replaced)
+
+	if err := m.Save(ctx, record); err != nil {
+		if held {
+			m.rows[replaced] = removed
+		}
+
+		return err
+	}
+
+	return nil
+}
+
+func TestTheMemoryStoreKeepsTheContract(t *testing.T) {
+	t.Parallel()
+
+	admissiontest.Contract(t, func(*testing.T) admission.Store { return newMemoryRegistrations() })
 }
 
 // A printer an operator approved is admitted by the next process without
@@ -208,4 +243,28 @@ func TestAnApprovedRegistrationDoesNotExpire(t *testing.T) {
 	known, err := next.authenticate("FP-5", admitted.Token)
 	require.NoError(t, err, "an approved printer was expired off the fleet")
 	require.Equal(t, "FP-5", known)
+}
+
+// A code nobody approved runs out, and the printer registers again. The row
+// of the old code is still stored then, beside the new one.
+func TestAPrinterWhoseCodeRanOutRegistersAgain(t *testing.T) {
+	t.Parallel()
+
+	store := newMemoryRegistrations()
+
+	r := newRegistrar(ModeToken, 0)
+	require.NoError(t, r.restore(t.Context(), "xbuddy", "printer", store))
+
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+
+	first, _, err := r.begin(t.Context(), Registration{Fingerprint: "FP-1"})
+	require.NoError(t, err)
+
+	now = now.Add(defaultRegistrationTTL + time.Minute)
+
+	second, _, err := r.begin(t.Context(), Registration{Fingerprint: "FP-1"})
+	require.NoError(t, err, "the store refused the row of the new code")
+	require.NotEqual(t, first, second)
+	require.Contains(t, store.rows, second)
 }

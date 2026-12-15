@@ -3,10 +3,13 @@ package main
 import (
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/prusa3d/fractal-link/natsbind"
 
 	"github.com/prusa3d/prusa-connect/sdk/manifest"
 )
@@ -230,6 +233,31 @@ func tableCells(line string) []string {
 	}
 
 	return out
+}
+
+// TestTheManifestDefaultsAreTheDefaultsOfTheCode: the manifest tells an
+// operator the default of a setting, and the transport applies its own when the
+// setting is left out. A default changed in one place alone tells an operator
+// the wrong number.
+func TestTheManifestDefaultsAreTheDefaultsOfTheCode(t *testing.T) {
+	t.Parallel()
+
+	got := map[string]string{}
+
+	for _, option := range manifestOptions(t) {
+		if option.Key == "stream_max_bytes" || option.Key == "max_payload" {
+			got[option.Key] = option.Default
+		}
+	}
+
+	want := map[string]string{
+		"stream_max_bytes": strconv.Itoa(natsbind.DefaultStreamMaxBytes),
+		"max_payload":      strconv.Itoa(natsbind.DefaultMaxPayload),
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("module.yaml declares %v, and the transport defaults to %v", got, want)
+	}
 }
 
 // TestTheManifestParsesWithTheSdk parses module.yaml the way the host parses

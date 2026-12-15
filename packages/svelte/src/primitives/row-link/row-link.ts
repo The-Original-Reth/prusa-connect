@@ -31,18 +31,23 @@
  * where they tie with the app shell's own `z-10` header and, being later in
  * the document, paint over it. A row's key glyph and delete button showed
  * through the header as the list scrolled under it.
+ *
+ * `clip-to-box` keeps the overlay inside the row where an engine does not
+ * position against a `<tr>`, as WebKit did not before 2026 (WebKit bug
+ * 240961). Without it every row's overlay covers the whole table.
  */
 export const LINKED_ROW =
-  'relative isolate cursor-pointer has-[a:focus-visible]:bg-accent has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-inset has-[a:focus-visible]:ring-ring has-[button:focus-visible]:bg-accent';
+  'relative isolate clip-to-box cursor-pointer with-link-focus:bg-accent with-link-focus:ring-2 with-link-focus:ring-inset with-link-focus:ring-ring with-button-focus:bg-accent';
 
 /**
  * On the row's primary link or button: stretches its hit area over the whole
  * row.
  *
- * `content-['']` is what makes the pseudo-element exist at all. Without a
- * content box it paints nothing and the hit area is never there.
+ * A pseudo-element exists only with a `content` value. Tailwind's `after:`
+ * variant writes `content: var(--tw-content)`, which is the empty string until
+ * a `content-*` utility sets it, so the hit area needs no utility of its own.
  */
-export const ROW_LINK = "after:absolute after:inset-0 after:content-['']";
+export const ROW_LINK = 'after:absolute after:inset-0';
 
 /** On any other control in the row: an actions menu, a preview trigger, a second link. */
 export const ABOVE_ROW_LINK = 'relative z-10';

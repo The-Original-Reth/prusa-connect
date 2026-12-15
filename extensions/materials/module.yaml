@@ -15,7 +15,7 @@ name: materials
 # which is what a module with a process needs. The browser half is declared
 # beside it, as `service.assets`.
 kind: sink
-version: 0.2.5
+version: 0.3.6
 license: OCL v1.1 + Micro v1 + NoSaaS v1 + SWAtt v1
 # What a marketplace card prints beside the name: the title a person reads,
 # one sentence about this module, and who answers for it. The install copies
@@ -26,10 +26,10 @@ summary: A catalogue of filament materials, and the spools a person has of them.
 codeowner: Prusa Research
 # The module wire major the process half speaks.
 contract_major: 1
-# The first core that reads needs.database, and each wire method this module
-# calls on the host.
+# The first core with routes.staged, which the catalogue upload needs, and
+# each wire method this module calls on the host.
 require:
-  core: ">=0.0.1-alpha.7"
+  core: ">=0.1.0-beta.2"
   core-device.list: "*"
   core-device.get: "*"
   core-bus.subscribe: "*"
@@ -45,6 +45,16 @@ needs:
 
 # Where the fragment describing the routes is, inside this repository.
 openapi: openapi.json
+
+routes:
+  # The catalogue ZIP a person uploads. The host writes it into staged/ of the
+  # data directory, and the module moves it before it answers. The operator
+  # approves the limit at install and may change it later.
+  staged:
+    - method: POST
+      path: /catalogue/upload
+      max_mib: 64
+      title: Catalogue ZIP upload
 # The platforms the release ships a binary for, each a GOOS_GOARCH pair. Drop
 # the ones you do not build, and add the ones you do.
 # Every connection the process makes outside Prusa Connect. The operator
@@ -91,6 +101,10 @@ options:
     type: string
     default: ""
     summary: A PEM file the catalogue download trusts beside the system roots.
+  - key: catalogue_path
+    type: string
+    default: ""
+    summary: A catalogue ZIP on this server's disk, imported each time the module starts.
 
 # The actions this module may take as itself are a request rather than a grant.
 # The operator reads them before `module add -approve` writes them into the
@@ -117,6 +131,8 @@ ui:
   # The range of @prusa/connect-ui this bundle was built against. The app
   # refuses a bundle its own version falls outside of.
   library: ">=0.0.1 <1.0.0"
+  exports:
+    - name: printer-positions
   contributes:
     # The whole of what this bundle may register. A registration the block
     # does not declare is refused at run time and the app drops this module.

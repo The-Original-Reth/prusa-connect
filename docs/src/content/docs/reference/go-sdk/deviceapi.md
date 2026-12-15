@@ -226,6 +226,14 @@ MethodPrint starts a print of a file one of this server's storages holds, or of 
 
 It carries the file's name and never its bytes. The host reads the file out of the storage it names and relays it, which is what the HTTP print route does.
 
+### `MethodSend` {#deviceapi-methodsend}
+
+```go
+const MethodSend wirerpc.Method = "device.send"
+```
+
+MethodSend copies a file one of this server's storages holds onto a printer and does not start it. It is MethodPrint without the start command, so a host that does not serve it never prints by mistake.
+
 ### `MaxPageLimit` {#deviceapi-maxpagelimit}
 
 ```go
@@ -496,7 +504,7 @@ ErrNoRegistration reports a code no connector is holding: one this server has ne
 var ErrDenied = errors.New("deviceapi: the instance may not do that")
 ```
 
-ErrDenied reports a call the host refused to make as the principal it named: one the host never handed this module in a request it is still serving, or the module's own work outside what its instance was granted. Reading the fleet and deciding who joins it are separate grants: a module granted the whole fleet still cannot admit a device.
+ErrDenied reports a call the host refused to make as the principal it named: one the host never handed this module in a request it is still serving, or the module's own work outside what its instance was granted. Deciding who joins the fleet takes admit\_device, which reading the fleet does not carry and which the grant routes do not give a module.
 
 ### `ErrNoFile` {#deviceapi-errnofile}
 
@@ -602,9 +610,9 @@ func (c *Client) Approve(ctx context.Context, params ApproveParams) (Registratio
 
 Approve admits one device that is waiting to be let onto this server.
 
-It takes a permission of its own, which reading the fleet does not carry: an instance granted every device still answers ErrDenied here until an operator grants it admit\_device on the driver resource kind. Deciding who may join a fleet is a larger thing than reading one.
+It takes admit\_device on the driver resource kind, which reading the fleet does not carry. Only the manager role carries it, and the grant routes refuse a module instance that role, so an approval naming no principal answers ErrDenied. An approval naming a person the module is serving is decided for that person.
 
-An approval naming no principal is the module's own. The instance is recorded as what admitted the machine, and no person is: a device this server already knows keeps its id and its owner.
+Where the graph holds that grant for the instance, an approval naming no principal records the instance as what admitted the machine, and no person: a device this server already knows keeps its id and its owner.
 
 A code no connector holds is ErrNoRegistration, and so is one already rejected. Approving an approved code answers the same registration again.
 
@@ -678,6 +686,16 @@ It returns when the transfer has started, not when the print has begun. The host
 
 A path with a ".." segment is ErrInvalidQuery. An unknown storage and a missing file are both ErrNoFile. A path where the printer already has another file is ErrNameTaken.
 
+#### `Client.Send` {#deviceapi-client-send}
+
+```go
+func (c *Client) Send(ctx context.Context, params SendParams) (Sent, error)
+```
+
+Send copies a file from one of the server's storages onto a printer and does not start it. It needs operate on the printer and read\_storage.
+
+It returns when the transfer has started. The rest comes on device.transfer.settled. The refusals are those of Print.
+
 ### `CommandParams` {#deviceapi-commandparams}
 
 ```go
@@ -730,6 +748,17 @@ type Device struct {
     // epoch describes a device that is no longer there.
     Capabilities    []string `json:"capabilities,omitempty"`
     CapabilityEpoch uint64   `json:"capability_epoch,omitempty"`
+
+    // Accepts is the enabled verbs the device takes in the state it is in,
+    // sorted, as its connector declared them. It is nil for a device whose
+    // connector declares no such list, and empty for one that takes nothing,
+    // as a device that is away does. It is a hint for deciding what to offer,
+    // and the device's own answer to a command stays the decision.
+    Accepts []string `json:"accepts"`
+
+    // Ready says a person told the device its bed is clear: it is connected
+    // and in a state `core.command.set_printer_ready` leads to.
+    Ready bool `json:"ready,omitempty"`
 
     // State is the addressable state tree the device last reported, keyed by
     // path. `/state` carries the state machine value.
@@ -813,6 +842,18 @@ type File struct {
     Size     int64 `json:"size"`
     Modified int64 `json:"modified"`
     ReadOnly bool  `json:"read_only"`
+    // EstimatedSeconds is the print time the slicer estimated, in whole
+    // seconds, as the printer read it out of the file. It comes only on
+    // Listing.Entry, the answer about one print file, and is zero for a
+    // printer or a file that names none.
+    EstimatedSeconds int64 `json:"estimated_seconds,omitempty"`
+    // PrinterModel, LayerHeightMM and Material are what the slicer wrote:
+    // the printer it sliced for, the layer height in millimetres, and the
+    // material, one for each tool joined by a semicolon. They come only on
+    // Listing.Entry, and are empty or zero for a file that names none.
+    PrinterModel  string  `json:"printer_model,omitempty"`
+    LayerHeightMM float64 `json:"layer_height_mm,omitempty"`
+    Material      string  `json:"material,omitempty"`
 }
 ```
 
@@ -831,6 +872,15 @@ type FilesParams struct {
 
     Limit  int `json:"limit,omitempty"`
     Offset int `json:"offset,omitempty"`
+
+    // Cached answers a path from what the server last read of it, at once
+    // and without waiting on the printer, which runs one command at a time.
+    // The rows may be out of date, and a file in a folder's rows carries no
+    // slicer's facts. A path the server holds nothing of is answered with no
+    // rows and no entry while the read it starts runs, so asking again a
+    // little later finds it. A path whose last read failed is answered the
+    // same way, and is not read again for this ask.
+    Cached bool `json:"cached,omitempty"`
 }
 ```
 
@@ -859,6 +909,7 @@ type Fleet interface {
     Jobs(ctx context.Context, params JobsParams) (Jobs, error)
     Files(ctx context.Context, params FilesParams) (Listing, error)
     Print(ctx context.Context, params PrintParams) (Started, error)
+    Send(ctx context.Context, params SendParams) (Sent, error)
     JobHistory(ctx context.Context, params JobHistoryParams) (JobPage, error)
 }
 ```
@@ -1145,6 +1196,20 @@ type PrintParams struct {
     Storage string `json:"storage,omitempty"`
     Source  string `json:"source,omitempty"`
     Path    string `json:"path"`
+
+    // KeepBoth sends the file under a free name when the printer holds
+    // another file at Path, such as usb/part[1].bgcode, and keeps the
+    // printer's file. Started.Path names the file that is printed. It needs a
+    // storage.
+    KeepBoth bool `json:"keep_both,omitempty"`
+
+    // DeleteSource has the host delete Source from the module's print folder
+    // once the print leaves nothing to send again: the file landed, the
+    // printer already held it, or a person stopped the transfer. A send that
+    // failed keeps the file, so the module can print it again. It needs
+    // ModuleDataStorage. A second call naming the same file before this print
+    // settles may find it gone.
+    DeleteSource bool `json:"delete_source,omitempty"`
 }
 ```
 
@@ -1216,12 +1281,44 @@ Result is what MethodCommand answers: whether the device took the verb, and what
 
 A refused command is a Result with OK false and not a transport error. The call reached the device and the device answered, which is a fact a module reports rather than an outage it retries.
 
+### `SendParams` {#deviceapi-sendparams}
+
+```go
+type SendParams PrintParams
+```
+
+SendParams is the parameters of MethodSend. It names a file the way a print from a storage does, and the fields mean what they mean on PrintParams: Storage and Source are the file, Path is where it lands on the printer, KeepBoth sends it under a free name beside a file already there, and DeleteSource has the host delete a file of ModuleDataStorage once it landed.
+
+#### `SendParams.Validate` {#deviceapi-sendparams-validate}
+
+```go
+func (p SendParams) Validate() error
+```
+
+Validate checks one send against the limits of this contract. The client and the host both call it. A send moves a file, so it names a storage.
+
+### `Sent` {#deviceapi-sent}
+
+```go
+type Sent struct {
+    TransferID string `json:"transfer_id,omitempty"`
+    Path       string `json:"path,omitempty"`
+}
+```
+
+Sent is the answer of MethodSend. TransferID is the transfer the host opened, and empty when the printer already held this file. Path is where the file is on the printer, a numbered name with KeepBoth.
+
 ### `Started` {#deviceapi-started}
 
 ```go
 type Started struct {
     TransferID string `json:"transfer_id,omitempty"`
     CommandID  string `json:"command_id,omitempty"`
+
+    // Path is the file on the printer that is printed. With KeepBoth it may
+    // be a numbered name and not the path asked for. A host older than
+    // KeepBoth leaves it empty.
+    Path string `json:"path,omitempty"`
 }
 ```
 

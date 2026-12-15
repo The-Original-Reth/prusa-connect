@@ -59,6 +59,55 @@ func TestAFlashReachesThePrinterAsM997WithTheShortName(t *testing.T) {
 	})
 }
 
+// A flash or an upgrade that names no file is refused and nothing reaches the
+// printer: the printer firmware crashes on a bare M997. An empty path is
+// supplied, so it passes the host's validation and the driver refuses it.
+func TestAFlashWithNoPathIsNeverSent(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		cmd     connectorapi.Command
+		missing bool
+	}{
+		{name: "a flash with no path", cmd: connectorapi.Command{Verb: xbuddy.VerbFlash}, missing: true},
+		{name: "an upgrade with no path", cmd: connectorapi.Command{Verb: xbuddy.VerbUpgrade}, missing: true},
+		{
+			name: "a flash with an empty path",
+			cmd:  connectorapi.Command{Verb: xbuddy.VerbFlash, Args: map[string]string{"path": ""}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				rig := start(t, "MK4", withAutoRegistration, withPrinter(withFirmwareImage))
+				defer rig.stop(t)
+
+				session := rig.connect(t)
+
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+
+				result, err := session.Do(rig.ctx, tc.cmd)
+				if tc.missing && !fault.HasCode(err, connectorapi.ArgumentMissing.Code()) {
+					t.Fatalf("%s answered %v, want %s", tc.name, err, connectorapi.ArgumentMissing.Code())
+				}
+
+				if err == nil && result.OK {
+					t.Fatalf("%s was carried out", tc.name)
+				}
+
+				synctest.Wait()
+
+				if _, asked := rig.printer.Flashed(); asked {
+					t.Error("the printer was sent M997 with no file named")
+				}
+			})
+		})
+	}
+}
+
 // A flash is never sent to a printer that is printing. M997 resets the board
 // at once, so the print would end with it.
 func TestAFlashIsNotSentDuringAPrint(t *testing.T) {

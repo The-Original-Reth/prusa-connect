@@ -67,6 +67,16 @@ func (g *gatedStore) Forget(_ context.Context, _, code string) error {
 	return nil
 }
 
+func (g *gatedStore) Replace(_ context.Context, replaced string, record admission.Record) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	delete(g.rows, replaced)
+	g.rows[record.Code] = record
+
+	return nil
+}
+
 // hold reports whether this is the write the case is holding, and tells the
 // case it has arrived.
 func (g *gatedStore) hold() bool {

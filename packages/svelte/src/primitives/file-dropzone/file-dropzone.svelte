@@ -7,9 +7,21 @@
 
   `accept` is a hint. The browser does not enforce it, and a drop skips it
   altogether, so every file is checked again here.
+
+  With `page` set, a file dragged anywhere over the window lands here too, and
+  a sheet over the whole window says so while it is held. Only the zone
+  mounted last takes those drops, so two page zones never both receive one.
+  The sheet shows only during a file drag, so at rest the zone looks the same
+  either way. A drop while a dialog is open goes nowhere, as when disabled.
 -->
+<script lang="ts" module>
+  /** The page zones mounted now, oldest first. The last one owns the window. */
+  const pageZones: symbol[] = [];
+</script>
+
 <script lang="ts">
   import UploadIcon from '@lucide/svelte/icons/upload';
+  import { Portal } from 'bits-ui';
 
   import { t } from '../../i18n';
   import Button from '../button/button.svelte';
@@ -20,6 +32,7 @@
     accept,
     disabled = false,
     compact = false,
+    page = false,
     label,
     class: className,
     ...rest
@@ -29,11 +42,12 @@
 
   let input: HTMLInputElement | undefined = $state();
   let draggingOver = $state(false);
+  let overPage = $state(false);
   let refused = $state<string[]>([]);
 
   const zoneState = $derived.by(() => {
     if (disabled) return 'disabled';
-    if (draggingOver) return 'dragging-over';
+    if (draggingOver || overPage) return 'dragging-over';
     if (refused.length > 0) return 'rejected';
     return 'idle';
   });
@@ -52,6 +66,7 @@
   // change of language rewrites it (frontend-i18n.md rule 1).
   const invitation = $derived(t('primitives.dropzone.invitation'));
   const chooseWords = $derived(t('primitives.dropzone.choose'));
+  const releaseWords = $derived(t('primitives.dropzone.release'));
   const inputLabel = $derived.by(() => {
     if (label !== undefined) return label;
     return accept === undefined
@@ -121,6 +136,69 @@
     take(event.dataTransfer?.files);
   };
 
+  // Only a drag that carries files counts: dragging a link or a selection
+  // across the page draws no sheet.
+  const carriesFiles = (event: DragEvent): boolean =>
+    event.dataTransfer?.types.includes('Files') ?? false;
+
+  $effect(() => {
+    if (!page) return;
+    const me = Symbol('page-zone');
+    pageZones.push(me);
+    // dragenter and dragleave fire for every element the pointer crosses, so
+    // the sheet goes out only when as many leaves as enters have been seen.
+    let depth = 0;
+    // A drop while a dialog asks something would change what it asks about,
+    // or upload behind it. bits-ui marks every modal with `aria-modal`.
+    const held = (): boolean =>
+      disabled || document.querySelector('[aria-modal="true"]') !== null;
+    const owns = (event: DragEvent): boolean =>
+      pageZones.at(-1) === me && carriesFiles(event);
+
+    const enter = (event: DragEvent): void => {
+      if (!owns(event)) return;
+      depth += 1;
+      if (!held()) overPage = true;
+    };
+    const over = (event: DragEvent): void => {
+      // A zone or list of its own that took the drag already said so.
+      if (!owns(event) || event.defaultPrevented) return;
+      // Stopping the default everywhere also stops the browser opening a
+      // missed file in place of the app.
+      event.preventDefault();
+      if (event.dataTransfer)
+        event.dataTransfer.dropEffect = held() ? 'none' : 'copy';
+    };
+    const leave = (event: DragEvent): void => {
+      if (!owns(event)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) overPage = false;
+    };
+    const land = (event: DragEvent): void => {
+      if (!owns(event)) return;
+      depth = 0;
+      overPage = false;
+      // The zone's own drop handler, or another target, took it already.
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      if (held()) return;
+      take(event.dataTransfer?.files);
+    };
+
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', land);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', land);
+      pageZones.splice(pageZones.indexOf(me), 1);
+      overPage = false;
+    };
+  });
+
   const pick = (): void => {
     if (!input) return;
     take(input.files);
@@ -137,13 +215,16 @@
   ondragleave={dragLeave}
   ondrop={drop}
   class={[
-    'rounded-sm border border-dashed border-border transition-colors',
+    'rounded-md border border-dashed border-border transition-colors',
+    // A compact zone in a narrow box centres its line, and the button under
+    // it takes the whole width; from 24rem up the button sits at the line's
+    // end.
     compact
-      ? 'flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2'
+      ? '@container/dropzone flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-3 py-2'
       : 'flex flex-col items-center gap-4 p-6 text-center',
-    'data-[state=dragging-over]:border-primary data-[state=dragging-over]:bg-accent',
-    'data-[state=rejected]:border-destructive',
-    'data-[state=disabled]:border-disabled-foreground',
+    'state-dragging-over:border-primary state-dragging-over:bg-accent',
+    'state-rejected:border-destructive',
+    'state-disabled:border-disabled-foreground',
     className,
   ]}
 >
@@ -151,7 +232,14 @@
     aria-hidden="true"
     class={['text-muted-foreground', compact ? 'size-4 shrink-0' : 'size-8']}
   />
-  <p class="text-sm text-muted-foreground">{invitation}</p>
+  <p
+    class={[
+      'text-sm text-muted-foreground',
+      compact && 'text-center @sm/dropzone:text-start',
+    ]}
+  >
+    {invitation}
+  </p>
   <label for={inputId} class="sr-only">{inputLabel}</label>
   <input
     bind:this={input}
@@ -169,7 +257,9 @@
     variant="secondary"
     size={compact ? 'sm' : 'md'}
     {disabled}
-    class={compact ? 'ml-auto shrink-0' : undefined}
+    class={compact
+      ? 'w-full shrink-0 @sm/dropzone:ms-auto @sm/dropzone:w-auto'
+      : undefined}
     onclick={() => input?.click()}
   >
     {chooseWords}
@@ -178,6 +268,24 @@
     <p class="text-xs text-muted-foreground">{acceptedLine}</p>
   {/if}
   {#if refused.length > 0}
+    <!-- eslint-disable-next-line no-restricted-syntax -- the dropzone announces the files it refused in place; its test queries them by role -->
     <p role="alert" class="text-sm text-destructive-text">{refusedLine}</p>
   {/if}
 </div>
+
+{#if overPage}
+  <!-- On body, so a containing ancestor (an @container card) cannot shrink the fixed sheet to its own box. The sheet lets every pointer event through, so the drag keeps landing on the page beneath and its enter and leave counts stay true. -->
+  <Portal>
+    <div
+      data-slot="file-dropzone-page"
+      aria-hidden="true"
+      class="pointer-events-none fixed inset-3 z-50 flex flex-col items-center justify-center gap-3 rounded-md border-2 border-dashed border-primary bg-background/80 text-center backdrop-blur-scrim"
+    >
+      <UploadIcon class="size-10 text-primary" />
+      <p class="text-lg font-medium">{releaseWords}</p>
+      {#if accept !== undefined}
+        <p class="text-sm text-muted-foreground">{acceptedLine}</p>
+      {/if}
+    </div>
+  </Portal>
+{/if}

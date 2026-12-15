@@ -3,7 +3,9 @@ package bridge_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +19,8 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/fractal/schema"
 )
 
-// The device identifiers of the tests, in the format the server gives a
-// printer. The bridge uses the identifier in the Interface Instance ID.
+// The device identifiers of the tests. The bridge names the node of a printer
+// by the identifier.
 const (
 	printerOne = "01K3Q7X8N4B2VJ5R0YH6M9CDEF"
 	printerTwo = "01K3Q7XA26D0WM4T1ZJ8P5GHIJ"
@@ -209,22 +211,49 @@ func (f *fakeFleet) remove(id string) {
 	f.order = kept
 }
 
+// The instance ids a printer's node has: one for an interface the printer has
+// once, and the number of the head or the slot, counted from 1.
+const (
+	instanceOne   fractal.InstanceID = "1"
+	instanceTwo   fractal.InstanceID = "2"
+	instanceThree fractal.InstanceID = "3"
+)
+
 // report is one state report the bridge sent.
 type report struct {
+	device   string
 	iface    fractal.InterfaceName
 	instance fractal.InstanceID
 	props    fractal.Props
 	at       fractal.Timestamp
 }
 
-// fakeNode is a fake Fractal node. It records the interface instances the
-// bridge registered and the state reports the bridge sent.
+// placed is one interface instance the bridge registered, with the
+// printer whose node it is on.
+type placed struct {
+	device     string
+	Name       fractal.InterfaceName
+	Instance   fractal.InstanceID
+	Definition *schema.Definition
+}
+
+// fakeNode is the fake Fractal nodes of the printers. It records which
+// printers have a node, the interface instances the bridge registered on each
+// and the state reports the bridge sent.
 type fakeNode struct {
 	mu        sync.Mutex
-	instances []fractalnode.Instance
+	instances []placed
 	handles   map[string]*fakeHandle
 	owners    map[string]fractalnode.Owner
 	reports   []report
+	// running has the printers whose node runs, and left every printer whose
+	// node the bridge stopped, in order.
+	running map[string]*oneNode
+	left    []string
+	// refuse makes Node fail for every printer.
+	refuse error
+	// revoked means the server revoked the node of every printer.
+	revoked bool
 	// beforeReport runs once, inside the next Report, before the report is
 	// stored.
 	beforeReport func()
@@ -234,42 +263,140 @@ func newNode() *fakeNode {
 	return &fakeNode{
 		handles: make(map[string]*fakeHandle),
 		owners:  make(map[string]fractalnode.Owner),
+		running: make(map[string]*oneNode),
 	}
+}
+
+// Node starts the node of one printer and returns what registers on it.
+func (n *fakeNode) Node(_ context.Context, device string) (bridge.Registrar, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.refuse != nil {
+		return nil, n.refuse
+	}
+
+	if runs, ok := n.running[device]; ok {
+		return runs, nil
+	}
+
+	n.running[device] = &oneNode{all: n, device: device}
+
+	return n.running[device], nil
+}
+
+// replace ends the node of one printer behind the back of the bridge, as a
+// node whose transport stopped does. The next Node call for that printer gets
+// a new node, with nothing registered on it.
+func (n *fakeNode) replace(device string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	delete(n.running, device)
+	n.forget(device)
+}
+
+// forget drops what was registered on the node of one printer. The caller
+// holds n.mu.
+func (n *fakeNode) forget(device string) {
+	n.instances = slices.DeleteFunc(n.instances, func(one placed) bool { return one.device == device })
+
+	for held := range n.owners {
+		if strings.HasPrefix(held, device+"|") {
+			delete(n.owners, held)
+		}
+	}
+}
+
+// Admitted reports whether the server still admits the nodes of its printers.
+func (n *fakeNode) Admitted(string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return !n.revoked
+}
+
+func (n *fakeNode) revoke(revoked bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.revoked = revoked
+}
+
+// Leave stops the node of one printer. What was registered on it is gone.
+func (n *fakeNode) Leave(device string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if _, runs := n.running[device]; !runs {
+		return
+	}
+
+	delete(n.running, device)
+	n.left = append(n.left, device)
+	n.forget(device)
+}
+
+// nodes returns the printers whose node runs, sorted.
+func (n *fakeNode) nodes() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(n.running))
+}
+
+// oneNode is the node of one printer.
+type oneNode struct {
+	all    *fakeNode
+	device string
 }
 
 // Register records one interface instance and returns a handle that records
 // every report.
-func (n *fakeNode) Register(inst fractalnode.Instance) (bridge.Reporter, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
+func (o *oneNode) Register(inst fractalnode.Instance) (bridge.Reporter, error) {
+	o.all.mu.Lock()
+	defer o.all.mu.Unlock()
 
-	n.instances = append(n.instances, inst)
-	n.owners[key(inst.Name, inst.Instance)] = inst.Owner
+	o.all.instances = append(o.all.instances, placed{
+		device: o.device, Name: inst.Name, Instance: inst.Instance, Definition: inst.Definition,
+	})
+	o.all.owners[key(o.device, inst.Name, inst.Instance)] = inst.Owner
 
-	handle := &fakeHandle{node: n, iface: inst.Name, instance: inst.Instance}
-	n.handles[key(inst.Name, inst.Instance)] = handle
+	handle := &fakeHandle{node: o.all, device: o.device, iface: inst.Name, instance: inst.Instance}
+	o.all.handles[key(o.device, inst.Name, inst.Instance)] = handle
 
 	return handle, nil
 }
 
-// owner returns the Owner the bridge registered for one interface instance, so
-// a test can call Snapshot, Desire and Invoke as the Fractal node does.
+// owner returns the Owner the bridge registered for one interface instance of
+// printerOne, so a test can call Snapshot, Desire and Invoke as the Fractal
+// node does.
 func (n *fakeNode) owner(t *testing.T, name fractal.InterfaceName, id fractal.InstanceID) fractalnode.Owner {
+	t.Helper()
+
+	return n.ownerOf(t, printerOne, name, id)
+}
+
+// ownerOf returns the Owner of one interface instance on the node of one
+// printer.
+func (n *fakeNode) ownerOf(
+	t *testing.T, device string, name fractal.InterfaceName, id fractal.InstanceID,
+) fractalnode.Owner {
 	t.Helper()
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	held, ok := n.owners[key(name, id)]
+	held, ok := n.owners[key(device, name, id)]
 	if !ok {
-		t.Fatalf("no owner is registered for %s/%s", name, id)
+		t.Fatalf("no owner is registered for %s/%s on the node of %s", name, id, device)
 	}
 
 	return held
 }
 
 // definition returns the interface definition the bridge registered for one
-// interface instance.
+// interface instance of printerOne.
 func (n *fakeNode) definition(
 	t *testing.T, name fractal.InterfaceName, id fractal.InstanceID,
 ) *schema.Definition {
@@ -279,7 +406,7 @@ func (n *fakeNode) definition(
 	defer n.mu.Unlock()
 
 	for _, inst := range n.instances {
-		if inst.Name == name && inst.Instance == id {
+		if inst.device == printerOne && inst.Name == name && inst.Instance == id {
 			return inst.Definition
 		}
 	}
@@ -297,7 +424,8 @@ func (n *fakeNode) seen() []report {
 	return append([]report(nil), n.reports...)
 }
 
-// seenOf returns the reports of one interface of one device, in order.
+// seenOf returns the reports of one interface instance of printerOne, in
+// order.
 func (n *fakeNode) seenOf(name fractal.InterfaceName, id fractal.InstanceID) []report {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -305,7 +433,7 @@ func (n *fakeNode) seenOf(name fractal.InterfaceName, id fractal.InstanceID) []r
 	var out []report
 
 	for _, held := range n.reports {
-		if held.iface == name && held.instance == id {
+		if held.device == printerOne && held.iface == name && held.instance == id {
 			out = append(out, held)
 		}
 	}
@@ -317,6 +445,7 @@ func (n *fakeNode) seenOf(name fractal.InterfaceName, id fractal.InstanceID) []r
 // a copy of the report in the fakeNode.
 type fakeHandle struct {
 	node     *fakeNode
+	device   string
 	iface    fractal.InterfaceName
 	instance fractal.InstanceID
 }
@@ -340,14 +469,15 @@ func (h *fakeHandle) Report(_ context.Context, props fractal.Props, at fractal.T
 	defer h.node.mu.Unlock()
 
 	h.node.reports = append(h.node.reports,
-		report{iface: h.iface, instance: h.instance, props: kept, at: at})
+		report{device: h.device, iface: h.iface, instance: h.instance, props: kept, at: at})
 
 	return nil
 }
 
-// key returns the map key of one interface instance.
-func key(name fractal.InterfaceName, id fractal.InstanceID) string {
-	return string(name) + "/" + string(id)
+// key returns the map key of one interface instance on the node of one
+// printer.
+func key(device string, name fractal.InterfaceName, id fractal.InstanceID) string {
+	return device + "|" + string(name) + "/" + string(id)
 }
 
 // printer returns one device record as the host returns it, with the given

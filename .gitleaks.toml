@@ -20,6 +20,10 @@ regexes = [
   '''^pcl_9f3b21c7ae4d05e8b6f14a72c3d09e5b$''',
   # the authentik container scripts/check-oidc-providers.sh starts
   '''^pcl-authentik-fixture-token$''',
+  # the demo password of extensions/prusaslicer2-connector/scripts/check.sh
+  '''^prusaslicer2-connector-gate$''',
+  # the demo password of extensions/prusaslicer3-connector/scripts/check.sh
+  '''^prusaslicer3-connector-gate$''',
 ]
 
 [[allowlists]]
@@ -30,8 +34,16 @@ regexes = [
   '''^x3JJHMbDL1EzLkh9GBhXDw==$''',
   # the placeholder printer token of prusa-xbuddy-websocket-protocol.md
   '''^1234567890abcdef1234567890abcdef12345678$''',
-  # the idempotency key of the OpenAPI example, copied into every generated file
+  # the idempotency key of the OpenAPI example, copied into every generated file,
+  # and the part of it generic-api-key captures when gitleaks splits a file there
   '''^01K4C9YF2PS9V4YQF1N5KGH8ZB$''',
+  '''^01K4C9YF2PS9V4YQF1$''',
+  # the app pairing access_token of the OpenAPI example (examplescredentials.go),
+  # copied into every generated file, the part of it generic-api-key captures,
+  # and its header segment on a line of its own
+  '''^eyJhbGciOiJub25lIiwia2lkIjoicGNsIiwidHlwIjoiSldUIn0\.eyJzdWIiOiJ1c2VyOmFsaWNlIiwiaWF0IjoxNzg3NzM1NjQ1LCJleHAiOjE3OTU1MTE2NDUsImlzcyI6InBydXNhLWNvbm5lY3QiLCJqdGkiOiI3S3AybVE5eEx3NG5SdDh2QmMzelllIn0\.pcl_7Kp2mQ9xLw4nRt8vBc3zYe_0000000000000000000000000000000000000000000_000000$''',
+  '''^eyJhbGciOiJub25lIiwia2lkIjoicGNsIiwidHlwIjoiSldUIn0\.eyJzdWIiOiJ1c2VyOmFsaWNlIiwiaWF0IjoxNzg3NzM1NjQ$''',
+  '''^eyJhbGciOiJub25lIiwia2lkIjoicGNsIiwidHlwIjoiSldUIn0\.$''',
 ]
 
 [[allowlists]]

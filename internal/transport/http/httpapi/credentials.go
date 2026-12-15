@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -120,6 +119,9 @@ type IssuedCredential struct {
 	APICredential
 
 	Token string
+	// AccessToken is Token in the JWT shape of ADR-20261112-nay. Only a
+	// collected app pairing carries it.
+	AccessToken string
 }
 
 // credentialBody is the create body.
@@ -128,7 +130,7 @@ type credentialBody struct {
 	// Subject is optional and defaults to the caller. Naming somebody else
 	// takes the identity-administration grant.
 	Subject   string     `json:"subject,omitempty"    doc:"The principal it speaks for, in tuple spelling: user:<id> or service_account:<id>. Empty means the caller."                         maxLength:"128"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"When this server stops accepting it. Empty takes ninety days. The latest allowed is 365 days away."`
+	ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"When this server stops accepting it. Empty takes ninety days. At most 365 days away. Up to five minutes past is taken as 365 days."`
 	Scopes    []string   `json:"scopes,omitempty"     doc:"What it may use of the principal's grants: read, operate, administer. Each allows what the one before it allows. Empty takes read."                 nullable:"false" enum:"read,operate,administer" maxItems:"3"`
 }
 
@@ -217,7 +219,8 @@ func registerCreateCredential(api huma.API, cfg Config) {
 			"principal, with the same grants. A mint takes a sign-in, which is a session or a Prusa " +
 			"Account token that a pairing names a person with. An api credential cannot mint another " +
 			"one, and neither can a token paired to a service account. The " +
-			"expiry is at most 365 days away. Your own takes no grant beyond being signed in. One " +
+			"expiry is at most 365 days away, and one up to five minutes past that is taken as " +
+			"365 days. Your own takes no grant beyond being signed in. One " +
 			"for another person or for a service account takes configure_resource on the auth " +
 			"resource kind, which is what administering this server's identity means in the graph. " +
 			"The scopes limit what the credential may use of the principal's grants: read observes, " +
@@ -248,7 +251,7 @@ func registerCreateCredential(api huma.API, cfg Config) {
 		// check and the save leaves the row refused.
 		fence, err := cfg.Credentials.Fence(ctx, subject.String(), minter.String(), root)
 		if err != nil {
-			return nil, credentialFault(err, "read the credential generations")
+			return nil, serverFault(err, "read the credential generations")
 		}
 
 		if !cfg.Credentials.SignedIn(requestFrom(ctx)) {
@@ -272,7 +275,7 @@ func registerCreateCredential(api huma.API, cfg Config) {
 
 		issued, err := cfg.Credentials.Issue(ctx, spec)
 		if err != nil {
-			return nil, credentialFault(err, "mint the credential")
+			return nil, serverFault(err, "mint the credential")
 		}
 
 		return &createCredentialOutput{Status: http.StatusCreated, Body: createdCredentialOf(issued)}, nil
@@ -299,7 +302,7 @@ func registerListCredentials(api huma.API, cfg Config) {
 
 		items, err := cfg.Credentials.List(ctx, subject.String())
 		if err != nil {
-			return nil, credentialFault(err, "list the credentials")
+			return nil, serverFault(err, "list the credentials")
 		}
 
 		out := &listCredentialsOutput{}
@@ -339,7 +342,7 @@ func registerRevokeCredential(api huma.API, cfg Config) {
 
 		held, err := cfg.Credentials.Get(ctx, in.Credential)
 		if err != nil {
-			return nil, credentialFault(err, "find the credential")
+			return nil, serverFault(err, "find the credential")
 		}
 
 		// Revoking another credential is administering access, so a
@@ -356,7 +359,7 @@ func registerRevokeCredential(api huma.API, cfg Config) {
 		}
 
 		if err = cfg.Credentials.Revoke(ctx, in.Credential); err != nil {
-			return nil, credentialFault(err, "revoke the credential")
+			return nil, serverFault(err, "revoke the credential")
 		}
 
 		return &revokeCredentialOutput{Status: http.StatusNoContent}, nil
@@ -405,18 +408,6 @@ func credentialSubject(ctx context.Context, cfg Config, spelling string) (authz.
 // token.
 func holdsAPICredentials(typ authz.Type) bool {
 	return typ == authz.TypeUser || typ == authz.TypeServiceAccount
-}
-
-// credentialFault keeps a refusal the implementation raised and turns anything
-// else into the server's own failure. A credential store that could not be
-// written is not the caller's mistake, and reporting it as one sends them
-// looking at what they typed.
-func credentialFault(err error, doing string) error {
-	if raised, ok := errors.AsType[*fault.Fault](err); ok {
-		return raised
-	}
-
-	return httpfault.Unexpected(doing)
 }
 
 // noCredentials is the credential minter of a server wired without one. It

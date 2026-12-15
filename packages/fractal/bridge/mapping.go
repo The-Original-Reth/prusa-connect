@@ -22,12 +22,10 @@ var mappingFile []byte
 // mappingVersion is the version of the file format ParseMapping reads.
 const mappingVersion = 1
 
-// The placeholders of mapping.json. InstanceID replaces devicePlaceholder with
-// the device's name and numberPlaceholder with the number of a head or a
-// slot. A state path of an interface with one instance per head or slot names
-// that tool with toolPlaceholder.
+// The placeholders of mapping.json. InstanceID replaces numberPlaceholder with
+// the number of a head or a slot. A state path of an interface with one
+// instance per head or slot names that tool with toolPlaceholder.
 const (
-	devicePlaceholder = "{device}"
 	numberPlaceholder = "{number}"
 	toolPlaceholder   = "{tool}"
 )
@@ -77,8 +75,8 @@ var (
 	// not be null. The bridge reports an absent property as null, so it cannot
 	// serve that interface.
 	ErrAbsentNotNullable = errors.New("a property this server does not provide is declared as never null")
-	// ErrBadInstance means an instance template has no "{device}"
-	// placeholder, or names "{number}" exactly when "per" names no tools.
+	// ErrBadInstance means an instance template is not an Interface Instance
+	// ID, or names "{number}" exactly when "per" names no tools.
 	ErrBadInstance = errors.New("the instance template does not produce an instance id")
 	// ErrBadParam means an argument names a parameter position that the method
 	// does not have.
@@ -504,8 +502,8 @@ func newValueTable(name string, declared enumDoc) *valueTable {
 }
 
 // readInterface builds an InterfaceMap from one interface of the file. It
-// refuses an interface the registry does not have, a template with no
-// "{device}", and a property or a method that has two rows.
+// refuses an interface the registry does not have, a template that gives no
+// instance id, and a property or a method that has two rows.
 func (m *Mapping) readInterface(registry *schema.Registry, doc interfaceDoc) (*InterfaceMap, error) {
 	name := fractal.InterfaceName(doc.Interface)
 
@@ -633,16 +631,19 @@ func (m *Mapping) readProperty(
 	return mapped, nil
 }
 
-// checkInstance refuses an instance template with no "{device}", and one
-// that names "{number}" when "per" names no tools or the other way round.
+// checkInstance refuses an instance template that names "{number}" when "per"
+// names no tools or the other way round, and one that gives no Interface
+// Instance ID. A printer's node holds one printer, so a template names no
+// device.
 func checkInstance(name fractal.InterfaceName, doc interfaceDoc) error {
-	if !strings.Contains(doc.Instance, devicePlaceholder) {
-		return fmt.Errorf("%w: %s carries %q, which names no device", ErrBadInstance, name, doc.Instance)
-	}
-
 	known := doc.Per == "" || doc.Per == perHead || doc.Per == perSlot
 	if !known || strings.Contains(doc.Instance, numberPlaceholder) != (doc.Per != "") {
 		return fmt.Errorf("%w: %s carries %q for one instance per %q", ErrBadInstance, name, doc.Instance, doc.Per)
+	}
+
+	first := fractal.InstanceID(strings.ReplaceAll(doc.Instance, numberPlaceholder, "1"))
+	if err := first.Validate(); err != nil {
+		return fmt.Errorf("%w: %s carries %q: %w", ErrBadInstance, name, doc.Instance, err)
 	}
 
 	return nil
@@ -873,43 +874,11 @@ func (m *Mapping) WatchesPath(path string) bool {
 	return ok || isToolPath(path)
 }
 
-// InstanceID returns the Interface Instance ID of this interface for one
-// device: the instance template with the device's own name for the network in
-// it, and the number of the head or the slot, counted from 1, for an
-// interface with one instance per head or slot. InstanceName says how the
-// device's name is worked out.
-func (i *InterfaceMap) InstanceID(device string, number int) fractal.InstanceID {
-	name, _ := InstanceName(device)
-	id := strings.ReplaceAll(i.instance, devicePlaceholder, name)
-
-	return fractal.InstanceID(strings.ReplaceAll(id, numberPlaceholder, strconv.Itoa(number)))
-}
-
-// InstanceName is the device's name on the Fractal network, worked out from
-// the identifier this server gave it.
-//
-// An Interface Instance ID follows the Identifier grammar of fractal.md, which
-// is letters, digits and underscores. A device here is identified by a UUID,
-// and a UUID has hyphens, so the hyphens are removed: the 32 hexadecimal
-// characters that are left are inside the length the grammar allows. An
-// identifier that already follows the grammar is returned unchanged.
-//
-// It returns false for an identifier that is not a name on the network even
-// without its hyphens. The bridge then shows that device to nobody.
-//
-// The same identifier always gives the same name, and the bridge refuses a
-// second device whose identifier gives a name a first device already took.
-func InstanceName(device string) (string, bool) {
-	if fractal.InstanceID(device).Validate() == nil {
-		return device, true
-	}
-
-	stripped := strings.ReplaceAll(device, "-", "")
-	if fractal.InstanceID(stripped).Validate() != nil {
-		return "", false
-	}
-
-	return stripped, true
+// InstanceID returns the Interface Instance ID of this interface on the node
+// of a printer: the instance template, with the number of the head or the
+// slot, counted from 1, for an interface with one instance per head or slot.
+func (i *InterfaceMap) InstanceID(number int) fractal.InstanceID {
+	return fractal.InstanceID(strings.ReplaceAll(i.instance, numberPlaceholder, strconv.Itoa(number)))
 }
 
 // Property returns the row of one property by its name.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -355,7 +356,7 @@ func TestAPassingStorageFailureNeverReadsAsAnAbsentFile(t *testing.T) {
 // countingStorages is the storage plane with a tally of the two reads a module
 // makes of one file, so a test can say which one a chunked read took.
 type countingStorages struct {
-	httpapi.Storages
+	moduleStores
 
 	stats   atomic.Int64
 	extents atomic.Int64
@@ -366,7 +367,7 @@ func (c *countingStorages) Stat(
 ) (httpapi.StorageEntry, error) {
 	c.stats.Add(1)
 
-	return c.Storages.Stat(ctx, principal, storage, path)
+	return c.moduleStores.Stat(ctx, principal, storage, path)
 }
 
 func (c *countingStorages) FileExtent(
@@ -374,7 +375,7 @@ func (c *countingStorages) FileExtent(
 ) (httpapi.FileExtent, error) {
 	c.extents.Add(1)
 
-	return c.Storages.FileExtent(ctx, principal, storage, path)
+	return c.moduleStores.FileExtent(ctx, principal, storage, path)
 }
 
 // A module walking a file asks for its length on every piece and never for the
@@ -388,7 +389,7 @@ func TestAChunkedReadNeverAsksForTheFilesDescription(t *testing.T) {
 	require.NoError(t, graph.Write(t.Context(),
 		tuple(t, authz.TypeResourceKind, "storage", authz.RelViewer, readingModule)))
 
-	counted := &countingStorages{Storages: files.stores}
+	counted := &countingStorages{moduleStores: files.stores}
 	files.stores = counted
 
 	var offset int64
@@ -441,6 +442,24 @@ func TestAModuleWritesOnlyWhatItWasGranted(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(5), written.Size)
 	require.Equal(t, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", written.SHA256)
+}
+
+// A module's write replaces the file that is there and reads no content,
+// because the SDK contract says a write replaces and gives no other error.
+func TestAModuleWriteReplacesAndIsNotChecked(t *testing.T) {
+	t.Parallel()
+
+	files, graph := storageForModule(t, authz.ActionWriteStorage, authz.ActionReadStorage)
+	require.NoError(t, graph.Write(t.Context(),
+		tuple(t, authz.TypeResourceKind, "storage", authz.RelOperator, readingModule)))
+
+	_, err := files.Write(t.Context(),
+		storageapi.WriteParams{Storage: "bench", Path: "part.gcode", Size: int64(len(junk()))}, bytes.NewReader(junk()))
+	require.NoError(t, err)
+
+	chunk, err := files.Read(t.Context(), storageapi.ReadParams{Storage: "bench", Path: "part.gcode"})
+	require.NoError(t, err)
+	require.Equal(t, junk(), chunk.Data)
 }
 
 // A body that fails partway publishes nothing, so the file that was there
@@ -558,4 +577,109 @@ func TestAModuleCannotListOutsideTheStorage(t *testing.T) {
 
 	_, err := files.List(t.Context(), storageapi.ListParams{Storage: "shelf"})
 	require.ErrorIs(t, err, storageapi.ErrNoFile)
+}
+
+// writingModule is storageForModule with write_storage granted, over a data
+// directory holding print/copy.gcode, and the storage's root.
+func writingModule(t *testing.T) (moduleStorage, string) {
+	t.Helper()
+
+	root := t.TempDir()
+	files, graph := storageOver(t, root, authz.ActionWriteStorage)
+	require.NoError(t, graph.Write(t.Context(),
+		tuple(t, authz.TypeResourceKind, "storage", authz.RelOperator, readingModule)))
+
+	files.data = dataHolding(t)
+
+	return files, root
+}
+
+// A move publishes the file of the print folder in the storage and deletes it
+// from the folder. The rest of the data directory stays.
+func TestAModuleMovesAFileOfItsPrintFolderIntoAStorage(t *testing.T) {
+	t.Parallel()
+
+	files, root := writingModule(t)
+
+	written, err := files.Move(t.Context(),
+		storageapi.MoveParams{Source: "copy.gcode", Storage: "bench", Path: "kept/copy.gcode"})
+	require.NoError(t, err)
+	require.Equal(t, storageapi.Written{
+		Path: "kept/copy.gcode", Size: 4,
+		SHA256: "8080cd1d636d28b227689516fdadfd2aaed94e57b113db13523a38b51d0d09e9",
+	}, written)
+
+	moved, err := os.ReadFile(filepath.Join(root, "kept", "copy.gcode"))
+	require.NoError(t, err)
+	require.Equal(t, "G28\n", string(moved))
+	require.NoFileExists(t, filepath.Join(files.data, "print", "copy.gcode"))
+	require.FileExists(t, filepath.Join(files.data, "outside.gcode"))
+}
+
+// A move takes write_storage as a write does, and one that is refused, or that
+// the storage refuses, leaves the source where it was.
+func TestAMoveThatFailsLeavesTheSource(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		files  func(t *testing.T) moduleStorage
+		params storageapi.MoveParams
+		want   error
+	}{
+		"outside the ceiling": {
+			files: func(t *testing.T) moduleStorage {
+				t.Helper()
+
+				files, _ := storageForModule(t, authz.ActionReadStorage)
+				files.data = dataHolding(t)
+
+				return files
+			},
+			params: storageapi.MoveParams{Source: "copy.gcode", Storage: "bench", Path: "copy.gcode"},
+			want:   storageapi.ErrDenied,
+		},
+		"into the folder of temporary copies": {
+			files: func(t *testing.T) moduleStorage {
+				t.Helper()
+
+				files, _ := writingModule(t)
+
+				return files
+			},
+			params: storageapi.MoveParams{Source: "copy.gcode", Storage: "bench", Path: ".pcl-incoming/copy.gcode"},
+			want:   storageapi.ErrNoFile,
+		},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			files := c.files(t)
+
+			_, err := files.Move(t.Context(), c.params)
+			require.ErrorIs(t, err, c.want)
+			require.FileExists(t, filepath.Join(files.data, "print", "copy.gcode"))
+		})
+	}
+}
+
+// A move reads the print folder and nothing beside it, and a module with no
+// data directory has no folder to move from.
+func TestAMoveTakesOnlyAFileOfThePrintFolder(t *testing.T) {
+	t.Parallel()
+
+	files, root := writingModule(t)
+
+	_, err := files.Move(t.Context(),
+		storageapi.MoveParams{Source: "../outside.gcode", Storage: "bench", Path: "outside.gcode"})
+	require.ErrorIs(t, err, storageapi.ErrNoFile)
+	require.FileExists(t, filepath.Join(files.data, "outside.gcode"))
+	require.NoFileExists(t, filepath.Join(root, "outside.gcode"))
+
+	files.data = ""
+
+	_, err = files.Move(t.Context(),
+		storageapi.MoveParams{Source: "copy.gcode", Storage: "bench", Path: "copy.gcode"})
+	require.ErrorIs(t, err, storageapi.ErrDenied)
 }

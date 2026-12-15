@@ -11,13 +11,15 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
+	"github.com/prusa3d/prusa-connect/internal/kernel/certfile"
 	"github.com/prusa3d/prusa-connect/sdk/connectorapi"
 )
 
-// firmwareCipherSuite is the one suite xBuddy firmware offers. It is written
+// firmwareCipherSuites are the suites xBuddy firmware offers. A printer offers
+// exactly one of them: older firmware AES-128-GCM, newer firmware
+// ChaCha20-Poly1305. Newer firmware is built without AES-GCM. They are written
 // here rather than left to Go's defaults because Go's default TLS 1.2 list is a
 // library decision that has changed before and answers to nobody's firmware,
 // and because a listener offering more than the printer speaks is a listener
@@ -25,7 +27,12 @@ import (
 //
 // See docs/src/content/docs/prusa-xbuddy-websocket-protocol.md, "TLS behavior
 // in firmware".
-const firmwareCipherSuite = tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+func firmwareCipherSuites() []uint16 {
+	return []uint16{
+		tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	}
+}
 
 // defaultHandshake bounds a printer's TLS handshake on this dialect's own
 // socket. Go takes the handshake budget from the smallest of the server read
@@ -52,12 +59,10 @@ const certificatePoll = time.Second
 // listener, with its own certificate and its own timeouts.
 //
 // It is separate from the host's own listener because the two answer different
-// clients and cannot be satisfied at once. A printer verifies against one
-// certificate loaded from a USB stick and speaks TLS 1.2 with a single ECDSA
-// cipher suite; a browser verifies against its own trust store and should be
-// held to TLS 1.3. One socket serving both means the printer's floor becomes
-// everybody's floor, and the whole API answers on whatever network the printers
-// are on.
+// clients. A printer verifies one CA certificate loaded from a USB stick and
+// speaks TLS 1.2 with a single ECDSA cipher suite. A browser verifies against
+// its own trust store. One socket would present one certificate to both, and
+// would answer the whole API on whatever network the printers are on.
 //
 // An empty address is the default and asks for no second socket: the host's own
 // listener carries the device wires as well.
@@ -178,15 +183,15 @@ func validAddr(addr string) error {
 
 // firmwareTLS is the profile the device socket serves, or nil for plain HTTP.
 //
-// TLS 1.2 is both floor and ceiling and the suite list is one entry, because
-// that is what the firmware in the field enforces. Raising the floor gives a
-// listener no printer in the field can reach; leaving the ceiling off gives one
-// whose advertised profile is not the profile it serves, because Go ignores
-// CipherSuites under TLS 1.3 and a 1.3-capable client walks straight past the
-// pin. This socket serves the device wires to one client whose profile is
-// frozen in shipped firmware, so a ceiling costs nothing that dials it, and
-// anything that is not a printer belongs on the host's own listener at its own
-// floor.
+// TLS 1.2 is both floor and ceiling and the suite list is the two entries of
+// firmwareCipherSuites, because the firmware in the field enforces that.
+// Raising the floor gives a listener no printer in the field can reach; leaving
+// the ceiling off gives one whose advertised profile is not the profile it
+// serves, because Go ignores CipherSuites under TLS 1.3 and a 1.3-capable
+// client walks straight past the list. This socket serves the device wires to
+// one client whose profile is frozen in shipped firmware, so a ceiling costs
+// nothing that dials it, and anything that is not a printer belongs on the
+// host's own listener at its own floor.
 func firmwareTLS(cfg ListenerTLS, log *slog.Logger) (*tls.Config, error) {
 	if !cfg.enabled() {
 		return nil, nil //nolint:nilnil // no certificate is not an error: it is plain HTTP.
@@ -206,165 +211,55 @@ func firmwareTLS(cfg ListenerTLS, log *slog.Logger) (*tls.Config, error) {
 	// filling both would serve the certificate read at startup to every
 	// printer that dials by address and sends no name.
 	return &tls.Config{ //nolint:gosec // xBuddy firmware speaks TLS 1.2 and nothing else.
-		GetCertificate:     source.present,
+		GetCertificate:     source.GetCertificate,
 		MinVersion:         tls.VersionTLS12,
 		MaxVersion:         tls.VersionTLS12,
-		CipherSuites:       []uint16{firmwareCipherSuite},
+		CipherSuites:       firmwareCipherSuites(),
 		GetConfigForClient: reportUnanswerableHellos(log, cfg, source),
 	}, nil
 }
 
-// certificateSource holds the keypair this listener presents and reads it again
-// when a file behind it changes.
+// newCertificateSource reads the keypair a listener starts with, refusing the
+// same certificates parseListener refused before a port is bound, and reads it
+// again when a file behind it changes.
 //
 // A deployment mounts the keypair from a secret that something outside the
-// process rotates, and the file is replaced under a running server. Reading
-// once at start meant a rotated certificate reached the process only through a
-// restart, and a restart drops every printer's connection to pick up a file the
-// process can read itself.
-type certificateSource struct {
-	cfg ListenerTLS
-	log *slog.Logger
-
-	// mu guards the fields below. A handshake reads them and a handshake is
-	// what replaces them, so the read and the re-read are the same critical
-	// section. No file is touched while it is held, because a mount that has
-	// stopped answering would then hold up every printer dialing in rather
-	// than the one handshake that went looking.
-	mu     sync.Mutex
-	looked time.Time
-	stamp  time.Time
-	pair   tls.Certificate
-	leaf   *x509.Certificate
-}
-
-// newCertificateSource reads the keypair a listener starts with, and refuses
-// the same certificates parseListener refused before a port is bound.
-func newCertificateSource(cfg ListenerTLS, log *slog.Logger) (*certificateSource, error) {
-	source := &certificateSource{cfg: cfg, log: log, stamp: newestChange(cfg)}
-	if err := source.read(); err != nil {
-		return nil, err
-	}
-
-	return source, nil
-}
-
-// present is the certificate a ClientHello is answered with.
-func (s *certificateSource) present(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	pair, _ := s.current()
-
-	return &pair, nil
-}
-
-// current is the keypair to present now, read again first when either file
-// behind it has changed since the last look.
+// process rotates, and the file is replaced under a running server. A restart
+// to pick it up would drop every printer's connection.
 //
-// A file that cannot be read is not a reason to stop presenting the keypair
-// already held: the process refused to start without one, and the printers
-// still verify what it holds. So a stat that fails and a read that fails both
-// leave the working keypair in place, and the listener carries on.
-func (s *certificateSource) current() (tls.Certificate, *x509.Certificate) {
-	if !s.lookDue() {
-		return s.held()
-	}
+// connectorapi.Spec carries no context, so the load at startup starts from an
+// empty one. A reload gets the context of the handshake that caused it.
+func newCertificateSource(cfg ListenerTLS, log *slog.Logger) (*certfile.Keypair, error) {
+	return certfile.New(context.Background(), certfile.Options{
+		Certificate: cfg.Certificate,
+		Key:         cfg.Key,
+		Poll:        certificatePoll,
+		Load: func(ctx context.Context) (tls.Certificate, *x509.Certificate, error) {
+			pair, leaf, err := loadKeypair(cfg)
+			if err != nil {
+				return tls.Certificate{}, nil, err
+			}
 
-	stamp := newestChange(s.cfg)
+			if err = refuseCertificateFirmwareRejects(cfg, leaf, time.Now()); err != nil {
+				return tls.Certificate{}, nil, err
+			}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+			report(ctx, log, cfg, leaf)
 
-	if stamp.IsZero() || !stamp.After(s.stamp) {
-		return s.pair, s.leaf
-	}
+			return pair, leaf, nil
+		},
+		Refused: func(ctx context.Context, err error) {
+			if log == nil {
+				return
+			}
 
-	// Recorded whether or not the read below succeeds, so a replacement no
-	// printer could verify is reported once and not once per handshake. It
-	// covers both files, so a rotation that lands the certificate first and
-	// the key a moment later is read again when the key arrives, rather than
-	// held at the mismatch the first read found.
-	s.stamp = stamp
-
-	if err := s.read(); err != nil && s.log != nil {
-		s.log.WarnContext(context.Background(),
-			"the certificate file changed and the listener kept the one it had, so every printer "+
-				"still verifies the previous certificate",
-			"certificate", s.cfg.Certificate,
-			"reason", err.Error())
-	}
-
-	return s.pair, s.leaf
-}
-
-// lookDue reports whether certificatePoll has passed since the files were last
-// looked at, and records the look when it has.
-func (s *certificateSource) lookDue() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := time.Now()
-	if now.Sub(s.looked) < certificatePoll {
-		return false
-	}
-
-	s.looked = now
-
-	return true
-}
-
-// held is the keypair already read, for a handshake with no reason to look at
-// the files.
-func (s *certificateSource) held() (tls.Certificate, *x509.Certificate) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.pair, s.leaf
-}
-
-// read replaces the held keypair with what is on disk now.
-//
-// A failed read returns before the keypair is assigned, and that is what leaves
-// the working one in place.
-//
-// The caller holds s.mu, or is the constructor, where nothing else has the
-// value yet.
-func (s *certificateSource) read() error {
-	pair, leaf, err := loadKeypair(s.cfg)
-	if err != nil {
-		return err
-	}
-
-	if err = refuseCertificateFirmwareRejects(s.cfg, leaf, time.Now()); err != nil {
-		return err
-	}
-
-	s.pair, s.leaf = pair, leaf
-
-	report(s.log, s.cfg, leaf)
-
-	return nil
-}
-
-// newestChange is the later of the two files' modification times, or the zero
-// time when either cannot be read at all.
-//
-// Both are watched because a rotation is two writes. A certificate that lands
-// ahead of its key parses as a pair that does not match, and the key's own
-// arrival is then the only thing left to say the pair is worth reading again.
-func newestChange(cfg ListenerTLS) time.Time {
-	var newest time.Time
-
-	for _, path := range []string{cfg.Certificate, cfg.Key} {
-		info, err := os.Stat(path)
-		if err != nil {
-			return time.Time{}
-		}
-
-		if info.ModTime().After(newest) {
-			newest = info.ModTime()
-		}
-	}
-
-	return newest
+			log.WarnContext(ctx,
+				"the certificate file changed and the listener kept the one it had, so every printer "+
+					"still verifies the previous certificate",
+				"certificate", cfg.Certificate,
+				"reason", err.Error())
+		},
+	})
 }
 
 // loadKeypair reads both halves and parses the leaf a client is shown.
@@ -415,21 +310,20 @@ func loadKeypair(cfg ListenerTLS) (tls.Certificate, *x509.Certificate, error) {
 // refuseCertificateFirmwareRejects stops a certificate every printer would
 // refuse, before a port is bound.
 //
-// The firmware offers one cipher suite,
-// TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, so an RSA certificate cannot
-// complete a handshake with it however well formed it is. It also verifies the
-// dates, so a listener holding an expired leaf serves every printer a refusal
-// while the process reports itself healthy, and that is the only failure this
-// socket has where nothing looks wrong anywhere.
+// Every cipher suite the firmware offers signs with ECDSA, so an RSA
+// certificate cannot complete a handshake with it however well formed it is.
+// The firmware also verifies the dates, so a listener holding an expired leaf
+// serves every printer a refusal while the process reports itself healthy, and
+// that is the only failure this socket has where nothing looks wrong anywhere.
 //
 // The clock is named in the refusal because a machine with no battery-backed
 // clock is the other way to reach it, and on that machine the certificate is
 // fine and the reading is not.
 func refuseCertificateFirmwareRejects(cfg ListenerTLS, leaf *x509.Certificate, now time.Time) error {
 	if _, ecdsaKey := leaf.PublicKey.(*ecdsa.PublicKey); !ecdsaKey {
-		return fmt.Errorf("%w: listener.tls.certificate is %q, whose public key is %T. xBuddy "+
-			"firmware offers one cipher suite, TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, so only an "+
-			"ECDSA certificate can complete a handshake with it",
+		return fmt.Errorf("%w: listener.tls.certificate is %q, whose public key is %T. Every "+
+			"cipher suite xBuddy firmware offers signs with ECDSA, so only an ECDSA certificate can "+
+			"complete a handshake with it",
 			ErrInvalidConfig, cfg.Certificate, leaf.PublicKey)
 	}
 
@@ -455,18 +349,16 @@ func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 // report writes the one startup line an operator reads the socket's profile
 // off, and the two warnings that name a certificate which is valid today and
 // will not serve every printer.
-func report(log *slog.Logger, cfg ListenerTLS, leaf *x509.Certificate) {
+func report(ctx context.Context, log *slog.Logger, cfg ListenerTLS, leaf *x509.Certificate) {
 	if log == nil {
 		return
 	}
-
-	ctx := context.Background()
 
 	log.InfoContext(ctx, "the device listener serves TLS",
 		"certificate", cfg.Certificate,
 		"min_version", "1.2",
 		"max_version", "1.2",
-		"cipher_suite", tls.CipherSuiteName(firmwareCipherSuite),
+		"cipher_suites", cipherSuiteNames(firmwareCipherSuites()),
 		"dns_names", leaf.DNSNames,
 		"ip_addresses", addresses(leaf.IPAddresses),
 		"not_after", leaf.NotAfter.Format(time.DateOnly),
@@ -477,6 +369,16 @@ func report(log *slog.Logger, cfg ListenerTLS, leaf *x509.Certificate) {
 
 	warnAboutAddressNames(ctx, log, cfg, leaf)
 	warnAboutExpiry(ctx, log, cfg, leaf)
+}
+
+// cipherSuiteNames spells suites the way the documentation and openssl do.
+func cipherSuiteNames(suites []uint16) []string {
+	names := make([]string, 0, len(suites))
+	for _, suite := range suites {
+		names = append(names, tls.CipherSuiteName(suite))
+	}
+
+	return names
 }
 
 // warnAboutExpiry says at startup when a certificate is inside the last stretch
@@ -541,14 +443,14 @@ func warnAboutAddressNames(
 // Config will be used"). It observes and refuses nothing, because what the
 // printer will accept is the printer's verdict and not this listener's.
 func reportUnanswerableHellos(
-	log *slog.Logger, cfg ListenerTLS, source *certificateSource,
+	log *slog.Logger, cfg ListenerTLS, source *certfile.Keypair,
 ) func(*tls.ClientHelloInfo) (*tls.Config, error) {
 	if log == nil {
 		return nil
 	}
 
 	return func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		pair, leaf := source.current()
+		pair, leaf := source.Current(hello.Context())
 
 		if err := hello.SupportsCertificate(&pair); err != nil {
 			log.WarnContext(hello.Context(),

@@ -46,6 +46,7 @@
     "previous_firmware",
     "printer_model",
     "provider",
+    "read_only",
     "reason",
     "relation",
     "requires",
@@ -265,6 +266,18 @@
       ]
     },
     {
+      "code": "core.auth/CROSS_ORIGIN_REFUSED",
+      "status": 403,
+      "summary": "A page on another origin sent a write",
+      "action": "Send it from a page this server serves, or add the page's origin under Settings, allowed origins. A client that is not a browser sends no Origin header and is not refused.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "method",
+        "path"
+      ]
+    },
+    {
       "code": "core.auth/DECLARATION_REFUSED",
       "status": 400,
       "summary": "The extension may not declare a permission on that object",
@@ -312,6 +325,17 @@
       "retryable": true,
       "redacted": true,
       "params": []
+    },
+    {
+      "code": "core.auth/HOST_REFUSED",
+      "status": 403,
+      "summary": "This server serves no request with no credential to a name it does not know",
+      "action": "Open the server by its IP address, then add this name under Settings, Server, Network, such as http://printers.example:8080. It can also go under core.api.allowed_origins in the configuration file. Until then the server refuses every client sent to this name, a browser or not, because a web page could have pointed the name at it.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "name"
+      ]
     },
     {
       "code": "core.auth/INVALID_DEVICE_NAME",
@@ -404,7 +428,7 @@
       "code": "core.auth/LOGIN_REFUSED",
       "status": 401,
       "summary": "The username or password is wrong",
-      "action": "Type the username and the password again. An administrator sets a new password for an account whose password nobody has.",
+      "action": "Type the username and the password again. If you forgot the password, ask an administrator to set a new one.",
       "retryable": false,
       "redacted": true,
       "params": []
@@ -416,6 +440,49 @@
       "action": "Nothing the caller can do. Quote the trace id when reporting it.",
       "retryable": false,
       "redacted": true,
+      "params": []
+    },
+    {
+      "code": "core.auth/MODULE_GRANT_TOO_WIDE",
+      "status": 422,
+      "summary": "A module may not be given that role",
+      "action": "Give the module operator on each printer it should act on. Manager or owner on a printer, manager on a resource kind and a dangerous verb are not written for a module.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "object",
+        "relation",
+        "name",
+        "subject"
+      ]
+    },
+    {
+      "code": "core.auth/MODULE_SERVICE_WORKER_REFUSED",
+      "status": 403,
+      "summary": "A module's address does not serve a service worker",
+      "action": "Register no service worker from a module's address. Draw the module's page in its bundle, which the app loads as a script.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "path"
+      ]
+    },
+    {
+      "code": "core.auth/PAGE_SESSION_LIMITED",
+      "status": 429,
+      "summary": "This app opened too many page sessions from this address",
+      "action": "Wait ten minutes, then open the page again.",
+      "retryable": true,
+      "redacted": false,
+      "params": []
+    },
+    {
+      "code": "core.auth/PAGE_SESSION_REFUSED",
+      "status": 403,
+      "summary": "Only an app pairing credential opens a page session",
+      "action": "Send the credential an app collected through the app pairing as Authorization: Bearer. A session, a credential a person minted and a page session open none, and a cookie is never read here.",
+      "retryable": false,
+      "redacted": false,
       "params": []
     },
     {
@@ -565,6 +632,24 @@
       ]
     },
     {
+      "code": "core.internal/MODULE_STORAGE_FULL",
+      "status": 507,
+      "summary": "The disk that holds the module's data has no room for the request body",
+      "action": "Send a smaller body, or ask the operator to free space on the server's disk and then send it again.",
+      "retryable": true,
+      "redacted": false,
+      "params": []
+    },
+    {
+      "code": "core.internal/MODULE_UPLOADS_BUSY",
+      "status": 503,
+      "summary": "The module is receiving as many large bodies at once as the server allows it",
+      "action": "Wait for the number of seconds in Retry-After and send the body again.",
+      "retryable": true,
+      "redacted": false,
+      "params": []
+    },
+    {
       "code": "core.internal/RESOURCE_BREAKER_OPEN",
       "status": 503,
       "summary": "The resource is failing and its circuit breaker is open",
@@ -611,6 +696,18 @@
         "resource",
         "requires",
         "serves"
+      ]
+    },
+    {
+      "code": "core.internal/RESOURCE_HEADER_NOT_GRANTED",
+      "status": 500,
+      "summary": "The module cannot work without a request header this server did not grant it, so it was not started",
+      "action": "Grant the header named here in service.request_headers of the instance, or install the module again with approve.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "resource",
+        "header"
       ]
     },
     {
@@ -966,8 +1063,8 @@
     {
       "code": "core.printer/COMMAND_UNANSWERED",
       "status": 409,
-      "summary": "The printer lost its connection before it answered the command",
-      "action": "The command reached the printer, so it may have been carried out. Read the printer's state when it connects again and decide from that, rather than sending the command a second time. This server does not resend it for you.",
+      "summary": "The printer gave no usable answer to the command",
+      "action": "The command reached the printer, so it may have been carried out. Read the printer's state once the server can read it again and decide from that, rather than sending the command a second time. This server does not resend it for you.",
       "retryable": false,
       "redacted": false,
       "params": [
@@ -1006,7 +1103,8 @@
       "redacted": false,
       "params": [
         "device_id",
-        "path"
+        "path",
+        "read_only"
       ]
     },
     {
@@ -1397,7 +1495,7 @@
       "code": "core.resource/MARKETPLACE_DISABLED",
       "status": 409,
       "summary": "The marketplace is switched off on this server",
-      "action": "Switch the marketplace on again in the Extensions settings, or install the release from a path or an address in from. Modules already installed from it keep running.",
+      "action": "Switch the marketplace on again in the Extensions settings, or install the release from the local index. Modules already installed from it keep running.",
       "retryable": false,
       "redacted": false,
       "params": [
@@ -1408,7 +1506,7 @@
       "code": "core.resource/MARKETPLACE_UNREACHABLE",
       "status": 502,
       "summary": "The marketplace did not answer, so this server cannot say what it offers",
-      "action": "Try again in a moment. If it keeps failing, check that core.marketplace.url is right and that this server reaches it, or install the release from a path or an address in from.",
+      "action": "Try again in a moment. If it keeps failing, check that core.marketplace.url is right and that this server reaches it, or install the release from the local index.",
       "retryable": true,
       "redacted": false,
       "params": [
@@ -1487,10 +1585,22 @@
       ]
     },
     {
+      "code": "core.resource/MODULE_DOWNGRADE_REFUSED",
+      "status": 409,
+      "summary": "The release is older than the one installed",
+      "action": "Install a release that is not older than the installed one, or send allow_downgrade to replace the module with the older release.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "name",
+        "version"
+      ]
+    },
+    {
       "code": "core.resource/MODULE_DOWNLOAD_FAILED",
       "status": 502,
       "summary": "This server could not download the release",
-      "action": "Try again in a moment. If it keeps failing, the release's address is not one this server downloads from: it answered with an error, or it leads to this machine or the local network. Install the release from a path on this server instead.",
+      "action": "Try again in a moment. If it keeps failing, the release's address is not one this server downloads from: it answered with an error, or it leads to this machine or the local network. The operator can list the release in index.json in the modules directory by a path on this server, or run prusa-connect module add -from with that path.",
       "retryable": true,
       "redacted": false,
       "params": [
@@ -1582,6 +1692,18 @@
       ]
     },
     {
+      "code": "core.resource/MODULE_SOURCE_AMBIGUOUS",
+      "status": 409,
+      "summary": "The local index lists this release more than once with different sources",
+      "action": "Edit index.json in the modules directory so the module and version appear once, or with the same source and sha256 each time.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "name",
+        "version"
+      ]
+    },
+    {
       "code": "core.resource/MODULE_UPDATE_ROLLED_BACK",
       "status": 409,
       "summary": "The new release did not start, so the release it replaced runs again",
@@ -1594,6 +1716,15 @@
         "declared",
         "reason"
       ]
+    },
+    {
+      "code": "core.resource/RELEASE_SOURCE_UNAVAILABLE",
+      "status": 502,
+      "summary": "The server could not read the releases from GitHub",
+      "action": "Try again in a moment. If it keeps failing, check that this server can reach github.com and that core.upgrade.release_repository, when set, names a repository that exists.",
+      "retryable": true,
+      "redacted": false,
+      "params": []
     },
     {
       "code": "core.resource/SAFE_MODE",
@@ -1668,6 +1799,18 @@
       ]
     },
     {
+      "code": "core.storage/FILE_NAME_TAKEN",
+      "status": 409,
+      "summary": "A file of that name is already in the storage",
+      "action": "Ask the person whether to replace the file. If they agree, send the same request again with replace set to true. Otherwise use another name.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "storage_id",
+        "path"
+      ]
+    },
+    {
       "code": "core.storage/FILE_NOT_FOUND",
       "status": 404,
       "summary": "The storage holds no file of that name",
@@ -1680,10 +1823,34 @@
       ]
     },
     {
+      "code": "core.storage/FOLDER_NAME_TAKEN",
+      "status": 409,
+      "summary": "A folder holds that name, or a folder is moved onto a file",
+      "action": "Use another name. A folder is never replaced and never replaces a file, so sending the request again with replace set to true gets the same answer.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "storage_id",
+        "path"
+      ]
+    },
+    {
       "code": "core.storage/INVALID_PATH",
       "status": 400,
       "summary": "The request names a path this storage will not accept",
       "action": "Send a path relative to the storage root, with no .. segment and no drive or leading separator.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "storage_id",
+        "path"
+      ]
+    },
+    {
+      "code": "core.storage/NOT_A_PRINT_FILE",
+      "status": 400,
+      "summary": "The file is not a print file",
+      "action": "Upload G-code or binary G-code. A file with a print extension must start like one: binary G-code, or text with a G-code comment or command in its first 4 KiB.",
       "retryable": false,
       "redacted": false,
       "params": [
@@ -1887,6 +2054,15 @@
       ]
     },
     {
+      "code": "core.validation/LENGTH_REQUIRED",
+      "status": 411,
+      "summary": "The upload does not state the file's length",
+      "action": "Send the file with a Content-Length header. A printer that takes the file straight from the request needs its length before the first byte.",
+      "retryable": false,
+      "redacted": false,
+      "params": []
+    },
+    {
       "code": "core.validation/METHOD_NOT_ALLOWED",
       "status": 405,
       "summary": "The path exists but publishes no operation for that method",
@@ -1901,7 +2077,7 @@
     {
       "code": "core.validation/MODULE_DIGEST_MISMATCH",
       "status": 400,
-      "summary": "The downloaded release is not the one the request or the marketplace names",
+      "summary": "The downloaded release is not the one this server's catalogue lists",
       "action": "The bytes fetched from the release's address hash to another SHA-256 than the one stated, so this server refused them before unpacking anything. Ask the marketplace for the module again, or check that the address and the digest belong together.",
       "retryable": false,
       "redacted": false,
@@ -1914,8 +2090,8 @@
     {
       "code": "core.validation/MODULE_NOT_OFFERED",
       "status": 400,
-      "summary": "The marketplace offers no such release for this server",
-      "action": "Read the module index again and install a version a row offers, or name the release's address in from. The marketplace lists only releases built for this server's platform and accepting its version.",
+      "summary": "No catalogue this server reads offers such a release for this server",
+      "action": "Read the module index again and install a version a row offers. The index file, core.modules_local and the marketplace are the only sources. The marketplace lists only releases built for this server's platform and accepting its version.",
       "retryable": false,
       "redacted": false,
       "params": [
@@ -1933,6 +2109,18 @@
       "params": [
         "resource",
         "mount"
+      ]
+    },
+    {
+      "code": "core.validation/MODULE_SOURCE_NOT_LISTED",
+      "status": 400,
+      "summary": "The release's address or digest is not one this server's catalogue names",
+      "action": "An install takes the address and the digest of a release from the local index, core.modules_local or the marketplace, and a request that names another one is refused. Leave from and sha256 out, or copy them from the module's row in the index.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "name",
+        "version"
       ]
     },
     {
@@ -2105,6 +2293,17 @@
       "redacted": false,
       "params": [
         "limit_streams"
+      ]
+    },
+    {
+      "code": "core.validation/UPLOAD_TOO_LARGE",
+      "status": 413,
+      "summary": "The file is larger than this server accepts",
+      "action": "Send a file of at most {limit_bytes}. An administrator sets the largest file with core.api.max_upload_size.",
+      "retryable": false,
+      "redacted": false,
+      "params": [
+        "limit_bytes"
       ]
     },
     {

@@ -31,9 +31,10 @@ func TestTheDefaultsInTheManifestAreTheDefaultsInTheCode(t *testing.T) {
 	declared := manifestOptions(t)
 
 	inCode := map[string]string{
-		"max_spools":    strconv.Itoa(settings.DefaultMaxSpools),
-		"catalogue_url": "https://github.com/OpenPrintTag/openprinttag-database/archive/refs/heads/main.zip",
-		"catalogue_ca":  "",
+		"max_spools":     strconv.Itoa(settings.DefaultMaxSpools),
+		"catalogue_url":  "https://github.com/OpenPrintTag/openprinttag-database/archive/refs/heads/main.zip",
+		"catalogue_ca":   "",
+		"catalogue_path": "",
 	}
 
 	if len(declared) != len(inCode) {

@@ -12,6 +12,7 @@
   import PopoverTitle from '../popover/popover-title.svelte';
   import PopoverTrigger from '../popover/popover-trigger.svelte';
   import Slider from '../slider/slider.svelte';
+  import { outOfRange } from './out-of-range';
   import type { ValueChoice, ValueEditorProps, ValuePreset } from './types';
 
   let {
@@ -55,6 +56,15 @@
     Math.min(max, min + Math.round((draft - min) / step) * step),
   );
   const listing = $derived(choices !== undefined && picked === undefined);
+  // A number input reports '' for anything it cannot read.
+  const typed = $derived(inputText === '' ? Number.NaN : Number(inputText));
+  // Set sends the draft only while the field shows it. An empty field, or a
+  // figure outside the range, is refused rather than lowered to the nearest
+  // end without a word.
+  const ready = $derived(typed >= min && typed <= max);
+  // Over until the field is left.
+  let typing = $state(false);
+  const refusal = $derived(outOfRange(typed, { min, max, unit }, typing));
 
   const nameFor = (who: string | undefined): string =>
     who === undefined
@@ -83,6 +93,7 @@
   const startFrom = (value: number): void => {
     draft = value;
     inputText = String(value);
+    typing = false;
     presetLabel = '';
   };
 
@@ -101,6 +112,7 @@
     const clamped = clamp(next);
     draft = clamped;
     inputText = String(clamped);
+    typing = false;
     presetLabel = '';
   };
 
@@ -135,7 +147,6 @@
             {...props}
             variant="ghost"
             size="icon-md"
-            class="size-11"
             label={triggerName}
             {disabled}
           >
@@ -227,6 +238,7 @@
               label={picked?.targetLabel ??
                 t('primitives.valueEditor.target', { unit })}
               control={Input}
+              {...refusal === undefined ? {} : { error: refusal }}
               controlProps={{
                 type: 'number',
                 inputmode: 'numeric',
@@ -238,19 +250,15 @@
                   event: Event & { currentTarget: HTMLInputElement },
                 ) => {
                   inputText = event.currentTarget.value;
+                  typing = true;
                   // A hand typed figure came from nobody.
                   presetLabel = '';
-                  const parsed = Number(event.currentTarget.value);
-                  // An empty or unreadable field leaves the draft alone rather.
-                  if (
-                    event.currentTarget.value !== '' &&
-                    !Number.isNaN(parsed)
-                  ) {
-                    draft = clamp(parsed);
-                  }
+                  if (ready) draft = typed;
                 },
                 onblur: () => {
-                  setDraftValue(draft);
+                  typing = false;
+                  // A refused figure stays as typed, with its error.
+                  if (ready) setDraftValue(draft);
                 },
               }}
             />
@@ -267,6 +275,7 @@
               </Button>
               <Button
                 size="sm"
+                disabled={!ready}
                 onclick={() => {
                   commit();
                 }}

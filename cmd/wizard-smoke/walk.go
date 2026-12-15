@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -201,7 +202,7 @@ func decision(code string, certs reply) map[string]any {
 		},
 		"storage": map[string]string{"root": "./storage"},
 		"history": map[string]string{"retention": "168h"},
-		"mqtt":    map[string]string{"url": "tcp://127.0.0.1:1883"},
+		"mqtt":    map[string]any{"url": "tcp://127.0.0.1:1883", "read_printers": true},
 		"printers": map[string]string{
 			"addr":        ":" + strconv.Itoa(printerPort),
 			"certificate": certs.str("printer_certificate"),
@@ -235,6 +236,10 @@ func afterConfirm(ctx context.Context, api *client, report *checks, webApp bool)
 		return err
 	}
 
+	if err = mqttGrant(ctx, api, report, secure); err != nil {
+		return err
+	}
+
 	if err = upload(ctx, api, report, secure); err != nil {
 		return err
 	}
@@ -255,6 +260,45 @@ func signIn(ctx context.Context, api *client, report *checks, secure, name strin
 	report.check(name, login.status >= 200 && login.status < 300, login.status)
 
 	return nil
+}
+
+// mqttGrant checks the permission the person gave the sink by ticking the box.
+// A sink holds nothing until it is granted, so without this grant it would
+// connect to the broker and send only that the server is online.
+func mqttGrant(ctx context.Context, api *client, report *checks, secure string) error {
+	grants, err := api.call(ctx, http.MethodGet, secure+"/api/v1/grants/org/local", nil, nil)
+	if err != nil {
+		return err
+	}
+
+	report.check("the MQTT sink may read every printer",
+		grants.status == http.StatusOK && grantsViewer(grants), grants.text())
+
+	return nil
+}
+
+// grantsViewer reports whether the listing holds the sink as the organization's
+// viewer. It reads the tuple, so another sink, or another relation, does not
+// pass for it.
+func grantsViewer(listing reply) bool {
+	var body struct {
+		Items []struct {
+			Relation string `json:"relation"`
+			Subject  string `json:"subject"`
+		} `json:"items"`
+	}
+
+	if json.Unmarshal(listing.raw, &body) != nil {
+		return false
+	}
+
+	for _, item := range body.Items {
+		if item.Relation == "viewer" && item.Subject == "sink:mqtt" {
+			return true
+		}
+	}
+
+	return false
 }
 
 func upload(ctx context.Context, api *client, report *checks, secure string) error {

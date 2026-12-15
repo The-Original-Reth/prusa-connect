@@ -210,7 +210,7 @@ ErrDifferentParent means the grant has another ParentIdentity than the saved Mem
 var ErrHasChildren = errors.New("a node that has nodes below it must not join under a different node")
 ```
 
-ErrHasChildren means this node has admitted at least one node below it, and the grant has another ParentIdentity than the saved Membership. Such a node must stay under the node that granted its Node Path.
+ErrHasChildren means this node has admitted at least one node below it, so it must not join under a node other than the one that granted its Node Path. For a root that is every node, because no node granted its path.
 
 ### `ErrUnusableGrant` {#fractal-join-errunusablegrant}
 
@@ -574,7 +574,7 @@ func (j *Joiner) Join(ctx context.Context) (Membership, error)
 
 Join sends the join request, with retries, until a grant arrives, a denial arrives that is not retried (a \*DenialError), or the context ends. An accepted grant is saved and its Membership returned. A refused grant returns Decision.Reason.
 
-A node that refused a grant must not retry. Every later Join returns that refusal and sends no request. One Join at a time sends a request.
+A node that refused a grant must not retry. Every later Join returns that refusal and sends no request. A node with nodes below it that never joined sends none either, and Join returns ErrHasChildren. One Join at a time sends a request.
 
 #### `Joiner.Renew` {#fractal-join-joiner-renew}
 
@@ -611,7 +611,8 @@ type JoinerConfig struct {
     Endpoint Endpoint
     // HasChildren reports whether this node has admitted at least one node
     // below it. Such a node refuses a grant from a node with a different
-    // identity than the one it joined before. Nil means it has admitted none.
+    // identity than the one it joined before. One that never joined asks
+    // nobody. Nil means it has admitted none.
     HasChildren func() bool
     // Credentials is a channel the application sends a new join credential
     // on. After CodeJoinUnauthorized the Joiner waits for a value and sends

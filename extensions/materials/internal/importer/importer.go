@@ -47,16 +47,36 @@ const (
 	ReasonStore Reason = "store"
 )
 
+// Step is what a run in flight is doing.
+type Step string
+
+const (
+	// StepDownload is the fetch of the ZIP over the network.
+	StepDownload Step = "download"
+	// StepRead is the reading of the ZIP.
+	StepRead Step = "read"
+	// StepStore is the writing of the catalogue to the database.
+	StepStore Step = "store"
+)
+
 type Status struct {
 	Phase             Phase
 	Reason            Reason
 	Started, Finished time.Time
 	Last              *stock.CatalogueMeta
 	Unchanged         bool
+	// Step, Done and Total describe the run in flight, and are zero when
+	// none is: Done of Total in the step's own unit, Total 0 when unknown.
+	Step        Step
+	Done, Total int64
 }
 
+// Report says how far the current step is: done of total, total 0 when it is
+// unknown. A fetch is always handed one.
+type Report func(done, total int64)
+
 // Fetch answers the catalogue ZIP.
-type Fetch func(ctx context.Context) (io.ReaderAt, int64, error)
+type Fetch func(ctx context.Context, report Report) (io.ReaderAt, int64, error)
 
 type Importer struct {
 	store *stock.Store
@@ -89,8 +109,9 @@ func (i *Importer) Close() {
 }
 
 // Start begins a run on its own goroutine, under the importer's life rather
-// than the request's.
-func (i *Importer) Start(fetch Fetch) error {
+// than the request's. first is the step the run starts at: StepDownload for
+// a download, StepRead for a file or an upload, which open at once.
+func (i *Importer) Start(fetch Fetch, first Step) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
@@ -102,7 +123,7 @@ func (i *Importer) Start(fetch Fetch) error {
 		return ErrRunning
 	}
 
-	i.status = Status{Phase: Running, Started: i.now(), Last: i.status.Last}
+	i.status = Status{Phase: Running, Started: i.now(), Last: i.status.Last, Step: first}
 
 	i.runs.Go(func() { i.run(fetch) })
 
@@ -133,6 +154,7 @@ func (i *Importer) run(fetch Fetch) {
 	defer i.mu.Unlock()
 
 	i.status.Finished = i.now()
+	i.status.Step, i.status.Done, i.status.Total = "", 0, 0
 
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "materials: the catalogue import failed at the %s step: %v\n", reason, err)
@@ -142,10 +164,38 @@ func (i *Importer) run(fetch Fetch) {
 	}
 
 	i.status.Phase, i.status.Reason, i.status.Unchanged, i.status.Last = Idle, "", unchanged, &meta
+
+	// A server with no screen shows the outcome of the import at start only here.
+	if unchanged {
+		fmt.Fprintf(os.Stderr, "materials: the catalogue is unchanged (%s), nothing imported\n", meta.LastModified)
+	} else {
+		fmt.Fprintf(
+			os.Stderr,
+			"materials: imported the catalogue of %s, %d materials\n",
+			meta.LastModified,
+			meta.Materials,
+		)
+	}
+}
+
+// step moves a run in flight to s, with nothing done yet.
+func (i *Importer) step(s Step) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	i.status.Step, i.status.Done, i.status.Total = s, 0, 0
+}
+
+// report is how far the current step is.
+func (i *Importer) report(done, total int64) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	i.status.Done, i.status.Total = done, total
 }
 
 func (i *Importer) load(ctx context.Context, fetch Fetch) (stock.CatalogueMeta, bool, Reason, error) {
-	r, size, err := fetch(ctx)
+	r, size, err := fetch(ctx, i.report)
 	if err != nil {
 		return stock.CatalogueMeta{}, false, ReasonDownload, err
 	}
@@ -155,12 +205,18 @@ func (i *Importer) load(ctx context.Context, fetch Fetch) (stock.CatalogueMeta, 
 		defer c.Close()
 	}
 
+	i.step(StepRead)
+
 	snap, err := opt.Read(r, size, opt.DefaultLimits)
 	if err != nil {
 		return stock.CatalogueMeta{}, false, ReasonCatalogue, err
 	}
 
-	meta, unchanged, err := i.store.ReplaceCatalogue(ctx, snap, i.now())
+	i.step(StepStore)
+
+	meta, unchanged, err := i.store.ReplaceCatalogue(ctx, snap, i.now(), func(done, total int) {
+		i.report(int64(done), int64(total))
+	})
 
 	return meta, unchanged, ReasonStore, err
 }

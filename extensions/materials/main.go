@@ -108,7 +108,7 @@ import (
 // manifest's, and the host holds the two to each other.
 const (
 	name    = "materials"
-	release = extension.Version("0.2.5")
+	release = extension.Version("0.3.6")
 )
 
 // Settings is what an operator writes under this instance's config block. The
@@ -122,6 +122,9 @@ type Settings struct {
 	CatalogueURL string `json:"catalogue_url"`
 	// CatalogueCA is a PEM file the download trusts beside the system roots.
 	CatalogueCA string `json:"catalogue_ca"`
+	// CataloguePath is a catalogue ZIP on the server's disk, imported at each
+	// start. While it is set, nothing else may load a catalogue.
+	CataloguePath string `json:"catalogue_path"`
 }
 
 // openAPI is the fragment describing the route, with every path relative to
@@ -251,6 +254,11 @@ func methods(live *settings.Live, opened *database, conn *wirerpc.Conn) wirerpc.
 					return wirerpc.Configured{}, fmt.Errorf("%w (the database is %s)", err, grants.Database)
 				}
 
+				// The install and every update grant the staged upload route. It
+				// is missing only when the config leaves it out of
+				// service.staged_routes.
+				_, uploads := grants.StagedMiB(http.MethodPost, "/catalogue/upload")
+
 				store := stock.New(db, grants.Database.Engine)
 				imports := importer.New(store, time.Now)
 				log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -267,7 +275,9 @@ func methods(live *settings.Live, opened *database, conn *wirerpc.Conn) wirerpc.
 					routes.New(
 						store,
 						imports,
-						fetch,
+						routes.Sources{
+							Download: fetch, DataDir: grants.Data, Uploads: uploads, Managed: sent.CataloguePath != "",
+						},
 						live,
 						follower,
 						deviceapi.NewClient(conn),
@@ -277,7 +287,19 @@ func methods(live *settings.Live, opened *database, conn *wirerpc.Conn) wirerpc.
 					notifier.Run,
 				)
 				// The swap waited for the old import, so a download left here is nobody's.
-				importer.Sweep(grants.Data)
+				importer.Sweep(grants.Data, sent.CataloguePath)
+
+				// The file the config names loads at each start. An unchanged
+				// catalogue writes nothing, and a missing file fails the import,
+				// not the start: the pane shows the failure.
+				if sent.CataloguePath != "" {
+					if err = imports.Start(
+						importer.File(sent.CataloguePath, downloadMax),
+						importer.StepRead,
+					); err != nil {
+						fmt.Fprintf(os.Stderr, "%s could not import %s: %v\n", name, sent.CataloguePath, err)
+					}
+				}
 
 				fmt.Fprintf(os.Stderr, "%s keeps its data in %s at schema version %d\n",
 					name, grants.Database, report.Version)

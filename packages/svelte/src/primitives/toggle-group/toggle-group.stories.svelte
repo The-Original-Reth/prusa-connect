@@ -60,6 +60,22 @@
   </div>
 </Story>
 
+<!-- `primary` is for a choice that sets the machine, such as a fan mode.
+     The default tone is for one that only changes what the page shows. -->
+<Story name="Primary Tone" asChild>
+  <ToggleGroup
+    type="single"
+    variant="outline"
+    tone="primary"
+    value="auto"
+    aria-label="Chamber fan"
+  >
+    <ToggleGroupItem value="off">Off</ToggleGroupItem>
+    <ToggleGroupItem value="auto">Auto</ToggleGroupItem>
+    <ToggleGroupItem value="manual">Manual</ToggleGroupItem>
+  </ToggleGroup>
+</Story>
+
 <Story
   name="Arrow Keys Move Focus And Space Selects For Single Type"
   tags={['!dev', '!autodocs']}
@@ -80,5 +96,19 @@
   <ToggleGroup type="multiple" value={['bold']} aria-label="Text formatting">
     <ToggleGroupItem value="bold">Bold</ToggleGroupItem>
     <ToggleGroupItem value="italic">Italic</ToggleGroupItem>
+  </ToggleGroup>
+</Story>
+
+<Story name="Field height" asChild>
+  <ToggleGroup
+    type="single"
+    size="field"
+    variant="outline"
+    value="jobs"
+    aria-label="Chart metric"
+  >
+    <ToggleGroupItem value="jobs">Jobs</ToggleGroupItem>
+    <ToggleGroupItem value="success">Success</ToggleGroupItem>
+    <ToggleGroupItem value="hours">Print hours</ToggleGroupItem>
   </ToggleGroup>
 </Story>

@@ -27,9 +27,9 @@ var Keys = map[string]config.Key{
 		Default: "`true`",
 	},
 	"resources.<kind>.<name>.hidden_contributions": {
-		Doc: "The places of the module's UI hidden from every viewer, as `<slot>/<id>`, such as " +
-			"`file_action/plan` or `pages/<path>`. A hidden page still opens by link. " +
-			"A dashboard card cannot be hidden.",
+		Doc: "The places of the module's UI hidden from every viewer, as `<slot>/<id>`. " +
+			"A hidden page still opens by link. " +
+			"Dashboard cards, settings tabs and Printer tab cards cannot be hidden.",
 		Default: "none",
 	},
 	"resources.<kind>.<name>.required": {
@@ -88,6 +88,18 @@ var Keys = map[string]config.Key{
 	"resources.<kind>.<name>.service.calls": {
 		Doc: "The namespaces of the other modules whose routes this module may call. A call in a " +
 			"person's name is held to that person's permissions. When absent, it may call none.",
+	},
+	"resources.<kind>.<name>.service.public_routes": {
+		Doc: "The routes anybody may call on this module without signing in, each a method and a path " +
+			"such as POST /hooks/announce/. When absent, there are none.",
+	},
+	"resources.<kind>.<name>.service.staged_routes": {
+		Doc: "The routes whose request body the server writes into the module's data directory, each with " +
+			"a method, a path and the largest body in MiB, from 1 to 4096.",
+	},
+	"resources.<kind>.<name>.service.request_headers": {
+		Doc: "The extra request headers the server passes to this module's routes, such as " +
+			"Print-After-Upload. A credential header such as Cookie is refused. When absent, there are none.",
 	},
 	"resources.<kind>.<name>.service.records_mib": {
 		Doc: "The room this module's records may take, in MiB, from 1 to 1024. When absent, the module " +
@@ -157,8 +169,8 @@ var Keys = map[string]config.Key{
 			"where it is empty.",
 	},
 	"resources.<kind>.<name>.module.requires": {
-		Doc: "The manifest's require: a capability, a constraint on the core, or another module with a " +
-			"constraint on its releases. Each is checked before a start.",
+		Doc: "The manifest's require, each checked before a start: a capability, a core range, another " +
+			"module with a range, or a request header the manifest marks required.",
 	},
 	"resources.<kind>.<name>.module.suggests": {
 		Doc: "The modules this module works better with, each with the reason, from the manifest's suggest. " +
@@ -195,6 +207,13 @@ var Keys = map[string]config.Key{
 		Doc: "The camera types the module offers, from its manifest's camera_types. A camera added as " +
 			"<namespace>/<name> runs on the generic camera, and the module feeds it its pictures.",
 	},
+	"resources.<kind>.<name>.module.driver.dialect": {
+		Doc: "A driver module's dialect from its manifest: what an endpoint needs and the states its " +
+			"printers report, in connectorapi.Dialect's JSON. The server never asks the process for it.",
+	},
+	"resources.<kind>.<name>.module.driver.baseline": {
+		Doc: "What the module's driver can do for any printer, as connectorapi.Set spells it in JSON.",
+	},
 	"resources.<kind>.<name>.module.options": {
 		Doc: "The settings the module declares, each with its type, its default and its description. " +
 			"A key in the config block replaces the default of that key alone.",
@@ -229,6 +248,27 @@ var Keys = map[string]config.Key{
 	"resources.<kind>.<name>.module.asked.calls": {
 		Doc: "The modules the manifest asked to call when the operator approved the install. An " +
 			"approved update leaves out each one the operator removed from the service block.",
+	},
+	"resources.<kind>.<name>.module.asked.public_routes": {
+		Doc: "The routes the manifest asked to serve without a caller when the operator approved the " +
+			"install. An approved update leaves out each one the operator removed from the service block.",
+	},
+	"resources.<kind>.<name>.module.asked.staged_routes": {
+		Doc: "The staged routes the manifest asked for when the operator approved the install. An " +
+			"approved update leaves out each one the operator removed from the service block.",
+	},
+	"resources.<kind>.<name>.module.asked.request_headers": {
+		Doc: "The request headers the manifest asked for when the operator approved the install. An " +
+			"approved update leaves out each one the operator removed from the service block.",
+	},
+	"resources.<kind>.<name>.module.asked.allowed_origins": {
+		Doc: "The browser origins the manifest asked the API to answer when the operator approved the " +
+			"install. An approved update leaves out each one the operator removed from the module block.",
+	},
+	"resources.<kind>.<name>.module.allowed_origins": {
+		Doc: "The browser origins this module adds to the ones the API answers while it is switched " +
+			"on, each an exact https origin. An approved install writes it.",
+		See: "using-the-api-from-a-page/",
 	},
 	"resources.<kind>.<name>.module.asked.listen": {
 		Doc: "The ports the manifest asked for when the operator approved the install. An approved " +

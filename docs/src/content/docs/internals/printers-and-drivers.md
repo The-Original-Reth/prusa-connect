@@ -77,7 +77,10 @@ sequenceDiagram
    reads the body and calls `registrar.begin` in
    `internal/connector/xbuddy/registration.go`. `issue` creates a code and a
    token with a random generator and stores the entry under the full
-   fingerprint. A printer that registers again gets the code it already has.
+   fingerprint. A printer that registers again before it has collected its
+   token gets the code it already has. After that, in mode `token` and `both`,
+   `registerAgainLocked` gives it a new code that an operator approves, and
+   the entry it holds keeps working until then.
 3. `handlePollRegistration` calls `complete`. An entry that nobody approved
    answers 202, and its code stops working after 24 hours.
 4. The operator calls `POST /api/v1/registrations/{code}/approve`.
@@ -175,16 +178,32 @@ sequenceDiagram
 4. `Session.pump` takes one command from the queue at a time. `deliver` waits
    in `waitLink` until a connection exists, so a command for a printer that is
    switched off waits for it. When the write fails, the printer never received
-   the frame, and `deliver` sends it on the next connection.
+   the frame, and `deliver` sends it on the next connection. `START_PRINT` is
+   the exception: it goes only on the connection that was up when it was asked
+   for. It is refused with `SESSION_ENDED` when the printer is away, when that
+   connection goes before the write, or when the write fails. It is never sent
+   on the next connection.
 5. `awaitAnswer` waits for the event with the same id. It also stops at the
    command deadline of 60 seconds, when the connection ends or when the session
    closes. The result is then `COMMAND_UNANSWERED`, and the driver never sends
-   the frame again, because the printer may have done the work. `RESET_PRINTER`
+   the frame again, because the printer may have done the work. An answer that
+   is not valid JSON ends the same way at once if it ends with the command id
+   and event name. The firmware writes those two last in every event.
+   `START_PRINT` waits for `start_print_deadline` instead, 120 seconds by
+   default. The firmware answers it only once it has taken the start and sends
+   nothing until then, so the connection stays open through that silence. `RESET_PRINTER`
    and `M999 R` reboot the printer, which drops the socket before it can
    answer, so for these two a connection that ends counts as success. A G-code
    command answered `ACCEPTED` is still running on the printer, which refuses
    every other command until it reports `FINISHED` or `FAILED`.
    `awaitRunning` holds the queue until then, for at most the same deadline.
+   `LOAD_FILAMENT`, `UNLOAD_FILAMENT` and `CHANGE_FILAMENT` are marked
+   `settlesOnFinish`: their `ACCEPTED` answers nothing, and the call waits for
+   `FINISHED`, `FAILED` or `REJECTED` for ten minutes or the command deadline,
+   whichever is longer.
+   The `ACCEPTED` closes the `lane.Started` mark the host put on the context.
+   `Command` then answers its HTTP caller pending with the command id, and the
+   settled frame is written when the load ends.
 6. `dispatchEvent` reads the command id first and calls `answer`. `resultOf`
    turns a `REJECTED` event into a result with `OK` false, a fault code and the
    printer's own reason. A `FAILED` event becomes an error. Every other event
@@ -250,13 +269,14 @@ folder names the module, and `make compose-build` builds a binary with it.
    printer sent. `dispatchTelemetry` and `dialogPayload` keep the
    `json.RawMessage`. Decoding a number into a Go float and encoding it again
    changes large integers and the number of decimals.
-3. `Session.report` never blocks. When the inbox of 64 patches is full, it
-   removes the oldest patch, counts it in `dropped` and adds the new one. A
-   blocking `report` stops the read goroutine, and then no command gets its
-   answer while the host is slow. The doc comment on `Session.State` in
-   `sdk/connectorapi` asks the same of every driver. Never wait for the host,
-   bound what waits, drop the oldest and count it. `connectorapi.CountsLink` is
-   how the host reads that count.
+3. `Session.report` never blocks. The inbox holds 64 patches for a printer
+   with one head and more for one with several (see `patchBacklogFor`). When
+   it is full, `report` removes the oldest patch, counts it in `dropped` and
+   adds the new one. A blocking `report` stops the read goroutine, and then no
+   command gets its answer while the host is slow. The doc comment on
+   `Session.State` in `sdk/connectorapi` asks the same of every driver. Never
+   wait for the host, bound what waits, drop the oldest and count it.
+   `connectorapi.CountsLink` is how the host reads that count.
 4. A dialog patch does not go through the inbox. Each path in `dialogPaths` has
    its own slot in `reserved`, a newer value replaces the one that waits, and
    `patchPump` sends the slots first. The printer sends the text of a dialog
@@ -332,8 +352,8 @@ the serial and the model.
 |---|---|---|
 | the registration table is full of approved entries | refuses the new registration with status 503 and `Retry-After` | log `the registration table is full` |
 | the token or the fingerprint is wrong | status 401 on the WebSocket path, status 403 on the auth path | nothing in the log |
-| the printer answers no ping for 60 seconds | `read` ends, `detach` keeps the session and its queue | event `presence changed`, `pcl_printer_up` |
-| the printer sends a frame the driver cannot read | drops the frame, keeps the connection, counts it | `link.refused_frames`, one warning for each connection |
+| the printer answers no ping for 60 seconds, or for the start deadline and 60 seconds more while a `START_PRINT` waits | `read` ends, `detach` keeps the session and its queue | event `presence changed`, `pcl_printer_up` |
+| the printer sends a frame the driver cannot read | drops and counts it, but lists a FILE_INFO without metadata. A frame with a command id answers it at once | `link.refused_frames`, one warning for each connection, `COMMAND_UNANSWERED` for the command |
 | the host reads patches too slowly | drops the oldest patch | `link.dropped_telemetry` |
 | the queue of a session is full | refuses the command | status 409, `COMMAND_QUEUE_FULL` |
 | the printer does not answer a command, or disconnects after the write | settles the command, never sends it again | `COMMAND_UNANSWERED`, record status `timed_out` or `failed`. A reset that drops the connection succeeds |

@@ -28,7 +28,10 @@
 // 33 of the 57 verbs never reach the socket under the name the capability
 // vocabulary gives them: twenty-one become G frames of gcode and twelve become a
 // single SET_VALUE. That mapping is in verbs.go, and it is the one thing a
-// driver generated from internal/printer/profile alone would get wrong.
+// driver generated from internal/printer/profile alone would get wrong. One
+// command can also travel in another form than its row: a chamber target of
+// 0 goes as M141 S0 when the printer reports IDLE, READY, STOPPED or FINISHED.
+// See chamberOffForm.
 package xbuddy
 
 import (
@@ -183,6 +186,11 @@ type Config struct {
 	// wrote 0s asked for a connector that answers every command before it is
 	// sent.
 	CommandDeadline string `json:"command_deadline,omitempty"`
+	// StartPrintDeadline is how long START_PRINT waits for the printer to
+	// answer it, read as CommandDeadline is. Empty takes
+	// DefaultStartPrintDeadline. A value under command_deadline takes
+	// command_deadline.
+	StartPrintDeadline string `json:"start_print_deadline,omitempty"`
 	// Listener is the device-facing socket this dialect asks the host for: its
 	// address, its certificate and its handshake budget. An absent block, which
 	// is the shipping default, asks for no socket, and printers then dial the
@@ -199,6 +207,7 @@ type Driver struct {
 	chunkCeiling    int
 	live            Liveness
 	commandDeadline time.Duration
+	startDeadline   time.Duration
 	listener        connectorapi.DeviceListener
 	log             *slog.Logger
 	upgrader        websocket.Upgrader
@@ -264,6 +273,11 @@ func New(spec connectorapi.Spec) (connectorapi.Driver, error) {
 		return nil, err
 	}
 
+	startDeadline, err := parsePositive("start_print_deadline", cfg.StartPrintDeadline, DefaultStartPrintDeadline)
+	if err != nil {
+		return nil, err
+	}
+
 	// The socket this dialect asks the host for, read and checked here rather
 	// than by the host: the certificate has to satisfy this firmware, and the
 	// dialect is the only thing that knows what this firmware accepts.
@@ -274,7 +288,7 @@ func New(spec connectorapi.Spec) (connectorapi.Driver, error) {
 
 	return NewDriver(mode, depth, grace, cfg.DefaultStorage, spec.Logger,
 		WithLiveness(live), WithMaxRegistrations(cfg.MaxRegistrations),
-		WithChunkWriteCeiling(ceiling), WithCommandDeadline(deadline),
+		WithChunkWriteCeiling(ceiling), WithCommandDeadline(deadline), WithStartPrintDeadline(startDeadline),
 		WithDeviceListener(listener)), nil
 }
 
@@ -355,6 +369,13 @@ func WithChunkWriteCeiling(ceiling int) Option {
 // every command it sent.
 func WithCommandDeadline(deadline time.Duration) Option {
 	return func(d *Driver) { d.commandDeadline = deadline }
+}
+
+// WithStartPrintDeadline bounds how long START_PRINT waits for the printer to
+// answer it. Zero takes DefaultStartPrintDeadline, and a value under the
+// command deadline takes the command deadline.
+func WithStartPrintDeadline(deadline time.Duration) Option {
+	return func(d *Driver) { d.startDeadline = deadline }
 }
 
 // WithMaxRegistrations bounds the registration table. Zero takes
@@ -451,7 +472,20 @@ var transferProfiles = sync.OnceValue(func() profile.Registry {
 // from configuration reaches no logger on its own and every line this package
 // writes goes nowhere. The host calls this once, before the handler is mounted
 // and before any printer can reach it, which is why the field needs no guard.
-func (d *Driver) UseLogger(log *slog.Logger) { d.log = log }
+//
+// A mode that checks no token is reported here, once, because an operator who
+// chose it reads the log and not this package. In such a mode the fingerprint
+// is all a caller presents, and the device listing shows it as unit_uid.
+func (d *Driver) UseLogger(log *slog.Logger) {
+	d.log = log
+
+	if log == nil || d.registrar.checksToken() {
+		return
+	}
+
+	log.Warn("this mode checks no token, so a caller that knows a printer's fingerprint connects as that printer; "+
+		"mode token and mode both check one", slog.String("mode", string(d.registrar.mode)))
+}
 
 // Baseline is what a caller may ask this driver for, on any printer. A profile
 // subtracts from it and nothing can add to it.
@@ -757,6 +791,7 @@ func (d *Driver) join(
 		grace:           d.grace,
 		live:            d.live,
 		commandDeadline: d.commandDeadline,
+		startDeadline:   d.startDeadline,
 		log:             d.log,
 		onClose:         func() { d.forget(fingerprint) },
 		onFirmware:      d.refilesFirmware(r, fingerprint),

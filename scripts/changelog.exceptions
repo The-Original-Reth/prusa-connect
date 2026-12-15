@@ -25,3 +25,4 @@ d014261fcc717e0faf0059359804045869f1fd33 no-trailer the message carries "Changel
 9fbee4b55ac9d9b163c30750d85c53bc7c7396ee no-trailer the message carries "Changelog: none" followed by a Co-Authored-By paragraph, and git reads only the last paragraph as trailers
 530829061b0ca57eec19535676021b075f326892 no-trailer the message carries "Changelog: A sink instance can now be a short expression instead of a c" followed by a Co-Authored-By paragraph, and git reads only the last paragraph as trailers
 1f44877b760494e6632f617ddf6e818b4f8e51c2 no-trailer the make docs-up entry was staged by eee19e71, which committed the changelog whole while the entry sat in the working tree
+c93572aab94d8d0c1253179f04e1e685961f41ec no-trailer the squash message ends with a paragraph that has no trailers, so git reads none, and the entry is staged in the same commit as docs/changes/20261123-124014-bridge-warning-only-on-bridge.md

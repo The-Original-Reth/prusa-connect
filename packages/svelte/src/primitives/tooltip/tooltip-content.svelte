@@ -24,16 +24,18 @@
     style="--radix-tooltip-content-transform-origin: var(--bits-tooltip-content-transform-origin);"
     {...rest}
   >
-    <!-- wrapperProps is what floating-ui positions, so it renders alongside props. -->
+    <!-- wrapperProps is what floating-ui positions, so it renders alongside props.
+         Its transform opens a stacking context, so the layer is set here: a
+         popover's wrapper sits at 50, and a tooltip names a control under it. -->
     {#snippet child({ props, wrapperProps })}
-      <div {...wrapperProps}>
+      <div {...wrapperProps} class="z-60">
         <div
           {...props}
           {id}
           role="tooltip"
           data-slot="tooltip-content"
           class={[
-            'z-50 w-fit origin-(--radix-tooltip-content-transform-origin) rounded-sm bg-foreground px-3 py-1.5 text-xs text-balance text-background data-[state=closed]:animate-scale-out data-[state=open]:animate-scale-in',
+            'z-50 w-fit origin-(--radix-tooltip-content-transform-origin) rounded-sm bg-foreground px-3 py-1.5 text-xs text-balance text-background state-open:animate-scale-in state-closed:animate-scale-out',
             className,
           ]}
         >

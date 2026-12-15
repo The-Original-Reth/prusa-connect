@@ -288,14 +288,15 @@ printer_at_hq() {
 until_true "hq reads a printer of workshop: its interfaces, its state and the temperature of its nozzle" \
 	printer_at_hq
 
-# The instance of a printer on the network is the identifier its own server
-# gave it with the hyphens removed, because an Interface Instance ID takes
-# none. This reads one back out of the listing hq just answered.
-INSTANCE=$(sed -n 's/.*"interface":"Printer1","instance":"\([^"]*\)".*/\1/p' "$WORK/last.json" |
+# A printer is a node of its own under the server that drives it, and its
+# Node ID is the identifier that server gave it. This reads one back out of
+# the listing hq just answered.
+PRINTER=$(tr '{' '\n' < "$WORK/last.json" |
+	sed -n 's/.*"node":"hq\/brno\/workshop\/\([^"]*\)","interface":"Printer1".*/\1/p' |
 	head -n 1)
 
-if [ -z "$INSTANCE" ]; then
-	fail "the interfaces of workshop at hq name no printer."
+if [ -z "$PRINTER" ]; then
+	fail "the nodes under workshop at hq name no printer."
 fi
 
 # 8. A command from hq is refused while the server above workshop holds no
@@ -307,7 +308,7 @@ CODE_NOT_ALLOWED='"code":8209'
 
 beep() {
 	curl -fsS -X POST -b "$WORK/hq.jar" \
-		"http://127.0.0.1:$HQ_PORT$MOUNT/nodes/hq/brno/workshop/interfaces/Printer1/$INSTANCE/methods/Beep" \
+		"http://127.0.0.1:$HQ_PORT$MOUNT/nodes/hq/brno/workshop/$PRINTER/interfaces/Printer1/1/methods/Beep" \
 		-H 'content-type: application/json' -d '[]' > "$WORK/last.json"
 }
 
@@ -320,20 +321,16 @@ refused_without_a_grant() {
 until_true "a command sent from hq is refused, because node:brno holds no grant on that printer of workshop" \
 	refused_without_a_grant
 
-# The device identifier at workshop is the instance with its hyphens put back.
-# This reads workshop's own device listing rather than guessing where they go.
+# The Node ID of the printer is its device identifier at workshop. This reads
+# workshop's own device listing to check that the two are one printer.
 DEVICE=$(curl -fsS -b "$WORK/workshop.jar" "http://127.0.0.1:$WORKSHOP_PORT/api/v1/devices" |
 	tr ',' '\n' |
 	sed -n 's/.*"id":"\([0-9a-fA-F-]*\)".*/\1/p' |
-	while IFS= read -r id; do
-		if [ "$(echo "$id" | tr -d '-')" = "$INSTANCE" ]; then
-			echo "$id"
-			break
-		fi
-	done)
+	grep -x -F "$PRINTER" |
+	head -n 1)
 
 if [ -z "$DEVICE" ]; then
-	fail "workshop holds no printer under the instance $INSTANCE that hq named."
+	fail "workshop holds no printer under the identifier $PRINTER that hq named."
 fi
 
 grant workshop "$WORKSHOP_PORT" "/api/v1/grants/device/$DEVICE" \

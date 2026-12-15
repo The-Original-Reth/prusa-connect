@@ -194,12 +194,7 @@ func scanRegistration(rows interface{ Scan(...any) error }) (admission.Record, e
 
 // Save writes one registration, replacing the row already held for that code.
 func (r *Registrations) Save(ctx context.Context, record admission.Record) error {
-	_, err := r.db.ExecContext(ctx, r.q(upsertRegistrationSQL),
-		record.Connector, record.Code, record.Fingerprint, record.TokenHash,
-		record.Serial, record.Model, record.Firmware, record.Kind,
-		record.Approved, record.Endorsed, record.Completed,
-		record.AdmittedBy, nullableTime(record.AdmittedAt),
-		record.IssuedAt.UTC(), nullableTime(record.ExpiresAt), record.Seq)
+	_, err := r.db.ExecContext(ctx, r.q(upsertRegistrationSQL), registrationArgs(record)...)
 	if err != nil {
 		return fmt.Errorf("save the registration %s on %s: %w", record.Code, record.Connector, err)
 	}
@@ -217,6 +212,35 @@ func (r *Registrations) Save(ctx context.Context, record admission.Record) error
 	return nil
 }
 
+// Replace writes one registration and removes the row under replaced, in one
+// transaction.
+func (r *Registrations) Replace(ctx context.Context, replaced string, record admission.Record) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("replace the registration %s on %s: %w", replaced, record.Connector, err)
+	}
+
+	defer func() { _ = tx.Rollback() }() // a no-op after the commit below
+
+	if _, err = tx.ExecContext(ctx, r.q(deleteRegistrationSQL), record.Connector, replaced); err != nil {
+		return fmt.Errorf("replace the registration %s on %s: %w", replaced, record.Connector, err)
+	}
+
+	if _, err = tx.ExecContext(ctx, r.q(upsertRegistrationSQL), registrationArgs(record)...); err != nil {
+		return fmt.Errorf("replace the registration %s with %s on %s: %w",
+			replaced, record.Code, record.Connector, err)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("replace the registration %s on %s: %w", replaced, record.Connector, err)
+	}
+
+	r.forget(record.Connector, replaced)
+	r.firstSight(record.Connector, record.Code)
+
+	return nil
+}
+
 // Forget removes one registration and every credential it held.
 func (r *Registrations) Forget(ctx context.Context, connector, code string) error {
 	if _, err := r.db.ExecContext(ctx, r.q(deleteRegistrationSQL), connector, code); err != nil {
@@ -226,6 +250,18 @@ func (r *Registrations) Forget(ctx context.Context, connector, code string) erro
 	r.forget(connector, code)
 
 	return nil
+}
+
+// registrationArgs is one row as the upsert takes it, in the order of
+// registrationColumns.
+func registrationArgs(record admission.Record) []any {
+	return []any{
+		record.Connector, record.Code, record.Fingerprint, record.TokenHash,
+		record.Serial, record.Model, record.Firmware, record.Kind,
+		record.Approved, record.Endorsed, record.Completed,
+		record.AdmittedBy, nullableTime(record.AdmittedAt),
+		record.IssuedAt.UTC(), nullableTime(record.ExpiresAt), record.Seq,
+	}
 }
 
 // nullableTime writes a zero instant as NULL, so a row nobody decided does not

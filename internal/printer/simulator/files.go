@@ -144,6 +144,92 @@ func (p *Printer) removeEntry(path string, folder bool) bool {
 	return true
 }
 
+// AddFileFromLink puts a file on the storage the way a PrusaLink upload does,
+// and volunteers the FILE_INFO the firmware sends for a file created there:
+// no command id, the short file name path (for example usb/PART~1.GCO) and the
+// long name. While no server is connected it changes nothing and reports false,
+// as it does for a file it cannot place.
+func (p *Printer) AddFileFromLink(file File) bool {
+	p.mu.Lock()
+	conn := p.conn
+	placed := conn != nil && p.plant(file)
+	p.mu.Unlock()
+
+	if !placed {
+		return false
+	}
+
+	data, found := p.fileInfoData(file.Path)
+	if !found {
+		return false
+	}
+
+	return p.send(conn, event{Event: eventFileInfo, State: p.State(), Data: data}) == nil
+}
+
+// DeleteFileFromLink deletes a file the way a PrusaLink delete does, and sends
+// the FILE_CHANGED the firmware sends then. old_path is the path as the delete
+// gave it, and since the file is gone its name is that path's last segment.
+// The USB drive's free space comes with it while one is in. While no server is
+// connected it changes nothing and reports false, as it does for a file it
+// cannot delete.
+func (p *Printer) DeleteFileFromLink(path string) bool {
+	return p.deleteFromLink(path, false)
+}
+
+// DeleteFolderFromLink is DeleteFileFromLink for a folder and everything in it.
+func (p *Printer) DeleteFolderFromLink(path string) bool {
+	return p.deleteFromLink(path, true)
+}
+
+func (p *Printer) deleteFromLink(path string, folder bool) bool {
+	p.mu.Lock()
+	conn := p.conn
+	p.mu.Unlock()
+
+	if conn == nil || !p.removeEntry(path, folder) {
+		return false
+	}
+
+	nodeType := nodePrintFile
+	if folder {
+		nodeType = nodeFolder
+	}
+
+	data := p.fileChangedData("old_path", path, map[string]any{"name": baseName(path), "type": nodeType})
+
+	return p.send(conn, event{Event: eventFileChanged, State: p.State(), Data: data}) == nil
+}
+
+// fileChangedData is the data of a FILE_CHANGED naming path under key, with
+// the USB drive's free space while one is in.
+func (p *Printer) fileChangedData(key, path string, file map[string]any) map[string]any {
+	data := map[string]any{key: path, "file": file}
+
+	p.mu.Lock()
+	for _, device := range p.storages {
+		if device.Mountpoint == "/usb" {
+			data["free_space"] = device.FreeSpace
+		}
+	}
+	p.mu.Unlock()
+
+	return data
+}
+
+// createdFolderData is the FILE_CHANGED the firmware answers CREATE_FOLDER
+// with: the new folder by its short file name path (for example /usb/NEWFOL~1)
+// and its long name.
+func (p *Printer) createdFolderData(path string) map[string]any {
+	p.mu.Lock()
+	path = p.resolveLocked(path)
+	p.mu.Unlock()
+
+	return p.fileChangedData("new_path", shortPath(path), map[string]any{
+		"name": baseName(path), "type": nodeFolder, "size": 0, "m_timestamp": defaultModified,
+	})
+}
+
 // holdsLocked reports whether the storage holds an entry at a path, by either
 // of its names and without regard to case, as FAT finds one. The caller holds
 // the lock.
@@ -184,12 +270,21 @@ func (p *Printer) fileInfoData(path string) (map[string]any, bool) {
 
 	data := nodeData(node)
 	data["path"] = shortPath(node.Path)
+	// The node itself carries no short name: only its path.
+	delete(data, "name")
 
 	if !node.Folder {
 		// The firmware reads the picture out of a print file only when it is
 		// asked about that one file, so a folder's children never carry it.
 		if isPrintFile(node.Path) {
 			data["preview"] = previewPicture()
+			// The slicer's headers come with the picture. The tree's files
+			// have no contents to read them out of, so each names the same
+			// print time, in the slicer's own spelling.
+			data["estimated printing time (normal mode)"] = "1h 15m 30s"
+			// Two labelled objects, passed on as text the way the firmware
+			// passes on a header it does not know.
+			data["objects_info"] = objectsInfo
 		}
 
 		return data, true
@@ -486,8 +581,8 @@ func normalisePath(path string) string {
 }
 
 func baseName(path string) string {
-	if index := strings.LastIndex(path, "/"); index >= 0 {
-		return path[index+1:]
+	if _, after, ok := strings.CutLast(path, "/"); ok {
+		return after
 	}
 
 	return path

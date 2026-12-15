@@ -1,5 +1,5 @@
 import type { SaveToStorageProps } from '../save-to-storage';
-import type { Component } from 'svelte';
+import type { Snippet } from 'svelte';
 
 import type {
   DeviceDetail,
@@ -61,8 +61,15 @@ export interface PrinterFilesPanelProps {
   device: Device;
   files: PrinterFilesSource;
   commands: PrinterFilesCommandPort;
-  /** Takes the files a reader drops or picks. */
-  onUpload?: ((files: File[], directory: string) => void) | undefined;
+  /**
+   * Takes the files a reader drops or picks, in one call. `directory` is the
+   * open folder. `directories`, when given, holds the folder of each file in
+   * the same order, for a file that belongs elsewhere, such as a firmware
+   * image at the top of the drive.
+   */
+  onUpload?:
+    | ((files: File[], directory: string, directories?: string[]) => void)
+    | undefined;
   /**
    * Why an upload cannot start, shown where the drop zone would be. Read only
    * while `onUpload` is absent.
@@ -89,18 +96,25 @@ export interface PrinterFilesPanelProps {
    * address whose request fails is drawn as the file's glyph.
    */
   thumbnailFor?: ((path: string) => string | undefined) | undefined;
+  /**
+   * The action menu of one file, drawn by the host so that a module's
+   * entries join the panel's own in one menu. It is handed the panel's items,
+   * which always hold at least Delete. A folder never reaches it. Absent, the
+   * panel draws its own menu.
+   */
+  fileActions?: Snippet<[PrinterFileEntry, Snippet]> | undefined;
 }
 
 /** What one row of the listing may ask of the panel that owns it. */
 export interface PrinterFileRowContext {
   nameOf(entry: PrinterFileEntry): string;
-  glyphOf(entry: PrinterFileEntry): Component;
   thumbnailOf(entry: PrinterFileEntry): string | undefined;
   printControl(entry: PrinterFileEntry): CommandControl | undefined;
   isFirmware(entry: PrinterFileEntry): boolean;
   isModel(entry: PrinterFileEntry): boolean;
   canFlash(entry: PrinterFileEntry): boolean;
-  canDelete(entry: PrinterFileEntry): boolean;
+  /** Never undefined: a Delete the printer refuses is drawn disabled with why. */
+  deleteControl(entry: PrinterFileEntry): CommandControl;
   shows(field: string): boolean;
   /** The ticked rows, keyed by path. */
   selection: Selection<string>;
@@ -113,6 +127,8 @@ export interface PrinterFileRowContext {
   onPrint(entry: PrinterFileEntry): void;
   onFlash(entry: PrinterFileEntry): void;
   onDelete(entry: PrinterFileEntry): void;
+  /** The host's menu of one file, as `PrinterFilesPanelProps.fileActions` says. */
+  fileActions?: Snippet<[PrinterFileEntry, Snippet]> | undefined;
 }
 
 /** One reason a set of files was not deleted, in the words of whoever refused. */

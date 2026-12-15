@@ -1,5 +1,6 @@
 <script module lang="ts">
   import { defineMeta } from '@storybook/addon-svelte-csf';
+  import { userEvent, within } from 'storybook/test';
 
   import { NOZZLE_PRESETS } from '../../test/nozzle-presets';
   import ValueEditor from './value-editor.svelte';
@@ -49,7 +50,21 @@
 
 <Story name="Closing Discards The Draft" tags={['!dev', '!autodocs']} />
 
-<Story name="An Out Of Range Figure Is Clamped" tags={['!dev', '!autodocs']} />
+<Story name="An Out Of Range Figure Is Refused" tags={['!dev', '!autodocs']} />
+
+<!-- A target over the ceiling: the field is marked, says the limit, and Set
+     waits. The surface is drawn outside the story's canvas. -->
+<Story
+  name="Opened On A Target Above The Range"
+  args={{ target: 320 }}
+  play={async ({ canvasElement }) => {
+    await userEvent.click(
+      within(canvasElement).getByRole('button', {
+        name: 'Set Tool 1 nozzle target',
+      }),
+    );
+  }}
+/>
 
 <Story
   name="Two Presets Sharing A Figure Light Only The One Pressed"

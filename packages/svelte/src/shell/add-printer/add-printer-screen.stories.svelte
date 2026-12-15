@@ -10,11 +10,22 @@
   });
 
   const connection = {
-    host: 'printers.local',
+    host: 'printers.example',
     port: 8080,
     tls: false,
-    wsUrl: 'ws://printers.local:8080/p/ws',
-    registerUrl: 'http://printers.local:8080/p/register',
+    wsUrl: 'ws://printers.example:8080/p/ws',
+    registerUrl: 'http://printers.example:8080/p/register',
+    reason: 'page' as const,
+  };
+
+  // A saved address that this server no longer holds, which the page is
+  // opened beside at an address it does hold.
+  const old = {
+    ...connection,
+    host: '192.168.1.50',
+    wsUrl: 'ws://192.168.1.50:8080/p/ws',
+    registerUrl: 'http://192.168.1.50:8080/p/register',
+    reason: 'saved' as const,
   };
 
   const pending: PendingPrinter[] = [
@@ -33,6 +44,16 @@
     },
   ];
 
+  // A printer the server already has, asking to join again.
+  const asking: PendingPrinter = {
+    code: 'K7QF2RXA9C',
+    fingerprint: 'a1b2c3d4e5f60718',
+    model: 'MK4S',
+    firmware: '6.5.1',
+    serial: 'CZPX4021X004XK12345',
+    replaces: { deviceId: 'd-1', name: 'Workshop MK4S' },
+  };
+
   const joined: JoinedPrinter[] = [
     {
       deviceId: 'd-1',
@@ -50,6 +71,7 @@
     joined: [],
     refused: undefined,
     onBegin: () => undefined,
+    onReplaceAddress: () => undefined,
     onApprove: () => undefined,
     onReject: () => undefined,
   };
@@ -82,6 +104,107 @@
   }}
 />
 
+<!-- Where the address in the file comes from. -->
+<Story
+  name="Address Saved In The Settings"
+  args={{
+    ...ports,
+    connection: { ...connection, reason: 'saved' },
+    addressHref: '/settings/server/network',
+  }}
+/>
+
+<Story
+  name="Address Set In The Configuration File"
+  args={{
+    ...ports,
+    connection: { ...connection, reason: 'saved', fixed: true },
+    addressHref: '/settings/server/network',
+  }}
+/>
+
+<Story
+  name="Address Found By The Server"
+  args={{
+    ...ports,
+    connection: { ...connection, host: '192.168.1.9', reason: 'detected' },
+    addressHref: '/settings/server/network',
+  }}
+/>
+
+<Story
+  name="Address Is A Local Name"
+  args={{
+    ...ports,
+    connection: { ...connection, host: 'printers.local', reason: 'saved' },
+    addressHref: '/settings/server/network',
+  }}
+/>
+
+<!-- A saved address the server no longer holds. -->
+<Story
+  name="Stale Address, Replace It"
+  args={{
+    ...ports,
+    connection: { ...old, stale: { replace: '192.168.1.9' } },
+    addressHref: '/settings/server/network',
+  }}
+/>
+
+<Story
+  name="Stale Address, Replacing"
+  args={{
+    ...ports,
+    connection: { ...old, stale: { replace: '192.168.1.9' } },
+    addressSaving: true,
+  }}
+/>
+
+<Story
+  name="Stale Address, Replacement Refused"
+  args={{
+    ...ports,
+    connection: { ...old, stale: { replace: '192.168.1.9' } },
+    addressError: { code: 'core.auth/ACCESS_DENIED', status: 403 },
+  }}
+/>
+
+<Story
+  name="Stale Address, Check It"
+  args={{
+    ...ports,
+    connection: { ...old, stale: { check: '192.168.1.9' } },
+    addressHref: '/settings/server/network',
+  }}
+/>
+
+<Story
+  name="Stale Address Over HTTPS"
+  args={{
+    ...ports,
+    connection: {
+      ...old,
+      tls: true,
+      wsUrl: 'wss://192.168.1.50:8080/p/ws',
+      registerUrl: 'https://192.168.1.50:8080/p/register',
+      stale: { replace: '192.168.1.9' },
+    },
+  }}
+/>
+
+<Story
+  name="Stale Address In The Configuration File"
+  args={{
+    ...ports,
+    connection: {
+      ...old,
+      fixed: true,
+      stale: { replace: '192.168.1.9' },
+    },
+    addressHref: '/settings/server/network',
+  }}
+/>
+
 <Story
   name="On The Printer"
   args={{ ...ports, connection, initialStep: 'printer' }}
@@ -95,6 +218,18 @@
 <Story
   name="Two Printers Asking"
   args={{ ...ports, connection, pending, initialStep: 'waiting' }}
+/>
+
+<!-- The server already has this machine, so the card says which printer the
+     request would take the place of. -->
+<Story
+  name="A Printer Asking Again"
+  args={{
+    ...ports,
+    connection,
+    pending: [asking],
+    initialStep: 'waiting',
+  }}
 />
 
 <Story

@@ -362,10 +362,41 @@ the command refuses. Start the new server once so it updates the database,
 then run the reset. A database from a newer version is refused too. Run the
 command from the same version as the server.
 
+Pass `-config` the file the server was started with. The server logs its
+absolute path as `config=` at start. A server set up by the first-run wizard
+may have no such file, and then the path does not have to exist: what matters is
+the folder that holds `config.d/`. Relative paths in the configuration, such as
+the shipped `config/config.d/authz.db`, are taken from the current folder, so run
+the command from the folder the server runs in. When the database is not there,
+the commands stop, print its absolute path and say nothing was changed. They
+also say which configuration they read: the file, the first-run wizard's
+settings, or the defaults when there is neither. A listing with no accounts
+names the database it read, and so does a reset that finds no such username.
+An empty database left behind by an earlier wrong `-config` then shows which
+file it is.
+
+Run from the server's folder, with the path from the `config=` line:
+
 ```bash
-prusa-connect admin list --config config/config.yaml
-prusa-connect admin reset-password --config config/config.yaml \
-  --name me@example.com --password 'a new password of at least eight bytes'
+prusa-connect admin list -config /home/you/prusa-connect/config/config.yaml
+prusa-connect admin reset-password -config /home/you/prusa-connect/config/config.yaml \
+  -name me@example.com -password 'a new password of at least eight bytes'
+```
+
+In the container, the working directory and the default `-config` are already
+the server's:
+
+```bash
+docker exec prusa_connect /prusa_connect admin reset-password \
+  -name me@example.com -password 'a new password of at least eight bytes'
+```
+
+On a systemd install, run them as the service user in the service's folder:
+
+```bash
+sudo -u prusa-connect sh -c 'cd /var/lib/prusa-connect && prusa-connect admin list -config /etc/prusa-connect/config.yaml'
+sudo -u prusa-connect sh -c 'cd /var/lib/prusa-connect && prusa-connect admin reset-password \
+  -config /etc/prusa-connect/config.yaml -name me@example.com -password "$1"' sh 'a new password of at least eight bytes'
 ```
 
 `admin list` prints each username and its id. `admin reset-password` replaces

@@ -229,6 +229,9 @@ export const stubHost = (
       set: () => undefined,
       delete: () => undefined,
       keys: () => [],
+      loaded: true,
+      error: undefined,
+      ready: () => Promise.resolve(),
     },
     // The loader hands a module `translateFor(<its namespace>)`, so the stub
     // hands the same function under the namespace this module is mounted at.
@@ -237,6 +240,8 @@ export const stubHost = (
     t: translateFor(namespace),
     // A test never ends the module's time on the page, so nothing aborts it.
     signal: new AbortController().signal,
+    namespace,
+    self: 'sink:test',
     pageHref: (path) => modulePageHref(namespace, path),
     // This module draws no other module's component.
     components: noComponents,

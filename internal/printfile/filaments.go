@@ -166,11 +166,11 @@ func isHexColour(value string) bool {
 	return true
 }
 
-// labelledObjects reads the objects the slicer labelled, with their names and
-// outlines, from objects_info. It answers nil for a file that wrote none or
-// one this package cannot read.
-func labelledObjects(value string) []LabelledObject {
-	if value == "" {
+// LabelledObjects reads the objects the slicer labelled, with their names and
+// outlines, from objects_info. It answers nil for a file that wrote none, one
+// longer than maxObjectsInfoBytes, or one this package cannot read.
+func LabelledObjects(value string) []LabelledObject {
+	if value == "" || len(value) > maxObjectsInfoBytes {
 		return nil
 	}
 

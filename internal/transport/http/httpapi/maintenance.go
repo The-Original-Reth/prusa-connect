@@ -86,7 +86,9 @@ type ServerVersion struct {
 	ManagedExternally bool     `json:"managed_externally"       doc:"Whether another system owns replacement of the executable."`
 	ManagedReason     string   `json:"managed_reason,omitempty" doc:"Why another system owns replacement of the executable."`
 	// The field name keeps the request member it governs, postgres_backup_ack.
-	PostgresAckRequired bool `json:"postgres_backup_ack_required,omitempty" doc:"Whether applying an update needs postgres_backup_ack, because a PostgreSQL database is outside the backup the update takes."`
+	PostgresAckRequired bool   `json:"postgres_backup_ack_required,omitempty" doc:"Whether applying an update needs postgres_backup_ack, because a PostgreSQL database is outside the backup the update takes."`
+	UpdateRepository    string `json:"update_repository,omitempty"            doc:"The GitHub owner and repository this server takes online updates from while it is not paired with the Beta Portal. Empty while updates are off."`
+	UpdatePortal        bool   `json:"update_portal,omitempty"                doc:"Whether a pairing with the Beta Portal moves online updates to the portal. False when core.upgrade.release_repository names a repository."`
 }
 
 type MaintenanceStage struct {
@@ -252,6 +254,7 @@ func registerMaintenance(api huma.API, cfg Config) {
 		Tags:          []string{"system"},
 		Description:   "Downloads the release a version names from the update server, or takes a release binary with its SHA256SUMS and signature in the body, and verifies its signed identity. The body carries the files base64 encoded, so it suits a small scripted upload; an offline bundle goes up with stage-server-upgrade-bundle, which streams it. Prepare the returned transaction before applying it." + upgradesOffNote,
 		DefaultStatus: http.StatusCreated,
+		Metadata:      streams(),
 		Errors: []int{
 			http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests,
@@ -259,6 +262,12 @@ func registerMaintenance(api huma.API, cfg Config) {
 		},
 	}, func(ctx context.Context, input *stageInput) (*maintenanceOutput[upgrade.Journal], error) {
 		if err := requireUpgrades(ctx, cfg); err != nil {
+			return nil, err
+		}
+
+		// The answer is written only once the release is downloaded and
+		// verified, which can outlast the server's write timeout.
+		if err := liftWriteDeadline(ctx); err != nil {
 			return nil, err
 		}
 
@@ -584,6 +593,10 @@ func maintenanceFailure(action string, err error) error {
 		return httpfault.BetaPortalAccessSuspended()
 	case errors.Is(err, upgrade.ErrMachineRefused):
 		return httpfault.BetaPortalPairingNeeded()
+	// Before the size of a download, which names no source: a GitHub file of
+	// the wrong size is under ErrRelease and is not the Beta Portal's failure.
+	case errors.Is(err, upgrade.ErrRelease):
+		return httpfault.ReleaseSourceUnavailable()
 	case errors.Is(err, upgrade.ErrMachineRelease), errors.Is(err, upgrade.ErrDownloadSize):
 		return httpfault.BetaPortalUnavailable()
 	}

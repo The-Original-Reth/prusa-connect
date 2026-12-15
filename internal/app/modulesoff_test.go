@@ -54,7 +54,7 @@ func TestNothingIsInstalledWhileModulesAreOff(t *testing.T) {
 		{Module: theModulePath, Version: "1.0.0", From: aRelease(t, bothHalvesManifest(), true), Approve: true},
 		{Module: theModulePath, Version: "1.0.0", Approve: true},
 	} {
-		_, err := installer.Install(t.Context(), "user:operator", release)
+		_, err := installAt(t.Context(), installer, "user:operator", release)
 		requireCode(t, err, httpfault.CodeModulesDisabled())
 	}
 
@@ -116,7 +116,7 @@ func TestAnInstalledModuleIsRemovedWhileModulesAreOff(t *testing.T) {
 
 	installer, configPath := theInstaller(t, true)
 
-	_, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	_, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0", From: aRelease(t, bothHalvesManifest(), true), Approve: true,
 	})
 	require.NoError(t, err)
@@ -520,6 +520,8 @@ func TestThePlaneHoldsAnInstalledModuleWhileModulesAreOff(t *testing.T) {
 		false,
 		install.SwitchOff{},
 		nil,
+		nil,
+		0,
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = supervision.shutdown(context.WithoutCancel(t.Context()), discard(), time.Second) })

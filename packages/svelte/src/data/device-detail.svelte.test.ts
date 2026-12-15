@@ -1068,4 +1068,73 @@ describe('DeviceDetail listing events', () => {
       expect(store.holds('/usb/a.bgcode')).toBe(true);
     });
   });
+
+  describe('outlines', () => {
+    const PLATE = 'usb/plate.bgcode';
+    const cube = [{ id: 0, name: 'Cube', outline: [] }];
+    const gear = [{ id: 0, name: 'Gear', outline: [] }];
+    const fileOf = (
+      objects: typeof cube,
+      extra: Partial<DeviceListing> = {},
+    ): DeviceListing => ({
+      directory: { ...entryOf('plate.bgcode', PLATE), objects },
+      items: [],
+      ...extra,
+    });
+
+    it('reads the file again for a new print on the same path', async () => {
+      let objects = cube;
+      const { store, files } = watched(() => Promise.resolve(fileOf(objects)));
+
+      await store.readOutlines('job-1', `/${PLATE}`);
+      await store.readOutlines('job-1', `/${PLATE}`);
+      expect(files).toHaveBeenCalledTimes(1);
+      expect(files.mock.calls[0]?.[0].query?.refresh).toBe(true);
+      expect(store.outlines('job-1', `/${PLATE}`)).toEqual(cube);
+
+      objects = gear;
+      expect(store.outlines('job-2', `/${PLATE}`)).toBeUndefined();
+      await store.readOutlines('job-2', `/${PLATE}`);
+      expect(files).toHaveBeenCalledTimes(2);
+      expect(store.outlines('job-2', `/${PLATE}`)).toEqual(gear);
+    });
+
+    it('keeps nothing from a reading answer and reads again when the read lands', async () => {
+      const first = readOnce();
+      const { store, files, emit } = watched(() =>
+        Promise.resolve(
+          first(PLATE) ? fileOf([], { reading: true }) : fileOf(cube),
+        ),
+      );
+
+      await store.readOutlines('job-1', PLATE);
+      expect(store.outlines('job-1', PLATE)).toBeUndefined();
+      await store.readOutlines('job-1', PLATE);
+      expect(files).toHaveBeenCalledTimes(1);
+
+      emit(filesChanged('mk4-01', PLATE, false));
+      await vi.waitFor(() => {
+        expect(store.outlines('job-1', PLATE)).toEqual(cube);
+      });
+      expect(files.mock.calls[1]?.[0].query?.refresh).toBeUndefined();
+    });
+
+    it('keeps nothing from a failed read', async () => {
+      const { store } = watched(() =>
+        Promise.resolve(
+          fileOf(cube, {
+            fault: {
+              code: 'LISTING_UNFINISHED',
+              params: {},
+              retryable: true,
+              title: 'The printer did not finish the listing',
+            },
+          }),
+        ),
+      );
+
+      await store.readOutlines('job-1', PLATE);
+      expect(store.outlines('job-1', PLATE)).toBeUndefined();
+    });
+  });
 });

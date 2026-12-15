@@ -97,7 +97,8 @@ type JoinerConfig struct {
 	Endpoint Endpoint
 	// HasChildren reports whether this node has admitted at least one node
 	// below it. Such a node refuses a grant from a node with a different
-	// identity than the one it joined before. Nil means it has admitted none.
+	// identity than the one it joined before. One that never joined asks
+	// nobody. Nil means it has admitted none.
 	HasChildren func() bool
 	// Credentials is a channel the application sends a new join credential
 	// on. After CodeJoinUnauthorized the Joiner waits for a value and sends
@@ -193,7 +194,9 @@ func NewJoiner(cfg JoinerConfig) (*Joiner, error) {
 // returns Decision.Reason.
 //
 // A node that refused a grant must not retry. Every later Join returns that
-// refusal and sends no request. One Join at a time sends a request.
+// refusal and sends no request. A node with nodes below it that never joined
+// sends none either, and Join returns ErrHasChildren. One Join at a time
+// sends a request.
 func (j *Joiner) Join(ctx context.Context) (Membership, error) {
 	for attempt := 0; ; {
 		select {
@@ -201,9 +204,9 @@ func (j *Joiner) Join(ctx context.Context) (Membership, error) {
 		case <-ctx.Done():
 			return Membership{}, ctx.Err()
 		}
-		if j.refused != nil {
+		if refused := j.mustNotAsk(ctx); refused != nil {
 			<-j.exchanging
-			return Membership{}, j.refused
+			return Membership{}, refused
 		}
 		reply, err := j.cfg.Requester.Request(ctx, j.request())
 		if err == nil && reply.Granted {
@@ -231,6 +234,26 @@ func (j *Joiner) Join(ctx context.Context) (Membership, error) {
 			attempt++
 		}
 	}
+}
+
+// mustNotAsk returns the reason this node sends no join request: a grant it
+// refused before, or that it has nodes below it and no node granted its Node
+// Path, so it is a root that was told to join. Decide would refuse the grant
+// of such a root, and by then the node above has recorded an admission for
+// it. So the node asks nobody, and keeps that refusal. It also returns the
+// error of a saved Membership that cannot be read, which it does not keep.
+func (j *Joiner) mustNotAsk(ctx context.Context) error {
+	if j.refused != nil || j.cfg.HasChildren == nil || !j.cfg.HasChildren() {
+		return j.refused
+	}
+	_, joined, err := j.cfg.Store.LoadMembership(ctx)
+	if err != nil {
+		return fmt.Errorf("read the membership: %w", err)
+	}
+	if !joined {
+		j.refused = fmt.Errorf("%w: it holds its node path from no node", ErrHasChildren)
+	}
+	return j.refused
 }
 
 // Run calls Join, then calls it again each time RenewFraction of the remaining

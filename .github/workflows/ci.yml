@@ -976,6 +976,14 @@ jobs:
           (cd "$dir" && go test -short -race -count=1 ./...)
         done
 
+    # The step above passes -short, and every test of the Fractal module that
+    # joins one node to another over the real transport skips under it. The
+    # module's own package and its transport hold such tests.
+    - name: Run the Fractal module's tests that start NATS servers (not -short)
+      if: ${{ !cancelled() && matrix.part == 'packages' }}
+      run: go test -race -count=1 . ./natsbind/
+      working-directory: packages/fractal
+
   # ---------------------------------------------------------------------------
   # The minimal build, which is the whole tree again with no optional tag. What
   # it asks is whether the tree still compiles and passes without them, so it
@@ -1806,6 +1814,7 @@ jobs:
           packages/typescript/pnpm-lock.yaml
           packages/svelte/pnpm-lock.yaml
           frontend/pnpm-lock.yaml
+          tools/design/pnpm-lock.yaml
 
 
     - name: Fetch the Chromium the browser tests run in
@@ -1822,6 +1831,12 @@ jobs:
     - name: Build the web app's Storybook
       if: ${{ !cancelled() }}
       run: make frontend-storybook
+
+    # The design CLI, which the Storybook runs for its status tags and its
+    # Design panel.
+    - name: Test and type-check the design CLI
+      if: ${{ !cancelled() }}
+      run: make design-check
 
   web-embedded:
     name: Web / Embedded binary

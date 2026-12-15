@@ -177,7 +177,7 @@ func (b *Binding) replyFor(ctx context.Context, outcome join.Outcome) joinwire.R
 		})
 	}
 	b.log.InfoContext(ctx, "a node joined", "node", outcome.Grant.NodePath)
-	return joinwire.Grant(outcome.Grant, b.cfg.AdvertisedLeafRemote, b.cfg.MaxHeartbeatInterval)
+	return joinwire.Grant(outcome.Grant, b.leafRemoteForChildren(), b.cfg.MaxHeartbeatInterval)
 }
 
 // issuer signs the connection credentials of a grant. join.Parent calls it

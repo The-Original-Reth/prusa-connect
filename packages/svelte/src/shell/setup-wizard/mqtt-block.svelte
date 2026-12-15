@@ -4,7 +4,15 @@
 -->
 <script lang="ts">
   import { t } from '../../i18n';
-  import { Button, Field, Input, SettingsRow, Switch } from '../../primitives';
+  import {
+    Button,
+    Checkbox,
+    Field,
+    Input,
+    Label,
+    SettingsRow,
+    Switch,
+  } from '../../primitives';
   import { mqttUrlError } from './checks';
   import type { SetupDraft } from './setup-draft.svelte';
 
@@ -16,10 +24,13 @@
     $props();
 
   const urlError = $derived(showErrors ? mqttUrlError(draft) : '');
+  const readId = $props.id();
+  const hintId = `${readId}-hint`;
 </script>
 
 <div class="flex flex-col gap-5" data-part="mqtt">
   <SettingsRow
+    layout="switch"
     label={t('setupWizard.mqtt.label')}
     description={t('setupWizard.mqtt.hint')}
   >
@@ -78,6 +89,23 @@
           },
         }}
       />
+      <div class="flex items-start gap-2">
+        <Checkbox
+          id={readId}
+          aria-describedby={hintId}
+          checked={draft.mqttRead}
+          onCheckedChange={(next: boolean) => {
+            draft.mqttRead = next;
+          }}
+          class="mt-0.5"
+        />
+        <div class="flex flex-col gap-0.5">
+          <Label for={readId}>{t('setupWizard.mqtt.read')}</Label>
+          <span id={hintId} class="text-xs text-muted-foreground">
+            {t('setupWizard.mqtt.readHint')}
+          </span>
+        </div>
+      </div>
       <div
         class="flex flex-col gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground"
       >

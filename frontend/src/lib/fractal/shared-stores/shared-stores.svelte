@@ -7,13 +7,17 @@
   from another server carries no date (R16) and no size of the storage (R4).
   A server whose report may be out of date is greyed out with the time it was
   last heard from (R17).
+
+  A print file has a button that prints it on the printers below this server,
+  when the page hands in the store of those printers.
 -->
 <script lang="ts">
   import FileCode2Icon from '@lucide/svelte/icons/file-code-2';
   import FileIcon from '@lucide/svelte/icons/file';
   import FolderIcon from '@lucide/svelte/icons/folder';
+  import PlayIcon from '@lucide/svelte/icons/play';
   import Share2Icon from '@lucide/svelte/icons/share-2';
-  import { isPrintFile } from '@prusa/connect-ui/domain';
+  import { type Device, isPrintFile } from '@prusa/connect-ui/domain';
   import {
     describeFault,
     formatBytes,
@@ -49,6 +53,7 @@
   import { onMount } from 'svelte';
 
   import { APP_NAMESPACE } from '../../i18n';
+  import type { FractalPrinters } from '../../stores/fractal-printers.svelte';
   import {
     type FractalStores,
     placeOfFolder,
@@ -56,12 +61,19 @@
     type SharedPlace,
     type SharedStore,
   } from '../../stores/fractal-stores.svelte';
+  import { administeredOf, SharedPrintDialog } from '../shared-print';
 
   let {
     stores,
+    printers,
+    devices,
     onNavigate,
   }: {
     stores: FractalStores;
+    /** The printers below this server. Without it no file offers a print. */
+    printers?: FractalPrinters | undefined;
+    /** The devices of this server, for the names of its printers in the print dialog. */
+    devices?: readonly Device[] | undefined;
     /**
      * Called with the folder the reader asks for, and undefined for the top,
      * so the page can write it into the address. Without it the list moves
@@ -77,6 +89,23 @@
 
   // The server the top of the list is narrowed to, and every server for none.
   let only = $state(EVERY);
+
+  // The file the print dialog was last opened for, and whether it is open.
+  let printing = $state<SharedEntry | undefined>(undefined);
+  let printOpen = $state(false);
+
+  // A file of a server not heard from cannot be fetched, so it is not offered.
+  const printable = (row: SharedEntry): boolean =>
+    printers !== undefined &&
+    !row.folder &&
+    isPrintFile(row.name) &&
+    row.store.staleSince === undefined;
+
+  const print = (row: SharedEntry): void => {
+    printing = row;
+    printOpen = true;
+    void printers?.load(stores.node, administeredOf(devices ?? []));
+  };
 
   onMount(() => {
     void stores.load();
@@ -221,66 +250,94 @@
           headingLevel="h3"
         />
       {:else}
-        <Table>
-          <TableCaption class="sr-only">
-            {t('app.fractal.shared.caption')}
-          </TableCaption>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t('app.fractal.shared.column.name')}</TableHead>
-              <TableHead>{t('app.fractal.shared.column.size')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {#each rows as row (`${row.store.node}|${row.store.instance}|${row.path}`)}
-              {@const since = row.store.staleSince}
-              <TableRow
-                data-state={since === undefined ? undefined : 'stale'}
-                class={since === undefined ? undefined : 'opacity-60'}
-              >
-                <TableCell class="max-w-96">
-                  <div class="flex items-center gap-3">
-                    <FileThumbnail name={row.name} glyph={glyphOf(row)} />
-                    <div class="flex min-w-0 flex-col gap-0.5">
-                      {#if row.folder}
+        <div class="@container/shared-files">
+          <Table>
+            <TableCaption class="sr-only">
+              {t('app.fractal.shared.caption')}
+            </TableCaption>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('app.fractal.shared.column.name')}</TableHead>
+                <TableHead>{t('app.fractal.shared.column.size')}</TableHead>
+                {#if printers !== undefined}
+                  <TableHead class="sr-only">
+                    {t('app.fractal.shared.column.actions')}
+                  </TableHead>
+                {/if}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {#each rows as row (`${row.store.node}|${row.store.instance}|${row.path}`)}
+                {@const since = row.store.staleSince}
+                <TableRow
+                  data-state={since === undefined ? undefined : 'stale'}
+                  class={since === undefined ? undefined : 'opacity-60'}
+                >
+                  <TableCell class="max-w-96">
+                    <div class="flex items-center gap-3">
+                      <FileThumbnail name={row.name} glyph={glyphOf(row)} />
+                      <div class="flex min-w-0 flex-col gap-0.5">
+                        {#if row.folder}
+                          <Button
+                            variant="link"
+                            class="min-w-0 text-start"
+                            onclick={() => {
+                              walk(placeOfFolder(row));
+                            }}
+                          >
+                            <ClippedName name={row.name} />
+                          </Button>
+                        {:else}
+                          <ClippedName name={row.name} class="min-w-0" />
+                        {/if}
+                        <span
+                          class="truncate font-mono text-xs text-muted-foreground"
+                        >
+                          <span class="font-bold text-foreground"
+                            >{row.store.node}</span
+                          >
+                          · {row.store.instance} · {folderOf(row)}
+                        </span>
+                        {#if since !== undefined}
+                          <span class="text-xs text-muted-foreground">
+                            {t('app.fractal.shared.stale', {
+                              node: row.store.node,
+                              time: formatDateTime(since),
+                            })}
+                          </span>
+                        {/if}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell class="font-mono text-xs whitespace-nowrap">
+                    {row.folder ? '' : formatBytes(row.size)}
+                  </TableCell>
+                  {#if printers !== undefined}
+                    <TableCell class="text-end">
+                      {#if printable(row)}
+                        <!-- The word shows where there is room. -->
                         <Button
-                          variant="link"
-                          class="min-w-0 text-start"
+                          size="sm"
+                          aria-label={t('app.fractal.shared.print', {
+                            name: row.name,
+                          })}
                           onclick={() => {
-                            walk(placeOfFolder(row));
+                            print(row);
                           }}
                         >
-                          <ClippedName name={row.name} />
+                          <PlayIcon aria-hidden="true" />
+                          <span class="hidden @2xl/shared-files:inline">
+                            {t('fileDetail.action.print')}
+                          </span>
                         </Button>
-                      {:else}
-                        <ClippedName name={row.name} class="min-w-0" />
                       {/if}
-                      <span
-                        class="truncate font-mono text-xs text-muted-foreground"
-                      >
-                        <span class="font-bold text-foreground"
-                          >{row.store.node}</span
-                        >
-                        · {row.store.instance} · {folderOf(row)}
-                      </span>
-                      {#if since !== undefined}
-                        <span class="text-xs text-muted-foreground">
-                          {t('app.fractal.shared.stale', {
-                            node: row.store.node,
-                            time: formatDateTime(since),
-                          })}
-                        </span>
-                      {/if}
-                    </div>
-                  </div>
-                </TableCell>
-                <TableCell class="font-mono text-xs whitespace-nowrap">
-                  {row.folder ? '' : formatBytes(row.size)}
-                </TableCell>
-              </TableRow>
-            {/each}
-          </TableBody>
-        </Table>
+                    </TableCell>
+                  {/if}
+                </TableRow>
+              {/each}
+            </TableBody>
+          </Table>
+        </div>
       {/if}
 
       <!-- A store with no top listing is not an empty one, so each says why. -->
@@ -303,3 +360,16 @@
     {/if}
   </CardContent>
 </Card>
+
+{#if printers !== undefined}
+  <SharedPrintDialog
+    open={printOpen}
+    onOpenChange={(next: boolean) => {
+      printOpen = next;
+    }}
+    file={printing}
+    here={stores.node}
+    {printers}
+    {devices}
+  />
+{/if}

@@ -2,6 +2,7 @@
   import { defineMeta } from '@storybook/addon-svelte-csf';
 
   import Button from '../button/button.svelte';
+  import Switch from '../switch/switch.svelte';
   import SettingsPane from './settings-pane.svelte';
   import SettingsRow from './settings-row.svelte';
 
@@ -39,6 +40,20 @@
   </SettingsPane>
 </Story>
 
+<Story name="Switch Row" asChild>
+  <SettingsPane title="Network">
+    <SettingsRow
+      layout="switch"
+      label="Hide this server"
+      description="Printers on the network no longer find it."
+    >
+      {#snippet control()}
+        <Switch aria-label="Hide this server" />
+      {/snippet}
+    </SettingsRow>
+  </SettingsPane>
+</Story>
+
 <Story name="Saved" args={{ title: 'Account', message: 'Saved.' }} />
 
 <Story
@@ -49,3 +64,22 @@
     messageIsFailure: true,
   }}
 />
+
+<Story name="Header action" asChild>
+  <SettingsPane title="Account">
+    {#snippet headerEnd()}
+      <Button variant="secondary">Edit</Button>
+    {/snippet}
+    <SettingsRow label="Name">
+      {#snippet control()}Alice{/snippet}
+    </SettingsRow>
+  </SettingsPane>
+</Story>
+
+<Story name="Without border" asChild>
+  <SettingsPane title="Account" edged={false}>
+    <SettingsRow label="Name">
+      {#snippet control()}Alice{/snippet}
+    </SettingsRow>
+  </SettingsPane>
+</Story>

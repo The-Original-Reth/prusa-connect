@@ -89,6 +89,10 @@ type Section struct {
 	// Devices limits an entry of a device slot to the devices it selects. The
 	// zero value is every device. Other slots take none.
 	Devices DeviceSelector
+	// CrossOriginIsolated asks for the entry's page to be sent cross-origin
+	// isolated, so a device page it frames can use SharedArrayBuffer. Only a
+	// slot that allows it takes it.
+	CrossOriginIsolated bool
 }
 
 // Action is one FormAction slot's entry: a run button.
@@ -135,20 +139,25 @@ var (
 )
 
 // entryKeys is the keys one entry of a slot may have: its form's, plus
-// file_types, devices and primary where the slot takes them.
+// file_types, devices, primary and cross_origin_isolated where the slot takes
+// them.
 func entryKeys(keys []string, slot Slot) []string {
 	out := slices.Clone(keys)
 
 	switch slot.Subject {
-	case SubjectFile:
+	case SubjectFile, SubjectPrinterFile:
 		out = append(out, "file_types")
 	case SubjectDevice:
 		out = append(out, "devices")
-	case SubjectNone, SubjectCamera:
+	case SubjectNone, SubjectCamera, SubjectJob:
 	}
 
 	if slot.Primary {
 		out = append(out, "primary")
+	}
+
+	if slot.CrossOriginIsolated {
+		out = append(out, "cross_origin_isolated")
 	}
 
 	return out
@@ -161,6 +170,29 @@ const entrySuffix = ".js"
 // maxLabel is the longest DNS-1123 label. Every name in the ui block is one
 // label, which is legal in a URL path and in an element attribute.
 const maxLabel = 63
+
+// ParseUI reads only the ui block of one module.yaml, and answers nil for a
+// module that draws nothing. A host that serves an installed bundle uses it in
+// place of Parse. Parse checked the whole manifest when the module was
+// installed, and a rule a later version adds for new releases must not stop a
+// module that is already installed. name is what a refusal calls the file.
+func ParseUI(name string, document []byte, decode Decode) (*UI, error) {
+	tree, err := decodeTree(name, document, decode)
+	if err != nil {
+		return nil, err
+	}
+
+	if tree == nil {
+		return nil, fmt.Errorf("%w: %s: the document is empty", ErrInvalid, name)
+	}
+
+	held, err := readUI(tree)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+
+	return held, nil
+}
 
 // readUI reads the ui block, and answers nil for a module that draws nothing.
 func readUI(tree map[string]any) (*UI, error) {
@@ -433,6 +465,10 @@ func readSections(declared map[string]any, slot Slot) ([]Section, error) {
 		}
 
 		if section.Devices, err = readDevices(entry, where); err != nil {
+			return nil, err
+		}
+
+		if section.CrossOriginIsolated, err = truth(entry, where, "cross_origin_isolated"); err != nil {
 			return nil, err
 		}
 

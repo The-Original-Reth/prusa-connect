@@ -62,6 +62,11 @@ func (d *devices) List(
 
 	limit, offset := authz.Page{Limit: query.Limit, Offset: query.Offset}.Bounds()
 
+	watched, err := d.watchedPrinters(ctx, principal, filter)
+	if err != nil {
+		return httpapi.DevicePage{}, err
+	}
+
 	// One reading for the whole page, taken before the walk. Every row then
 	// carries the generation its action set was read under, and a grant written
 	// during the walk moves the epoch a client compares against rather than
@@ -119,7 +124,7 @@ func (d *devices) List(
 
 		tags := entry.tagList()
 		match := clauseMatch{
-			state:    len(filter.states) == 0 || matchesAny(filter.states, facts.state),
+			state:    len(filter.states) == 0 || matchesAny(filter.states, facts.listedState()),
 			model:    len(filter.models) == 0 || matchesAny(filter.models, facts.model),
 			search:   filter.matchesSearch(facts),
 			tags:     entry.carriesTags(filter.tags) && entry.matchesLabels(filter.labels),
@@ -133,7 +138,7 @@ func (d *devices) List(
 		}
 
 		matched = append(matched, candidate{
-			row: row, entry: entry, facts: facts, issues: issues, link: link,
+			row: row, entry: entry, facts: facts, issues: issues, link: link, camera: watched[row.ID],
 		})
 	})
 	if err != nil {
@@ -158,6 +163,34 @@ func (d *devices) List(
 	}
 
 	return answer, nil
+}
+
+// watchedPrinters is every printer with a camera bound to it that the caller
+// may see. It reads the camera listing, which already leaves out a camera the
+// caller is blocked on. Such a camera must not move its printer up, because
+// the order would then tell the caller that the camera exists.
+//
+// Only the camera order reads the cameras, so no other listing pays for them.
+func (d *devices) watchedPrinters(
+	ctx context.Context, principal string, filter deviceFilter,
+) (map[string]bool, error) {
+	if filter.sort != sortByCamera || d.cameras == nil {
+		return map[string]bool{}, nil
+	}
+
+	listed, err := d.cameras(ctx, principal)
+	if err != nil {
+		return nil, err
+	}
+
+	watched := make(map[string]bool, len(listed))
+	for _, camera := range listed {
+		if camera.DeviceID != "" {
+			watched[camera.DeviceID] = true
+		}
+	}
+
+	return watched, nil
 }
 
 // walkVisible calls visit for every printer the subject may view telemetry on

@@ -36,7 +36,7 @@ func farm(b *testing.B) (*bridge.Bridge, []string) {
 
 	made, err := bridge.New(bridge.Config{
 		Fleet:   fleet,
-		Node:    newNode(),
+		Nodes:   newNode(),
 		Mapping: benchMapping(b),
 		Now:     at,
 	})

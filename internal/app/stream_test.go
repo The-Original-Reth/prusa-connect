@@ -308,6 +308,8 @@ func startTestPlane(t *testing.T, hub *stream.Hub) *plane {
 		false,
 		install.SwitchOff{},
 		nil,
+		nil,
+		0,
 	)
 	require.NoError(t, err)
 

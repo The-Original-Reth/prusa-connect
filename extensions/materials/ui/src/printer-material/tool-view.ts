@@ -3,6 +3,8 @@
 import type { Translate } from '@prusa/connect-ui/i18n';
 
 import type { Assignment, Spool, Tool } from '../api';
+import { unweighed } from '../materials-page/weights';
+import { toolLabel } from './tool-label';
 
 export interface ToolView {
   tool: Tool;
@@ -14,7 +16,10 @@ export interface ToolView {
   /** The material's name, undefined when no material is assigned. */
   name: string | undefined;
   brand: string;
-  /** The spool's grams left and when full, when Materials knows both. */
+  /**
+   * The spool's grams left and when full, when Materials knows them. A
+   * tagged spool Materials does not hold shows what its tag says.
+   */
   leftG: number | undefined;
   fullG: number | undefined;
   fromMaterials: boolean;
@@ -34,6 +39,14 @@ const ringOf = (tool: Tool, printing: boolean): ToolView['ring'] => {
   return printing ? 'turning' : 'still';
 };
 
+/** The type in a tool's circle: what the printer reports, else what is assigned. */
+export const circleOf = (tool: Tool): string =>
+  firstText(
+    tool.reported?.abbreviation,
+    tool.assignment?.abbreviation,
+    tool.assignment?.type,
+  );
+
 /** A printer's assignment without a spool may have no name. */
 export const nameOf = (a: Assignment): string =>
   a.material_name !== ''
@@ -41,23 +54,6 @@ export const nameOf = (a: Assignment): string =>
     : [...new Set([a.abbreviation, a.type])]
         .filter((s) => s !== '')
         .join(' · ');
-
-/**
- * The label on a tool's tile: "S n" for an MMU slot, "Extruder" for the only
- * tool of a printer, and "Tool n" for one of several.
- */
-export const tileLabel = (
-  t: Translate,
-  tool: Tool,
-  single: boolean,
-): string => {
-  const [head = '0', slot] = tool.id.split('.');
-  if (slot !== undefined)
-    return t('materials.tools.slot', { n: Number(slot) + 1 });
-  return single
-    ? t('materials.tools.extruder')
-    : t('materials.printer.tool', { n: Number(head) + 1 });
-};
 
 export const toolView = (
   t: Translate,
@@ -74,16 +70,23 @@ export const toolView = (
     spool?.full_weight_g === undefined
       ? undefined
       : spool.full_weight_g - (spool.empty_weight_g ?? 0);
+  const tag = a?.spool_id === undefined ? tool.reported : undefined;
+  const tagFull = tag?.full_weight_g;
+  const tagLeft =
+    tagFull === undefined
+      ? undefined
+      : Math.max(0, tagFull - (tag?.consumed_weight_g ?? 0));
+  const spoolLeft = unweighed(spool) ? undefined : spool?.remaining_weight_g;
 
   return {
     tool,
-    label: tileLabel(t, tool, single),
-    circle: firstText(tool.reported?.abbreviation, a?.abbreviation, a?.type),
+    label: toolLabel(t, tool.id, single),
+    circle: circleOf(tool),
     colorRgba: colour === '' ? undefined : colour,
     name: named ? nameOf(a) : undefined,
     brand: named ? a.brand_name : '',
-    leftG: spool?.remaining_weight_g,
-    fullG: full !== undefined && full > 0 ? full : undefined,
+    leftG: tagLeft ?? spoolLeft,
+    fullG: tagFull ?? (full !== undefined && full > 0 ? full : undefined),
     fromMaterials: a?.spool_id !== undefined,
     ring: ringOf(tool, printing),
   };

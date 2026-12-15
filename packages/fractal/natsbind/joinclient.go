@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -321,6 +324,55 @@ func (b *Binding) adopt(m join.Membership) {
 		b.uplink.State = UplinkJoining
 		b.uplink.Code, b.uplink.Reason, b.uplink.Refused = 0, "", false
 	}
+}
+
+// adoptSaved takes the saved membership, unless Config.CheckExtensions
+// refuses its join data.
+func (b *Binding) adoptSaved(ctx context.Context, held join.Membership) {
+	refused := b.checkSaved(held)
+	if refused == nil {
+		b.adopt(held)
+		return
+	}
+	b.log.ErrorContext(ctx, "this node refused its saved grant and waits for a new one",
+		"address", b.cfg.ParentAddr, "error", refused)
+	b.uplink.State = UplinkDenied
+	b.uplink.Reason, b.uplink.Refused = refusedReason(refused), true
+}
+
+// pathWithNoJoin sets the Node Path of a node that asks no node for one. A
+// node with nodes below it keeps the path they joined under, because they
+// refuse a grant that names another: the path the node above granted when the
+// settings name no parent any more, and the root path when they name a parent
+// it never joined. Every other node with no parent is a root, and forgets the
+// membership it saved.
+func (b *Binding) pathWithNoJoin(held join.Membership, joined bool) error {
+	switch {
+	case b.joiner == nil && joined && b.hasChildren():
+		b.path = held.NodePath
+		return nil
+	case b.joiner == nil, !joined && b.hasChildren():
+		if b.joiner == nil && joined {
+			if err := b.forgetMembership(); err != nil {
+				return err
+			}
+		}
+		path, err := fractal.ParseNodePath(string(b.cfg.NodeID))
+		if err != nil {
+			return fmt.Errorf("a root node uses its node id as its node path: %w", err)
+		}
+		b.path = path
+	}
+	return nil
+}
+
+// forgetMembership removes the saved membership of a node that is a root now.
+func (b *Binding) forgetMembership() error {
+	err := os.Remove(filepath.Join(b.cfg.DataDir, membershipFn))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("forget the node path of the node this node left: %w", err)
+	}
+	return nil
 }
 
 // tellPath passes this node's Node Path to the engine, when it implements

@@ -152,8 +152,15 @@ func registerOperations(api huma.API, cfg Config, closing <-chan struct{}) {
 
 	registerHealth(api, cfg.Version, cfg.InstanceID)
 	registerAppSettings(
-		api, cfg.App, dashboardsCarried && !cfg.DashboardsOff, !cfg.ModulesOff, upgradesServed(cfg),
+		api, cfg.App, dashboardsCarried && !cfg.DashboardsOff, !cfg.ModulesOff, upgradesServed(cfg), cfg.MaxUploadBytes,
 		func() bool { return diagnosticsCarried && cfg.Diagnostics != nil && cfg.Diagnostics.Served() },
+		func(configured string) string {
+			if cfg.PrinterAddress == nil {
+				return configured
+			}
+
+			return cfg.PrinterAddress.EffectivePrinterAddress()
+		},
 	)
 	registerConnectorHealth(api, cfg.Connectors)
 	registerReadiness(api, cfg.Readiness, cfg.Principals, cfg.Grants)
@@ -178,6 +185,8 @@ func registerOperations(api huma.API, cfg Config, closing <-chan struct{}) {
 	registerLinks(api, cfg.Links)
 	registerDiscovery(api, cfg)
 	registerTimeServer(api, cfg)
+	registerPrinterAddress(api, cfg)
+	registerAllowedOrigins(api, cfg)
 	registerGrants(api, cfg.Grants)
 	registerVerbGrants(api, cfg.Verbs)
 
@@ -285,13 +294,19 @@ func registerPrincipal(api huma.API, cfg Config) {
 			return out, nil
 		}
 
+		// Only an issuer deployment keeps profiles. Its account rows are the same
+		// sign-ins, and the address there is an email, not a local username.
+		if cfg.Profiles != nil {
+			return withProfile(ctx, cfg.Profiles, id, out)
+		}
+
 		account, err := cfg.Accounts.Get(ctx, id)
 		if fl, ok := errors.AsType[*fault.Fault](err); ok && fl.Code() == httpfault.CodeResourceNotFound() {
 			return withProfile(ctx, cfg.Profiles, id, out)
 		}
 
 		if err != nil {
-			return nil, accountFault(err, "read the signed-in account")
+			return nil, serverFault(err, "read the signed-in account")
 		}
 
 		out.Body.DisplayName = account.DisplayName

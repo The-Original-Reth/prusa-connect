@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
@@ -9,6 +9,7 @@ import {
   type FractalStoresClient,
   type StoreEntry,
 } from '../../stores/fractal-stores.svelte';
+import { FractalPrinters } from '../../stores/fractal-printers.svelte';
 import SharedStores from './shared-stores.svelte';
 
 const storeOf = (
@@ -126,6 +127,79 @@ describe('SharedStores', () => {
       .element(page.getByText('hq has not listed the folders of usb yet.'))
       .toBeVisible();
     expect(page.getByText('This folder is empty').query()).toBeNull();
+  });
+
+  it('offers no print without the printers', async () => {
+    await render(SharedStores, { props: { stores: tree() } });
+
+    await page.getByRole('button', { name: 'projects' }).click();
+
+    await expect.element(page.getByText('benchy.bgcode')).toBeVisible();
+    expect(
+      page.getByRole('button', { name: 'Print benchy.bgcode' }).query(),
+    ).toBeNull();
+  });
+
+  it('offers no print of a file whose server is not heard from', async () => {
+    const stale = over([storeOf('hq', 'local', true)]);
+    const printers = new FractalPrinters({
+      listFractalInterfaces: () => Promise.reject(new Error('not called')),
+      callFractalMethod: () => Promise.reject(new Error('not called')),
+    });
+    await render(SharedStores, { props: { stores: stale, printers } });
+
+    await page.getByRole('button', { name: 'projects' }).click();
+
+    await expect.element(page.getByText('benchy.bgcode')).toBeVisible();
+    expect(
+      page.getByRole('button', { name: 'Print benchy.bgcode' }).query(),
+    ).toBeNull();
+  });
+
+  it('opens the print dialog for a print file, with the printers read', async () => {
+    let reads = 0;
+    const printers = new FractalPrinters({
+      listFractalInterfaces: ({ path }) => {
+        reads += 1;
+
+        return Promise.resolve({
+          node: path.path,
+          items: [],
+          total: 0,
+          truncated: false,
+        });
+      },
+      callFractalMethod: () => Promise.reject(new Error('not called')),
+    });
+    await render(SharedStores, { props: { stores: tree(), printers } });
+
+    await page.getByRole('button', { name: 'projects' }).click();
+    await page.getByRole('button', { name: 'Print benchy.bgcode' }).click();
+
+    await expect
+      .element(page.getByRole('dialog', { name: 'Print a shared file' }))
+      .toBeVisible();
+    expect(reads).toBe(1);
+  });
+
+  it('shows the word of the print button only where the list is wide', async () => {
+    const printers = new FractalPrinters({
+      listFractalInterfaces: () => Promise.reject(new Error('not called')),
+      callFractalMethod: () => Promise.reject(new Error('not called')),
+    });
+    onTestFinished(() => page.viewport(414, 896));
+    await page.viewport(1280, 800);
+    await render(SharedStores, { props: { stores: tree(), printers } });
+    await page.getByRole('button', { name: 'projects' }).click();
+    const word = page
+      .getByRole('button', { name: 'Print benchy.bgcode' })
+      .getByText('Print', { exact: true });
+
+    await expect.element(word).toBeVisible();
+
+    await page.viewport(480, 800);
+
+    await expect.element(word).not.toBeVisible();
   });
 
   it('says nothing is shared, which is not a failure', async () => {

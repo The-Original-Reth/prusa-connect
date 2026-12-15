@@ -8,6 +8,8 @@ rewrite:
     - scripts/generate_certificates.sh
     - internal/connector/xbuddy/listener.go
     - internal/app/config/tls.go
+    - internal/app/apitls.go
+    - internal/kernel/certfile
 ---
 
 This guide covers generating a certificate chain that works with Prusa printers and the Prusa Connect xBuddy listener.
@@ -27,7 +29,7 @@ There is no client certificate or mTLS flow in this firmware path.
 
 - Certificate must be **ECDSA** (not RSA)
 - Backend must support **TLS 1.2** (firmware enforces it)
-- Cipher suite: `ECDHE-ECDSA-AES128-GCM-SHA256`
+- Cipher suite: `ECDHE-ECDSA-AES128-GCM-SHA256` in older firmware, `ECDHE-ECDSA-CHACHA20-POLY1305` in newer. A printer offers one of them alone, so the backend must accept both
 - Certificate SAN must match the hostname configured in the printer
 - `connect.der` must be **DER** format (not PEM), one certificate per file
 - Root CA must have `basicConstraints=CA:TRUE` - mbedTLS rejects a trust anchor without it
@@ -171,23 +173,22 @@ What each listener serves and refuses:
 
 | listener | serves | TLS versions | cipher suites | ALPN |
 |---|---|---|---|---|
-| `core.api.addr` | the whole origin: API, OpenAPI document, `/docs`, the frontend, and the device wires | 1.3 and above | Go's defaults | `h2`, `http/1.1` |
-| the connector's `listener.addr` | the device wires alone (`/p/register`, `/p/ws`). Everything else is a 404 problem document | 1.2 exactly | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` only | none |
+| `core.api.addr` | the whole origin: API, OpenAPI document, `/docs`, the frontend, and the device wires | 1.2 and above | for 1.2, ECDHE with AES-GCM or ChaCha20-Poly1305; for 1.3, Go's defaults | `h2`, `http/1.1` |
+| the connector's `listener.addr` | the device wires alone (`/p/register`, `/p/ws`). Everything else is a 404 problem document | 1.2 exactly | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` and `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` only | none |
 
 The printer listener has a ceiling as well as a floor. Go ignores
 `tls.Config.CipherSuites` under TLS 1.3, so a listener that allows 1.3 offers
-whatever Go's 1.3 suites are and the single-suite pin above becomes a claim
+whatever Go's 1.3 suites are and the suite list above becomes a claim
 rather than a configuration. This socket carries two routes to one client whose
 profile is frozen in shipped firmware, so the ceiling costs nothing that dials
 it. Anything that is not a printer belongs on `core.api.addr`, which starts at
-1.3.
+1.2 because PrusaSlicer 2.9 speaks nothing newer.
 
 Two listeners because one socket cannot satisfy both clients: a printer verifies
 against one CA certificate loaded from a USB stick and speaks TLS 1.2 with a
 single ECDSA suite, and a browser verifies against its own trust store. One
-socket makes the printer's floor everybody's floor, presents one certificate to
-two trust stores, and answers the frontend and the whole API on whatever network
-the printers are on.
+socket presents one certificate to two trust stores and answers the frontend and
+the whole API on whatever network the printers are on.
 
 Neither listener has a minimum-version key. Who dials decides the floor, and a
 key with one correct value is a key somebody eventually gets wrong.
@@ -195,8 +196,9 @@ key with one correct value is a key somebody eventually gets wrong.
 The core reads the certificate it was given and says so at startup:
 
 ```
-level=INFO msg="the printer listener serves TLS" certificate=certs/server/printer.crt
-  min_version=1.2 max_version=1.2 cipher_suite=TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+level=INFO msg="the device listener serves TLS" certificate=certs/server/printer.crt
+  min_version=1.2 max_version=1.2
+  cipher_suites="[TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256]"
   dns_names="[prusa-connect.local 127.0.0.1]" ip_addresses=[127.0.0.1] not_after=2028-11-28
   issued_by="CN=Your Root CA,O=Your Company,C=CZ"
 level=INFO msg="serving devices" printer=127.0.0.1:443 tls=true handshake_timeout=1m0s
@@ -225,7 +227,7 @@ rather than starting and serving every printer a refusal.
 
 | refused | message names |
 |---|---|
-| an RSA certificate in the connector's `listener.tls.certificate` | the one cipher suite the firmware offers |
+| an RSA certificate in the connector's `listener.tls.certificate` | that every cipher suite the firmware offers signs with ECDSA |
 | a `listener.tls.certificate` past its `notAfter` | the expiry date and the clock this machine reads |
 | a `listener.tls.certificate` before its `notBefore` | the same two, which on a machine with no battery-backed clock is the clue that the clock is wrong and the certificate is not |
 | a PEM chain written root-first | which certificate in the file the key actually signs for |
@@ -233,6 +235,32 @@ rather than starting and serving every printer a refusal.
 
 A certificate inside 30 days of expiry still serves, and warns at startup with
 the date and what is left.
+
+## Replace a certificate without a restart
+
+Both listeners read their certificate and key again when either file
+changes. A renewal tool such as certbot can write the new files in place.
+Within about a second, the next handshake presents the new certificate.
+Connections that are already open keep the certificate they started with, and
+no printer is disconnected.
+
+| what happens | what the log says |
+|---|---|
+| the new pair loads | the line `the API listener serves TLS` or `the device listener serves TLS` again, with the new expiry date |
+| the new pair does not load | one warning that the listener kept the certificate it had, with the reason |
+
+A renewal writes two files, so each listener watches both. A certificate that
+arrives before its key does not match that key, and the listener takes the
+pair when the key arrives. The printer listener also refuses a new
+certificate it would refuse at startup, such as an RSA one, and keeps the one
+it had.
+
+After a copy that keeps the source file's time, such as `cp -p`, `rsync -a` or
+restoring a backup, the listener can keep the certificate it had, with no
+warning. A file counts as changed only when its modification time is later than
+the latest one the listener has seen, and such a copy can carry an earlier time.
+Run `touch` on the certificate and the key, and within about a second the next
+handshake presents the new pair.
 
 ## Configure the printer
 
@@ -340,6 +368,6 @@ subjectAltName=IP:192.168.1.50,DNS:192.168.1.50
 
 `DNS:<ip>` is technically not a valid DNS name per RFC 5280, but CA/Browser Forum has historically tolerated it and string equality is the only check done by mbedTLS 2.x, so it works.
 
-**When to skip the workaround:** if you configure the printer with a real DNS hostname (`printer.lan`, `prusa-connect.local` with mDNS, `connect.example.com` with a real DNS server) and set `hostname=<that-name>` in the INI, you only need a `DNS:<name>` SAN. No IP fallback needed.
+**When to skip the workaround:** if you configure the printer with a real DNS hostname (`printer.lan`, `connect.example.com` with a real DNS server) and set `hostname=<that-name>` in the INI, you only need a `DNS:<name>` SAN. No IP fallback needed.
 
-**Practical recommendation:** prefer DNS hostnames (mDNS / local DNS) over IP literals when possible, IPs change with DHCP and you would need to re-generate the cert and Load Settings on every printer.
+**Practical recommendation:** prefer a name from a DNS server, or an IP address that a DHCP reservation keeps fixed, over an IP that can change with DHCP. A changed IP means a new certificate and Load Settings on every printer. A `.local` name may not resolve on the printer, because it needs mDNS, so do not rely on it.

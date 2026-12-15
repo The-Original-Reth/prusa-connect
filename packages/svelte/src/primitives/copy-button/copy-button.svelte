@@ -61,10 +61,10 @@
     onStatusChange?.(next);
   };
 
-  const press = async (): Promise<void> => {
+  const press = async (from: Element): Promise<void> => {
     report('pending');
     try {
-      await copyText(typeof value === 'function' ? value() : value);
+      await copyText(typeof value === 'function' ? value() : value, from);
       report('copied');
     } catch {
       // A browser that refuses the clipboard says so on screen. A press that
@@ -93,8 +93,8 @@
   label={labelText}
   aria-describedby={describedBy}
   disabled={status === 'pending'}
-  onclick={() => {
-    void press();
+  onclick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    void press(event.currentTarget);
   }}
 >
   {#if Icon}

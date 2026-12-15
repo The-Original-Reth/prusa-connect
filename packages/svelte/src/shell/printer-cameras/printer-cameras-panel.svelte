@@ -10,6 +10,9 @@
 -->
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
+  import { tick } from 'svelte';
+  import PlusIcon from '@lucide/svelte/icons/plus';
+  import Trash2Icon from '@lucide/svelte/icons/trash-2';
 
   import {
     type Camera,
@@ -32,24 +35,24 @@
     FaultAlert,
     Skeleton,
   } from '../../primitives';
-  import CameraDetails from './camera-details.svelte';
+  import CameraStage from './camera-stage.svelte';
   import CameraDialog from './camera-dialog.svelte';
-  import CameraPicture from './camera-picture.svelte';
   import { CAMERA_TYPE_KEYS, type PrinterCamerasPanelProps } from './types';
 
   let {
     deviceId,
+    selectedCamera,
     printerName,
     cameras,
     loaded,
     error,
     picturesOf,
     settings,
-    printers,
     pushUrlOf,
     watch,
     viewOf,
     foot,
+    overlay,
   }: PrinterCamerasPanelProps = $props();
 
   let adding = $state(false);
@@ -85,6 +88,22 @@
         watch: false,
       })),
   ]);
+
+  let focusedCamera: string | undefined;
+  $effect(() => {
+    if (selectedCamera === undefined) {
+      focusedCamera = undefined;
+      return;
+    }
+    const selected = rows.find((row) => row.name === selectedCamera);
+    if (!selected || focusedCamera === selected.name) return;
+    focusedCamera = selected.name;
+    void tick().then(() => {
+      const card = document.getElementById(`camera-${selected.name}`);
+      card?.scrollIntoView({ block: 'start' });
+      card?.focus({ preventScroll: true });
+    });
+  });
 
   const typeLabel = (camera: CameraDeclaration): string => {
     const type = cameraTypeOf(camera);
@@ -145,23 +164,23 @@
   const saveFault = $derived(settings.failed === 'save' ? fault : undefined);
 </script>
 
-<div class="flex flex-col gap-6">
-  {#if manage}
+<div class="@container/cameras flex flex-col gap-6" data-part="camera-list">
+  {#if manage && (!loaded || rows.length > 0 || error !== undefined)}
     <div class="flex items-center justify-end gap-4">
       <Button
-        variant="secondary"
         size="sm"
         disabled={busy}
         onclick={() => {
           adding = true;
         }}
       >
+        <PlusIcon aria-hidden="true" />
         {t('printerCameras.add')}
       </Button>
     </div>
-    {#if fault && settings.failed !== 'save'}
-      <FaultAlert {fault} />
-    {/if}
+  {/if}
+  {#if manage && fault && settings.failed !== 'save'}
+    <FaultAlert {fault} />
   {/if}
 
   {#if error !== undefined}
@@ -181,7 +200,23 @@
       size="sm"
       heading={t('printerDetailCameras.empty.heading')}
       description={t('printerDetailCameras.empty.note')}
-    />
+    >
+      {#snippet action()}
+        {#if manage}
+          <Button
+            size="sm"
+            class="mt-3"
+            disabled={busy}
+            onclick={() => {
+              adding = true;
+            }}
+          >
+            <PlusIcon aria-hidden="true" />
+            {t('printerCameras.add')}
+          </Button>
+        {/if}
+      {/snippet}
+    </EmptyState>
   {/if}
 
   {#each rows as camera (camera.name)}
@@ -189,12 +224,18 @@
     {@const moduleView = viewOf?.(camera)}
     {@const writable = manage && declared !== undefined}
     {#snippet removeTrigger({ props }: { props: Record<string, unknown> })}
-      <Button {...props} variant="ghost" size="sm" disabled={busy}>
-        {t('printerCameras.remove')}
+      <Button {...props} variant="destructive" size="md" disabled={busy}>
+        <Trash2Icon class="size-5" aria-hidden="true" />
+        {t('printerCameras.removeCamera')}
       </Button>
     {/snippet}
-    <Card data-part="camera">
-      <CardHeader>
+    <Card
+      id={`camera-${camera.name}`}
+      tabindex={-1}
+      data-part="camera"
+      class="scroll-mt-(--app-header-height) @max-lg/cameras:gap-2"
+    >
+      <CardHeader data-part="camera-header">
         <CardTitle class="flex flex-wrap items-center gap-2">
           <h2 class="contents">{camera.name}</h2>
           {#if declared !== undefined}
@@ -206,8 +247,6 @@
             <Badge variant="secondary">
               {t('printerDetailCameras.notServing')}
             </Badge>
-          {:else if playing.has(camera.name)}
-            <Badge variant="outline">{t('printerDetailCameras.live')}</Badge>
           {/if}
         </CardTitle>
         {#if manage && declared !== undefined}
@@ -224,37 +263,27 @@
           </CardAction>
         {/if}
       </CardHeader>
-      <CardContent>
-        <!-- Picture and facts side by side on a wide card, one above the
-             other on a narrow one. -->
-        <div class="flex flex-col gap-4 @3xl/card:flex-row">
-          <div class="@3xl/card:w-3/5 @3xl/card:shrink-0">
-            <CameraPicture
-              {camera}
-              class="rounded-md"
-              pictures={picturesOf(camera)}
-              alt={altOf(camera.name)}
-              {watch}
-              view={moduleView}
-              bind:playing={() => playing.has(camera.name), play(camera.name)}
-            />
-          </div>
-          <div class="flex min-w-0 flex-1 flex-col gap-4 text-sm">
-            <CameraDetails
-              {camera}
-              {declared}
-              {deviceId}
-              pushUrl={manage && declared !== undefined && takesPushes(declared)
-                ? pushUrlOf(camera.name)
-                : undefined}
-              {writable}
-              {busy}
-              fault={saved === camera.name ? saveFault : undefined}
-              onSave={change}
-            />
-            {@render foot?.(camera.name)}
-          </div>
-        </div>
+      <CardContent data-part="camera-body" class="flex flex-col gap-4">
+        <CameraStage
+          {camera}
+          {declared}
+          {deviceId}
+          {watch}
+          {overlay}
+          pictures={picturesOf(camera)}
+          alt={altOf(camera.name)}
+          view={moduleView}
+          {writable}
+          {busy}
+          pushUrl={manage && declared !== undefined && takesPushes(declared)
+            ? pushUrlOf(camera.name)
+            : undefined}
+          fault={saved === camera.name ? saveFault : undefined}
+          onSave={change}
+          bind:playing={() => playing.has(camera.name), play(camera.name)}
+          shortcuts
+        />
+        {@render foot?.(camera.name)}
       </CardContent>
     </Card>
   {/each}
@@ -263,7 +292,7 @@
 <CameraDialog
   open={adding}
   {deviceId}
-  {printers}
+  {printerName}
   types={settings.types}
   {taken}
   {busy}
@@ -275,3 +304,22 @@
     void add(draft);
   }}
 />
+
+<style>
+  @container card (width < 32rem) {
+    [data-part='camera-list'] :global([data-part='camera-header']) {
+      display: flex;
+      align-items: center;
+      gap: calc(var(--spacing) * 2);
+    }
+    [data-part='camera-list']
+      :global([data-part='camera-header'] [data-slot='card-title']) {
+      flex: 1;
+      min-inline-size: 0;
+    }
+    [data-part='camera-list']
+      :global([data-part='camera-header'] [data-slot='card-action']) {
+      flex-shrink: 0;
+    }
+  }
+</style>

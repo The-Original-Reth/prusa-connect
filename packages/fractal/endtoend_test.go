@@ -18,10 +18,11 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/fractal/shadow"
 )
 
-// This file runs two nodes of this module in one process. The node "workshop"
-// joins the node "hq" over the real transport, each with its own embedded NATS
-// server. The test checks that hq reads the interfaces of a printer of
-// workshop, and that a method hq calls becomes a command for that printer.
+// This file runs two servers of this module in one process. The node "workshop"
+// joins the node "hq" over the real transport, and the node of the printer of
+// workshop joins workshop, each with its own embedded NATS server. The test
+// checks that hq reads the interfaces of that printer under its own node, and
+// that a method hq calls on that node becomes a command for the printer.
 
 // machine is the identifier of the printer in these tests.
 const machine = "01K3Q7X8N4B2VJ5R0YH6M9CDEF"
@@ -139,6 +140,7 @@ func started(
 
 	t.Cleanup(func() {
 		group.Wait()
+		built.printers.Close()
 		_ = built.node.Close()
 		_ = built.binding.Close()
 	})
@@ -218,9 +220,9 @@ func TestTwoServersOneUnderTheOther(t *testing.T) {
 	joined(t, below)
 
 	key := shadow.Key{
-		Node:      "hq/workshop",
+		Node:      "hq/workshop/" + machine,
 		Interface: "Printer1",
-		Instance:  fractal.InstanceID(machine),
+		Instance:  "1",
 	}
 
 	printing := awaitShadow(t, above, key)
@@ -229,9 +231,9 @@ func TestTwoServersOneUnderTheOther(t *testing.T) {
 	}
 
 	answer, err := above.node.Call(ctx, fractalnode.CallRequest{
-		Target:    "hq/workshop",
+		Target:    "hq/workshop/" + machine,
 		Interface: "Printer1",
-		Instance:  fractal.InstanceID(machine),
+		Instance:  "1",
 		Method:    "PauseJob",
 		Expires:   fractal.TimestampOf(time.Now().Add(crossWait)),
 	})

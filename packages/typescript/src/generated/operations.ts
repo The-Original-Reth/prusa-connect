@@ -83,6 +83,7 @@ export const operationTable = {
   "get-module-why": { id: "get-module-why", method: "GET", path: "/api/v1/modules/why/{namespace}", response: "json", anonymous: false },
   "get-module-why-not": { id: "get-module-why-not", method: "GET", path: "/api/v1/modules/why-not/{namespace}", response: "json", anonymous: false },
   "get-principal": { id: "get-principal", method: "GET", path: "/api/v1/principal", response: "json", anonymous: false },
+  "get-printer-address": { id: "get-printer-address", method: "GET", path: "/api/v1/printer-address", response: "json", anonymous: false },
   "get-printer-authority": { id: "get-printer-authority", method: "GET", path: "/api/v1/printer-authority", response: "raw", anonymous: false },
   "get-readiness": { id: "get-readiness", method: "GET", path: "/api/v1/readiness", response: "json", anonymous: true },
   "get-resource": { id: "get-resource", method: "GET", path: "/api/v1/resources/{kind}/{name}", response: "json", anonymous: false },
@@ -98,6 +99,7 @@ export const operationTable = {
   "get-ui-settings": { id: "get-ui-settings", method: "GET", path: "/api/v1/ui", response: "json", anonymous: true },
   "install-module": { id: "install-module", method: "POST", path: "/api/v1/modules", body: "application/json", response: "json", anonymous: false, longRunning: true },
   "list-accounts": { id: "list-accounts", method: "GET", path: "/api/v1/auth/accounts", response: "json", anonymous: false },
+  "list-allowed-origins": { id: "list-allowed-origins", method: "GET", path: "/api/v1/allowed-origins", response: "json", anonymous: false },
   "list-camera-settings": { id: "list-camera-settings", method: "GET", path: "/api/v1/camera-settings", response: "json", anonymous: false },
   "list-camera-types": { id: "list-camera-types", method: "GET", path: "/api/v1/camera-types", response: "json", anonymous: false },
   "list-cameras": { id: "list-cameras", method: "GET", path: "/api/v1/cameras", response: "json", anonymous: false },
@@ -140,6 +142,7 @@ export const operationTable = {
   "list-vocabularies": { id: "list-vocabularies", method: "GET", path: "/api/v1/vocabularies", response: "json", anonymous: true },
   "logout": { id: "logout", method: "POST", path: "/api/v1/auth/logout", response: "none", anonymous: false },
   "move-storage-entry": { id: "move-storage-entry", method: "POST", path: "/api/v1/storages/{storage}/moves", body: "application/json", response: "json", anonymous: false },
+  "open-page-session": { id: "open-page-session", method: "POST", path: "/api/v1/auth/app-pairings/session", response: "json", anonymous: false },
   "password-login": { id: "password-login", method: "POST", path: "/api/v1/auth/login", body: "application/json", response: "json", anonymous: true },
   "plan-module-install": { id: "plan-module-install", method: "POST", path: "/api/v1/modules/plan", body: "application/json", response: "json", anonymous: false },
   "post-storage-object": { id: "post-storage-object", method: "POST", path: "/api/v1/storages/{storage}/content", body: "application/octet-stream", response: "json", anonymous: false, longRunning: true },
@@ -170,14 +173,16 @@ export const operationTable = {
   "send-printer-gcode": { id: "send-printer-gcode", method: "POST", path: "/api/v1/devices/{device_id}/gcode", body: "application/json", response: "json", anonymous: false },
   "set-account-password": { id: "set-account-password", method: "POST", path: "/api/v1/auth/accounts/{account}/password", body: "application/json", response: "none", anonymous: false },
   "set-account-role": { id: "set-account-role", method: "PUT", path: "/api/v1/auth/accounts/{account}/role", body: "application/json", response: "none", anonymous: false },
+  "set-allowed-origins": { id: "set-allowed-origins", method: "PUT", path: "/api/v1/allowed-origins", body: "application/json", response: "json", anonymous: false },
   "set-default-dashboard": { id: "set-default-dashboard", method: "PUT", path: "/api/v1/dashboards/default", body: "application/json", response: "json", anonymous: false },
   "set-device-labels": { id: "set-device-labels", method: "PUT", path: "/api/v1/devices/{device_id}/labels", body: "application/json", response: "json", anonymous: false },
   "set-device-name": { id: "set-device-name", method: "PUT", path: "/api/v1/devices/{device_id}/name", body: "application/json", response: "json", anonymous: false },
   "set-device-tags": { id: "set-device-tags", method: "PUT", path: "/api/v1/devices/{device_id}/tags", body: "application/json", response: "json", anonymous: false },
   "set-discovery-visibility": { id: "set-discovery-visibility", method: "PUT", path: "/api/v1/discovery/visibility", body: "application/json", response: "json", anonymous: false },
   "set-module-marketplace": { id: "set-module-marketplace", method: "PUT", path: "/api/v1/modules/marketplace", body: "application/json", response: "json", anonymous: false },
+  "set-printer-address": { id: "set-printer-address", method: "PUT", path: "/api/v1/printer-address", body: "application/json", response: "json", anonymous: false },
   "set-time-server": { id: "set-time-server", method: "PUT", path: "/api/v1/time-server", body: "application/json", response: "json", anonymous: false },
-  "stage-server-upgrade": { id: "stage-server-upgrade", method: "POST", path: "/api/v1/server/upgrade/staged", body: "application/json", response: "json", anonymous: false },
+  "stage-server-upgrade": { id: "stage-server-upgrade", method: "POST", path: "/api/v1/server/upgrade/staged", body: "application/json", response: "json", anonymous: false, longRunning: true },
   "stage-server-upgrade-bundle": { id: "stage-server-upgrade-bundle", method: "POST", path: "/api/v1/server/upgrade/staged/bundle", body: "application/octet-stream", response: "json", anonymous: false, longRunning: true },
   "start-beta-portal-pairing": { id: "start-beta-portal-pairing", method: "POST", path: "/api/v1/server/beta-portal-pairing", response: "json", anonymous: false },
   "stat-storage-entry": { id: "stat-storage-entry", method: "GET", path: "/api/v1/storages/{storage}/stat", response: "json", anonymous: false },
@@ -185,6 +190,7 @@ export const operationTable = {
   "stream-camera": { id: "stream-camera", method: "GET", path: "/api/v1/cameras/{camera}/stream", response: "raw", anonymous: false, longRunning: true },
   "stream-events": { id: "stream-events", method: "GET", path: "/api/v1/events", response: "raw", anonymous: false, longRunning: true },
   "uninstall-module": { id: "uninstall-module", method: "DELETE", path: "/api/v1/modules/{namespace}", response: "none", anonymous: false },
+  "upload-device-file": { id: "upload-device-file", method: "PUT", path: "/api/v1/devices/{device_id}/files/content", body: "application/octet-stream", response: "json", anonymous: false, longRunning: true },
   "upload-storage-object": { id: "upload-storage-object", method: "PUT", path: "/api/v1/storages/{storage}/content", body: "application/octet-stream", response: "json", anonymous: false, longRunning: true },
   "watch-camera": { id: "watch-camera", method: "POST", path: "/api/v1/cameras/{camera}/webrtc", body: "application/sdp", response: "text", anonymous: false },
   "withdraw-device-verb-grant": { id: "withdraw-device-verb-grant", method: "DELETE", path: "/api/v1/grants/device/{object_id}/verbs", response: "none", anonymous: false },
@@ -1131,6 +1137,16 @@ export interface Operations {
   ): Promise<operations["get-principal"]["responses"][200]["content"]["application/json"]>;
 
   /**
+   * GET /api/v1/printer-address
+   *
+   * The address printers dial and the addresses of this server
+   */
+  getPrinterAddress(
+    request?: Record<string, never>,
+    signal?: AbortSignal,
+  ): Promise<operations["get-printer-address"]["responses"][200]["content"]["application/json"]>;
+
+  /**
    * GET /api/v1/printer-authority
    *
    * The certificate of this server's own authority
@@ -1298,12 +1314,22 @@ export interface Operations {
   /**
    * GET /api/v1/auth/accounts
    *
-   * List the local accounts
+   * List the people on this server
    */
   listAccounts(
     request?: Record<string, never>,
     signal?: AbortSignal,
   ): Promise<operations["list-accounts"]["responses"][200]["content"]["application/json"]>;
+
+  /**
+   * GET /api/v1/allowed-origins
+   *
+   * The browser origins that may call this API
+   */
+  listAllowedOrigins(
+    request?: Record<string, never>,
+    signal?: AbortSignal,
+  ): Promise<operations["list-allowed-origins"]["responses"][200]["content"]["application/json"]>;
 
   /**
    * GET /api/v1/camera-settings
@@ -1782,6 +1808,16 @@ export interface Operations {
   ): Promise<operations["move-storage-entry"]["responses"][200]["content"]["application/json"]>;
 
   /**
+   * POST /api/v1/auth/app-pairings/session
+   *
+   * Trade an app's credential for a page session cookie
+   */
+  openPageSession(
+    request?: Record<string, never>,
+    signal?: AbortSignal,
+  ): Promise<operations["open-page-session"]["responses"][200]["content"]["application/json"]>;
+
+  /**
    * POST /api/v1/auth/login
    *
    * Log in with a password
@@ -2168,6 +2204,19 @@ export interface Operations {
   ): Promise<void>;
 
   /**
+   * PUT /api/v1/allowed-origins
+   *
+   * Replace the stored list of browser origins that may call this API
+   */
+  setAllowedOrigins(
+    request: {
+      header?: operations["set-allowed-origins"]["parameters"]["header"];
+      body: NonNullable<operations["set-allowed-origins"]["requestBody"]>["content"]["application/json"];
+    },
+    signal?: AbortSignal,
+  ): Promise<operations["set-allowed-origins"]["responses"][200]["content"]["application/json"]>;
+
+  /**
    * PUT /api/v1/dashboards/default
    *
    * Choose the dashboard the home page draws
@@ -2241,6 +2290,18 @@ export interface Operations {
     },
     signal?: AbortSignal,
   ): Promise<operations["set-module-marketplace"]["responses"][200]["content"]["application/json"]>;
+
+  /**
+   * PUT /api/v1/printer-address
+   *
+   * Store the address printers dial
+   */
+  setPrinterAddress(
+    request: {
+      body: NonNullable<operations["set-printer-address"]["requestBody"]>["content"]["application/json"];
+    },
+    signal?: AbortSignal,
+  ): Promise<operations["set-printer-address"]["responses"][200]["content"]["application/json"]>;
 
   /**
    * PUT /api/v1/time-server
@@ -2352,6 +2413,21 @@ export interface Operations {
     },
     signal?: AbortSignal,
   ): Promise<void>;
+
+  /**
+   * PUT /api/v1/devices/{device_id}/files/content
+   *
+   * Upload a file straight to a printer
+   */
+  uploadDeviceFile(
+    request: {
+      path: operations["upload-device-file"]["parameters"]["path"];
+      query: operations["upload-device-file"]["parameters"]["query"];
+      body: RequestInit["body"];
+      onProgress?: (sent: number, total: number) => void;
+    },
+    signal?: AbortSignal,
+  ): Promise<operations["upload-device-file"]["responses"][200]["content"]["application/json"]>;
 
   /**
    * PUT /api/v1/storages/{storage}/content
@@ -2514,6 +2590,7 @@ export function bindOperations(transport: Transport): Operations {
     getModuleWhy: (request, signal) => transport.call(operationTable["get-module-why"], request, signal),
     getModuleWhyNot: (request, signal) => transport.call(operationTable["get-module-why-not"], request, signal),
     getPrincipal: (request = {}, signal) => transport.call(operationTable["get-principal"], request, signal),
+    getPrinterAddress: (request = {}, signal) => transport.call(operationTable["get-printer-address"], request, signal),
     getPrinterAuthority: (request = {}, signal) => transport.call(operationTable["get-printer-authority"], request, signal),
     getReadiness: (request = {}, signal) => transport.call(operationTable["get-readiness"], request, signal),
     getResource: (request, signal) => transport.call(operationTable["get-resource"], request, signal),
@@ -2529,6 +2606,7 @@ export function bindOperations(transport: Transport): Operations {
     getUiSettings: (request = {}, signal) => transport.call(operationTable["get-ui-settings"], request, signal),
     installModule: (request, signal) => transport.call(operationTable["install-module"], request, signal),
     listAccounts: (request = {}, signal) => transport.call(operationTable["list-accounts"], request, signal),
+    listAllowedOrigins: (request = {}, signal) => transport.call(operationTable["list-allowed-origins"], request, signal),
     listCameraSettings: (request = {}, signal) => transport.call(operationTable["list-camera-settings"], request, signal),
     listCameraTypes: (request = {}, signal) => transport.call(operationTable["list-camera-types"], request, signal),
     listCameras: (request = {}, signal) => transport.call(operationTable["list-cameras"], request, signal),
@@ -2571,6 +2649,7 @@ export function bindOperations(transport: Transport): Operations {
     listVocabularies: (request = {}, signal) => transport.call(operationTable["list-vocabularies"], request, signal),
     logout: (request = {}, signal) => transport.call(operationTable["logout"], request, signal),
     moveStorageEntry: (request, signal) => transport.call(operationTable["move-storage-entry"], request, signal),
+    openPageSession: (request = {}, signal) => transport.call(operationTable["open-page-session"], request, signal),
     passwordLogin: (request, signal) => transport.call(operationTable["password-login"], request, signal),
     planModuleInstall: (request, signal) => transport.call(operationTable["plan-module-install"], request, signal),
     postStorageObject: (request, signal) => transport.call(operationTable["post-storage-object"], request, signal),
@@ -2601,12 +2680,14 @@ export function bindOperations(transport: Transport): Operations {
     sendPrinterGcode: (request, signal) => transport.call(operationTable["send-printer-gcode"], request, signal),
     setAccountPassword: (request, signal) => transport.call(operationTable["set-account-password"], request, signal),
     setAccountRole: (request, signal) => transport.call(operationTable["set-account-role"], request, signal),
+    setAllowedOrigins: (request, signal) => transport.call(operationTable["set-allowed-origins"], request, signal),
     setDefaultDashboard: (request, signal) => transport.call(operationTable["set-default-dashboard"], request, signal),
     setDeviceLabels: (request, signal) => transport.call(operationTable["set-device-labels"], request, signal),
     setDeviceName: (request, signal) => transport.call(operationTable["set-device-name"], request, signal),
     setDeviceTags: (request, signal) => transport.call(operationTable["set-device-tags"], request, signal),
     setDiscoveryVisibility: (request, signal) => transport.call(operationTable["set-discovery-visibility"], request, signal),
     setModuleMarketplace: (request, signal) => transport.call(operationTable["set-module-marketplace"], request, signal),
+    setPrinterAddress: (request, signal) => transport.call(operationTable["set-printer-address"], request, signal),
     setTimeServer: (request, signal) => transport.call(operationTable["set-time-server"], request, signal),
     stageServerUpgrade: (request, signal) => transport.call(operationTable["stage-server-upgrade"], request, signal),
     stageServerUpgradeBundle: (request, signal) => transport.call(operationTable["stage-server-upgrade-bundle"], request, signal),
@@ -2616,6 +2697,7 @@ export function bindOperations(transport: Transport): Operations {
     streamCamera: (request, signal) => transport.call(operationTable["stream-camera"], request, signal),
     streamEvents: (request = {}, signal) => transport.call(operationTable["stream-events"], request, signal),
     uninstallModule: (request, signal) => transport.call(operationTable["uninstall-module"], request, signal),
+    uploadDeviceFile: (request, signal) => transport.call(operationTable["upload-device-file"], request, signal),
     uploadStorageObject: (request, signal) => transport.call(operationTable["upload-storage-object"], request, signal),
     watchCamera: (request, signal) => transport.call(operationTable["watch-camera"], request, signal),
     withdrawDeviceVerbGrant: (request, signal) => transport.call(operationTable["withdraw-device-verb-grant"], request, signal),

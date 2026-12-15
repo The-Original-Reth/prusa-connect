@@ -132,6 +132,23 @@ jobs:
       matrix:
         extension: ${{ fromJSON(needs.plan.outputs.extensions) }}
 
+    # An extension with a database of its own tests it on SQLite and on this
+    # Postgres. The gate step requires both, so a test cannot skip Postgres.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: authz
+          POSTGRES_PASSWORD: authz
+          POSTGRES_DB: authz
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U authz"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
     - name: Checkout code
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -152,6 +169,7 @@ jobs:
           extensions/**/pnpm-lock.yaml
 
     - name: Set up Go
+      id: setup-go
       uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
       with:
         go-version-file: go.mod
@@ -159,7 +177,8 @@ jobs:
 
     # extension.mk installs the golangci-lint version the root Makefile pins
     # when the one on the path is another, which takes a compile of about
-    # twenty seconds. The key is that pin.
+    # twenty seconds. The key is that pin and the Go that compiled it, because
+    # golangci-lint refuses a tree whose go directive is newer than its own Go.
     - name: Read the golangci-lint pin
       id: golangci
       run: echo "version=$(sed -n 's/^GOLANGCI_VERSION = //p' Makefile)" >> "$GITHUB_OUTPUT"
@@ -168,9 +187,12 @@ jobs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ~/go/bin/golangci-lint
-        key: extension-golangci-lint-${{ runner.os }}-${{ steps.golangci.outputs.version }}
+        key: extension-golangci-lint-${{ runner.os }}-${{ steps.golangci.outputs.version }}-go${{ steps.setup-go.outputs.go-version }}
 
     - name: Run the gate of ${{ matrix.extension }}
+      env:
+        AUTHZ_TEST_POSTGRES_DSN: postgres://authz:authz@localhost:5432/authz?sslmode=disable
+        AUTHZ_REQUIRED_ENGINES: sqlite,postgres
       run: make -C extensions check EXT=${{ matrix.extension }}
 
   # The one result for the whole workflow, under the name the single job had.

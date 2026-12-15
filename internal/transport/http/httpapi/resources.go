@@ -208,12 +208,12 @@ type ResourceSpec struct {
 	Config ResourceConfig `json:"config" doc:"Settings owned and validated by the implementation named by type."`
 	// HiddenContributions are the module UI contributions the operator hides
 	// for every viewer, each as <slot key>/<identity>: the slot key is the
-	// contributes key (pages, settings, device_card, device_section,
-	// device_tab, device_action, file_action, print_section) and the identity
-	// is the page path, or the id for every other slot. Dashboard cards are
-	// not hidden this way. Hiding is visibility and not access control. An
+	// contributes key (pages, device_card, device_section, device_tab,
+	// device_action, file_action, print_section) and the identity is the page
+	// path, or the id for every other slot. Dashboard cards, a module's
+	// settings tabs and its Printer tab cards are not hidden this way. Hiding is visibility and not access control. An
 	// entry the manifest does not declare is kept and has no effect.
-	HiddenContributions []string `json:"hidden_contributions,omitempty" maxItems:"64" nullable:"false" doc:"UI contributions of a module hidden for every viewer, each as slot key and identity joined by one /: pages/<path>, or settings, device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. Dashboard cards cannot be hidden. At most 64, each at most 200 characters, no duplicates. This hides a menu entry or a block and grants or removes no access: a hidden page still answers a direct link. An entry the module does not declare is kept and has no effect. Omitted or empty hides nothing." example:"[\"device_card/fleet-stats\"]"`
+	HiddenContributions []string `json:"hidden_contributions,omitempty" maxItems:"64" nullable:"false" doc:"UI contributions of a module hidden for every viewer, each as slot key and identity joined by one /: pages/<path>, or device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. Dashboard cards, a module's settings tabs and its Printer tab cards cannot be hidden. At most 64, each at most 200 characters, no duplicates. This hides a menu entry or a block and grants or removes no access: a hidden page still answers a direct link. An entry the module does not declare is kept and has no effect. Omitted or empty hides nothing." example:"[\"device_card/fleet-stats\"]"`
 	// MemoryMiB is the operator's memory budget for a service module's
 	// process. Zero follows the module's recommendation, or the server
 	// default when it makes none.
@@ -221,6 +221,10 @@ type ResourceSpec struct {
 	// OnOverMemory is what the host does when a service module's process goes
 	// over its budget. Empty is stop.
 	OnOverMemory string `json:"on_over_memory,omitempty" enum:"stop,warn" doc:"What the host does when a service module's process goes over its memory budget: stop kills the process and counts towards switching the module off, warn keeps it running and marks the status over_budget. Omitted is stop. Only a service module takes it. The write replaces the whole spec, so a client that leaves it out resets it to stop."`
+	// StagedRoutes is the limit of each staged route the operator approved
+	// at install. A write changes the limits and never which routes are
+	// staged (ADR-20261120-xys rule 5).
+	StagedRoutes []ModuleStagedRoute `json:"staged_routes,omitempty" maxItems:"32" doc:"For a service module, each route whose request body the server writes into the module's data directory, with the largest body it takes, from 1 to 4096 MiB. The operator approves each route at install, and a write may change only the limit of a route listed here: a route it does not list keeps its limit, and a route the install did not approve is refused. Changing a limit restarts the module."`
 	// SwitchOff is the operator's own switch-off for a service module. Nil
 	// follows the server's core.modules_switch_off.
 	SwitchOff *ResourceSwitchOffPolicy `json:"switch_off,omitempty" doc:"When the host switches a service module off because it keeps failing. A key left out follows the server's core.modules_switch_off. Only a service module takes it. The write replaces the whole spec, so a client that leaves it out returns the module to the server's setting."`
@@ -310,7 +314,7 @@ type ResourceInstance struct {
 type ResourceModule struct {
 	// Asked is what the install granted: what the release asked for when an
 	// operator approved it. Absent when the install recorded none.
-	Asked *ModuleRequests `json:"asked,omitempty" doc:"What the install granted: the permissions, events and records room the release asked for when an operator approved it. Absent for an install without approval, which leaves the module switched off; switching such a module on starts it with nothing granted."`
+	Asked *ModuleRequests `json:"asked,omitempty" doc:"What the install granted: the permissions, events and records room the release asked for when an operator approved it. Absent for an install without approval, which leaves the module switched off; switching such a module on starts it with nothing granted, and takes the admin role on the organization."`
 	// Title is the name a person reads, from the manifest's title key.
 	Title string `json:"title,omitempty" doc:"The name a person reads, from the manifest's title key. Absent when the manifest names none; the instance name stands in." example:"Spool tracker"`
 	// Version is the release the manifest declared, MAJOR.MINOR.PATCH.
@@ -340,6 +344,8 @@ type ResourceModule struct {
 	// Listening is the ports the declaration grants, which may differ from
 	// the ones the manifest asked for.
 	Listening []ModuleListen `json:"listening,omitempty" doc:"The ports this instance may listen on now, by the name its manifest gave each, with the reason from the manifest. A port the operator moved carries the number it was moved to. Absent when no port is granted."`
+	// AllowedOrigins is the browser origins the declaration grants.
+	AllowedOrigins []string `json:"allowed_origins,omitempty" doc:"The browser origins this module adds to the ones the API answers. A page served from one may call the API from a browser while this instance is switched on. Absent when none is granted." maxItems:"8" nullable:"false"`
 	// Database is the database of its own the declaration grants, with no
 	// credential in it.
 	Database *ResourceDatabase `json:"database,omitempty" doc:"The database of its own this instance was granted. Absent when it was granted none."`
@@ -391,6 +397,8 @@ type ResourceRequirement struct {
 	Module string `json:"module,omitempty" doc:"Another module this one depends on, by its namespace." example:"com.github.acme.threemf"`
 	// Version is the range of that module's releases.
 	Version string `json:"version,omitempty" doc:"The constraint on that module's releases, in Composer's grammar." example:"^1.2"`
+	// Header is a request header the module cannot work without.
+	Header string `json:"header,omitempty" doc:"A request header the module marked required. The instance does not start while its service block does not grant it." example:"Print-After-Upload"`
 	// Reason is why a module is suggested.
 	Reason string `json:"reason,omitempty" doc:"For a suggestion, why the module is suggested, from the manifest."`
 	// Met says whether the dependency is met.
@@ -442,9 +450,9 @@ type ResourceUI struct {
 	// hidden_contributions, and it cannot show an entry the operator hid.
 	// Exports and Imports are the components the bundle hands other bundles
 	// and draws from them.
-	Exports []ResourceUIExport `json:"exports,omitempty" doc:"The components this bundle hands other modules' bundles."                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   maxItems:"16" nullable:"false"`
-	Imports []ResourceUIImport `json:"imports,omitempty" doc:"The components of other modules this bundle draws."                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         maxItems:"16" nullable:"false"`
-	Hidden  []string           `json:"hidden,omitempty"  doc:"The entries of its own interface the running module hides now, each as slot key and identity joined by one /, in the form hidden_contributions takes: pages/<path>, or settings, device_card, device_section, device_tab, device_action, file_action or print_section followed by /<id>. The module states it while it runs, such as when a feature of its own is switched off, and it is empty after each start until the module states it again. A client hides an entry that is here or in hidden_contributions. Like those, a hidden page still answers a direct link. Omitted or empty hides nothing." maxItems:"64" nullable:"false" example:"[\"pages/customers\"]"`
+	Exports []ResourceUIExport `json:"exports,omitempty" doc:"The components this bundle hands other modules' bundles."                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                maxItems:"16" nullable:"false"`
+	Imports []ResourceUIImport `json:"imports,omitempty" doc:"The components of other modules this bundle draws."                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      maxItems:"16" nullable:"false"`
+	Hidden  []string           `json:"hidden,omitempty"  doc:"The entries of its own interface the running module hides now, each as slot key and identity joined by one /: pages/<path>, or settings, device_card, device_section, device_info_section, device_tab, device_action, file_action or print_section followed by /<id>. The module states it while it runs, such as when a feature of its own is switched off, and it is empty after each start until the module states it again. A client hides an entry that is here or in hidden_contributions. Like those, a hidden page still answers a direct link. Omitted or empty hides nothing." maxItems:"64" nullable:"false" example:"[\"pages/customers\"]"`
 }
 
 // ResourceUIExport is one component a bundle hands other bundles.
@@ -498,6 +506,8 @@ type ResourceSection struct {
 	FileTypes []string `json:"file_types,omitempty" doc:"For a slot handed a file, the file types the entry is drawn for: a lowercase extension with its dot, such as .3mf. Absent for every file." maxItems:"16" nullable:"false"`
 	// Devices limits an entry of a slot handed a device.
 	Devices *ResourceDeviceSelector `json:"devices,omitempty" doc:"On a device slot, the devices the entry is drawn for. Absent for every device."`
+	// CrossOriginIsolated is the manifest's cross_origin_isolated.
+	CrossOriginIsolated bool `json:"cross_origin_isolated,omitempty" doc:"On a printer tab, true when the module's manifest asks for the tab's page to be cross-origin isolated. The server then sends that page with both isolation headers unless the tab is hidden, and a client opens and leaves the tab with a full page load. Absent otherwise."`
 }
 
 // ResourceCard is one card a module offers for a dashboard. The page draws the

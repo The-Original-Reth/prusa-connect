@@ -1,4 +1,15 @@
 {
   "schema": 1,
-  "aliases": []
+  "aliases": [
+    {
+      "spelling": "XLP",
+      "model": "XL",
+      "source": "Prusa-Firmware-Buddy include/common/printer_model_data.hpp: the XL+ row (PrinterModel::xls) has id_str XLP, and src/common/printer_model.cpp selects it by extended_printer_type inside the XL's firmware image"
+    },
+    {
+      "spelling": "3.1.1",
+      "model": "XL",
+      "source": "Prusa-Firmware-Buddy include/common/printer_model_data.hpp: the XL+ row (PrinterModel::xls) has version { 3, 1, 1 }"
+    }
+  ]
 }

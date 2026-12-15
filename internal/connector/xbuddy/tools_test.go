@@ -95,6 +95,19 @@ func TestTheNumberedInfoBecomesTheTree(t *testing.T) {
 			layout: layoutHeads, heads: 5,
 		},
 		{
+			name:  "an XLP with heads 1 and 3 of 5 fitted is read as an XL",
+			model: "XLP",
+			info: `{"tools":{"1":` + numberedEntry("0.40", false, false, "PLA") +
+				`,"3":` + numberedEntry("0.40", false, false, "PETG") + `},"slots":2}`,
+			want: map[string]string{
+				connectorapi.ToolCountPath:                   "5",
+				tool("1", connectorapi.ToolEnabled):          "false",
+				tool("2", connectorapi.MaterialAbbreviation): `"PETG"`,
+				tool("4", connectorapi.ToolEnabled):          "false",
+			},
+			layout: layoutHeads, heads: 5,
+		},
+		{
 			name:  "an INDX with eight heads",
 			model: "CoreOne_INDX",
 			info: `{"tools":{"1":` + numberedEntry("0.40", false, false, "PLA") +
@@ -106,6 +119,42 @@ func TestTheNumberedInfoBecomesTheTree(t *testing.T) {
 				tool("6", connectorapi.ToolEnabled):           "false",
 			},
 			layout: layoutHeads, heads: 8,
+		},
+		{
+			name:  "an INDX in the firmware's spelling with four heads stays four",
+			model: "COREONEINDX",
+			info: `{"tools":{"1":` + numberedEntry("0.40", false, false, "PLA") +
+				`,"4":` + numberedEntry("0.40", false, true, "PETG") + `},"slots":2}`,
+			want: map[string]string{
+				connectorapi.ToolCountPath:                   "4",
+				tool("3", connectorapi.MaterialAbbreviation): `"PETG"`,
+				tool("1", connectorapi.ToolEnabled):          "false",
+			},
+			absent: []string{tool("4", connectorapi.ToolEnabled)},
+			layout: layoutHeads, heads: 4,
+		},
+		{
+			name:  "an INDX L in the firmware's spelling with eight heads",
+			model: "COREONEL-INDX",
+			info: `{"tools":{"1":` + numberedEntry("0.40", false, false, "PLA") +
+				`,"8":` + numberedEntry("0.40", false, true, "PETG") + `},"slots":2}`,
+			want: map[string]string{
+				connectorapi.ToolCountPath:                   "8",
+				tool("7", connectorapi.MaterialAbbreviation): `"PETG"`,
+				tool("6", connectorapi.ToolEnabled):          "false",
+			},
+			layout: layoutHeads, heads: 8,
+		},
+		{
+			name:  "an INDX with three heads listed is a four-head build",
+			model: "CoreOne_INDX",
+			info: `{"tools":{"1":` + numberedEntry("0.40", false, false, "PLA") +
+				`,"3":` + numberedEntry("0.40", false, false, "PETG") + `},"slots":2}`,
+			want: map[string]string{
+				connectorapi.ToolCountPath:          "4",
+				tool("3", connectorapi.ToolEnabled): "false",
+			},
+			layout: layoutHeads, heads: 4,
 		},
 		{
 			name:  "an MK4S with an MMU3 is one head with a feeder of five slots",
@@ -331,7 +380,7 @@ func TestReservedPathsNameTheToolsINFOWrites(t *testing.T) {
 	require.Len(t, legacySlotPaths(), 1+len(legacyFlatPaths)+legacySlotCount*len(legacySlotMembers))
 }
 
-const reportedInstance = `{"uuid":"i-1","package":{"uuid":"p-1","material":{"uuid":"m-1","type":"PLA",` +
+const reportedInstance = `{"uuid":"i-1","package":{"uuid":"p-1","nominal_netto_full_weight":750,"material":{"uuid":"m-1","type":"PLA",` +
 	`"abbreviation":"PLA","primary_color":{"color_rgba":"#ff0000ff"},` +
 	`"properties":{"min_print_temperature":190,"max_print_temperature":230}}` +
 	`},"actual_netto_full_weight":1000}`
@@ -353,6 +402,7 @@ func TestTreeMaterialPublishesTheInstance(t *testing.T) {
 		connectorapi.MaterialAbbreviation:                      `"PLA"`,
 		connectorapi.MaterialColor:                             `"#ff0000ff"`,
 		connectorapi.MaterialFullWeight:                        "1000",
+		connectorapi.MaterialNominalFullWeight:                 "750",
 		connectorapi.MaterialProperty("min_print_temperature"): "190",
 		connectorapi.MaterialProperty("max_print_temperature"): "230",
 	} {
@@ -368,6 +418,7 @@ func TestTreeMaterialDropsTheInstanceItNoLongerReports(t *testing.T) {
 	gone := []string{
 		connectorapi.MaterialInstanceUUID, connectorapi.MaterialPackageUUID, connectorapi.MaterialUUID,
 		connectorapi.MaterialType, connectorapi.MaterialColor, connectorapi.MaterialFullWeight,
+		connectorapi.MaterialNominalFullWeight,
 		connectorapi.MaterialProperty("min_print_temperature"),
 		connectorapi.MaterialProperty("max_print_temperature"),
 	}

@@ -26,9 +26,11 @@ const previewCacheEntries = 256
 // previewCache holds what was read out of a file, keyed by the file's identity
 // and not by its name alone.
 //
-// The key carries the length and the modification time, so a file replaced
-// under the same name is a different key and the old preview is never served
-// for the new file. Nothing here has to be invalidated on a write.
+// The key carries the length and the modification time, and the file's SHA-256
+// digest when the storage keeps one. A file replaced under the same name is a
+// different key, even by one of the same length within the same second, so the
+// old preview is never served for the new file. Nothing here has to be
+// invalidated on a write.
 type previewCache struct {
 	mu      sync.Mutex
 	entries map[previewKey]printfile.Preview
@@ -59,6 +61,9 @@ type previewKey struct {
 	path     string
 	size     int64
 	modified int64
+	// digest is the storage's SHA-256 of the file, empty when it keeps none and
+	// for every file on a printer.
+	digest string
 }
 
 func newPreviewCache(maxBytes int) *previewCache {
@@ -98,14 +103,26 @@ func (c *previewCache) put(key previewKey, preview printfile.Preview) {
 }
 
 // store is put with the lock already held.
+//
+// The first answer for a key is kept, with one exception: a picture replaces
+// a verdict of no picture. A printer asked about a file it is still taking
+// answers without the picture, under the version the whole file will have,
+// and the picture it sends a moment later is the truth about that version.
+// Keeping the first answer there left a file without its picture until the
+// server restarted, while the copy on disk held it.
 func (c *previewCache) store(key previewKey, preview printfile.Preview) {
-	if _, seen := c.entries[key]; seen {
-		return
-	}
+	if held, seen := c.entries[key]; seen {
+		if held.Thumbnail != nil || preview.Thumbnail == nil {
+			return
+		}
 
-	c.entries[key] = preview
-	c.order = append(c.order, key)
-	c.bytes += previewBytes(key, preview)
+		c.bytes += previewBytes(key, preview) - previewBytes(key, held)
+		c.entries[key] = preview
+	} else {
+		c.entries[key] = preview
+		c.order = append(c.order, key)
+		c.bytes += previewBytes(key, preview)
+	}
 
 	for len(c.order) > previewCacheEntries || (c.bytes > c.maxBytes && len(c.order) > 1) {
 		oldest := c.order[0]
@@ -202,7 +219,9 @@ func (p storagePlane) preview(
 		return answered.preview, answered.facts
 	}
 
-	key := previewKey{storage: storage, path: info.Path, size: info.Size, modified: info.MTime}
+	key := previewKey{
+		storage: storage, path: info.Path, size: info.Size, modified: info.MTime, digest: info.SHA256,
+	}
 
 	return p.previews.once(ctx, key, func() printfile.Preview {
 		file, err := p.stores.Open(ctx, storage, info.Path)

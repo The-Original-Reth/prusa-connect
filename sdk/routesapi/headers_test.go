@@ -53,6 +53,7 @@ func TestAModuleCannotSetTheCoresHeaders(t *testing.T) {
 			"Set-Cookie":                          {"session=planted; Path=/"},
 			"Content-Security-Policy":             {"default-src *"},
 			"Content-Security-Policy-Report-Only": {"default-src *"},
+			"Service-Worker-Allowed":              {"/"},
 			"Strict-Transport-Security":           {"max-age=0"},
 			"Access-Control-Allow-Origin":         {"*"},
 			"Access-Control-Allow-Credentials":    {"true"},
@@ -101,5 +102,37 @@ func TestACallPassesNoCredentialOn(t *testing.T) {
 
 	if len(request.Headers) != 1 || request.Headers["If-None-Match"][0] != `"7"` {
 		t.Fatalf("the other module received %v", request.Headers)
+	}
+}
+
+// A header the operator granted reaches the module beside the ones every
+// module gets. A granted name that carries a credential still does not.
+func TestAGrantedHeaderReachesAModuleAndACredentialNever(t *testing.T) {
+	t.Parallel()
+
+	headers := http.Header{}
+	headers.Set("Print-After-Upload", "?1")
+	headers.Set("Overwrite", "?1")
+	headers.Set("Content-Type", "text/x.gcode")
+	headers.Set("Cookie", "secret")
+	headers.Set("X-Api-Key", "secret")
+	headers.Set("Authorization", "secret")
+
+	passed := routesapi.GrantedRequestHeaders(headers,
+		[]string{"print-after-upload", "Cookie", "X-Api-Key", "Authorization"})
+
+	want := map[string]string{"Print-After-Upload": "?1", "Content-Type": "text/x.gcode"}
+	if len(passed) != len(want) {
+		t.Fatalf("passed %v, want %v", passed, want)
+	}
+
+	for name, value := range want {
+		if got := passed[name]; len(got) != 1 || got[0] != value {
+			t.Errorf("%s is %v, want %q", name, got, value)
+		}
+	}
+
+	if got := routesapi.RequestHeaders(headers); got["Print-After-Upload"] != nil {
+		t.Errorf("an ungranted header passed: %v", got)
 	}
 }

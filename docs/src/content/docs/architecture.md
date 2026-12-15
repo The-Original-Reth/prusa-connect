@@ -33,8 +33,8 @@ The connector's `listener.addr` is empty by default, and then printers dial the
 API listener like every other client. Set it when the two clients need different
 certificates. A printer verifies one CA certificate loaded from a USB stick and
 speaks TLS 1.2 with a single ECDSA cipher suite. A browser verifies against its
-own trust store and should be held to TLS 1.3. One socket cannot do both: the
-printer's floor becomes everybody's floor.
+own trust store. One socket cannot do both: it presents one certificate to two
+trust stores.
 
 See [configuration](./config.md) for every key.
 

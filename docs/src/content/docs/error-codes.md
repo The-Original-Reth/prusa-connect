@@ -28,7 +28,7 @@ The machine-readable copy of this page is `docs/errors/error-codes.json`.
 
 Every key a `params` object can carry is in this set, and a code that declares a key outside it fails the build. A key names one fact: the instance a refusal is about is `resource`, carrying the kind, a colon and the name. A key holding a bound names its unit or its subject, so a byte count is `limit_bytes` and a count of streams is `limit_streams`.
 
-`action`, `allowed_characters`, `argument`, `attempts`, `coarsest_step`, `command_id`, `conflicts`, `credential`, `cycle`, `declared`, `device_id`, `event`, `expected_size`, `expires_at`, `extension`, `field`, `file`, `firmware`, `found`, `gcode`, `header`, `held_by`, `id`, `instances`, `job_id`, `kind`, `limit_bytes`, `limit_characters`, `limit_dashboards`, `limit_streams`, `limit_tags`, `location`, `machine_reason`, `max`, `method`, `min`, `mount`, `name`, `object`, `op`, `path`, `preset_models`, `previous_firmware`, `printer_model`, `provider`, `reason`, `relation`, `requires`, `resource`, `retry_after_seconds`, `serves`, `size`, `source`, `state`, `storage_id`, `subject`, `suggested_verb`, `supported`, `tag`, `timeout_ms`, `transfer_id`, `type`, `verb`, `verb_count`, `verbs`, `version`, `word`
+`action`, `allowed_characters`, `argument`, `attempts`, `coarsest_step`, `command_id`, `conflicts`, `credential`, `cycle`, `declared`, `device_id`, `event`, `expected_size`, `expires_at`, `extension`, `field`, `file`, `firmware`, `found`, `gcode`, `header`, `held_by`, `id`, `instances`, `job_id`, `kind`, `limit_bytes`, `limit_characters`, `limit_dashboards`, `limit_streams`, `limit_tags`, `location`, `machine_reason`, `max`, `method`, `min`, `mount`, `name`, `object`, `op`, `path`, `preset_models`, `previous_firmware`, `printer_model`, `provider`, `read_only`, `reason`, `relation`, `requires`, `resource`, `retry_after_seconds`, `serves`, `size`, `source`, `state`, `storage_id`, `subject`, `suggested_verb`, `supported`, `tag`, `timeout_ms`, `transfer_id`, `type`, `verb`, `verb_count`, `verbs`, `version`, `word`
 
 ## core.auth
 
@@ -232,6 +232,16 @@ No api credential has that id.
 - **parameters** `credential`
 - **what to do** List your credentials and use an id from the listing. A revoked credential is gone and needs no second revocation.
 
+### `core.auth/CROSS_ORIGIN_REFUSED` {#core-auth-cross-origin-refused}
+
+A page on another origin sent a write.
+
+- **status** `403`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `method`, `path`
+- **what to do** Send it from a page this server serves, or add the page's origin under Settings, allowed origins. A client that is not a browser sends no Origin header and is not refused.
+
 ### `core.auth/DECLARATION_REFUSED` {#core-auth-declaration-refused}
 
 The extension may not declare a permission on that object.
@@ -271,6 +281,16 @@ The authorization graph could not be read.
 - **occurrence detail** redacted
 - **parameters** none
 - **what to do** Nothing the caller can do. Quote the trace id when reporting it.
+
+### `core.auth/HOST_REFUSED` {#core-auth-host-refused}
+
+This server serves no request with no credential to a name it does not know.
+
+- **status** `403`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `name`
+- **what to do** Open the server by its IP address, then add this name under Settings, Server, Network, such as http://printers.example:8080. It can also go under core.api.allowed_origins in the configuration file. Until then the server refuses every client sent to this name, a browser or not, because a web page could have pointed the name at it.
 
 ### `core.auth/INVALID_DEVICE_NAME` {#core-auth-invalid-device-name}
 
@@ -360,7 +380,7 @@ The username or password is wrong.
 - **retryable** no
 - **occurrence detail** redacted
 - **parameters** none
-- **what to do** Type the username and the password again. An administrator sets a new password for an account whose password nobody has.
+- **what to do** Type the username and the password again. If you forgot the password, ask an administrator to set a new one.
 
 ### `core.auth/MISSING_EPOCH` {#core-auth-missing-epoch}
 
@@ -371,6 +391,46 @@ The permissions epoch row is missing.
 - **occurrence detail** redacted
 - **parameters** none
 - **what to do** Nothing the caller can do. Quote the trace id when reporting it.
+
+### `core.auth/MODULE_GRANT_TOO_WIDE` {#core-auth-module-grant-too-wide}
+
+A module may not be given that role.
+
+- **status** `422`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `object`, `relation`, `name`, `subject`
+- **what to do** Give the module operator on each printer it should act on. Manager or owner on a printer, manager on a resource kind and a dangerous verb are not written for a module.
+
+### `core.auth/MODULE_SERVICE_WORKER_REFUSED` {#core-auth-module-service-worker-refused}
+
+A module's address does not serve a service worker.
+
+- **status** `403`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `path`
+- **what to do** Register no service worker from a module's address. Draw the module's page in its bundle, which the app loads as a script.
+
+### `core.auth/PAGE_SESSION_LIMITED` {#core-auth-page-session-limited}
+
+This app opened too many page sessions from this address.
+
+- **status** `429`
+- **retryable** yes
+- **occurrence detail** shown
+- **parameters** none
+- **what to do** Wait ten minutes, then open the page again.
+
+### `core.auth/PAGE_SESSION_REFUSED` {#core-auth-page-session-refused}
+
+Only an app pairing credential opens a page session.
+
+- **status** `403`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** none
+- **what to do** Send the credential an app collected through the app pairing as Authorization: Bearer. A session, a credential a person minted and a page session open none, and a cookie is never read here.
 
 ### `core.auth/PAIRING_EXISTS` {#core-auth-pairing-exists}
 
@@ -514,6 +574,26 @@ This server could not write the release into its modules directory.
 - **parameters** `source`
 - **what to do** Check that core.modules names a directory this server can write, such as one on a volume rather than beside a read-only configuration file, then install again.
 
+### `core.internal/MODULE_STORAGE_FULL` {#core-internal-module-storage-full}
+
+The disk that holds the module's data has no room for the request body.
+
+- **status** `507`
+- **retryable** yes
+- **occurrence detail** shown
+- **parameters** none
+- **what to do** Send a smaller body, or ask the operator to free space on the server's disk and then send it again.
+
+### `core.internal/MODULE_UPLOADS_BUSY` {#core-internal-module-uploads-busy}
+
+The module is receiving as many large bodies at once as the server allows it.
+
+- **status** `503`
+- **retryable** yes
+- **occurrence detail** shown
+- **parameters** none
+- **what to do** Wait for the number of seconds in Retry-After and send the body again.
+
 ### `core.internal/RESOURCE_BREAKER_OPEN` {#core-internal-resource-breaker-open}
 
 The resource is failing and its circuit breaker is open.
@@ -553,6 +633,16 @@ The module requires something this build of the server does not offer, so it was
 - **occurrence detail** shown
 - **parameters** `resource`, `requires`, `serves`
 - **what to do** Run a build of the server that serves the capability or falls in the core range named here, or install a release of the module built for this server.
+
+### `core.internal/RESOURCE_HEADER_NOT_GRANTED` {#core-internal-resource-header-not-granted}
+
+The module cannot work without a request header this server did not grant it, so it was not started.
+
+- **status** `500`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `resource`, `header`
+- **what to do** Grant the header named here in service.request_headers of the instance, or install the module again with approve.
 
 ### `core.internal/RESOURCE_MANIFEST_DISAGREES` {#core-internal-resource-manifest-disagrees}
 
@@ -848,13 +938,13 @@ The printer refused the command.
 
 ### `core.printer/COMMAND_UNANSWERED` {#core-printer-command-unanswered}
 
-The printer lost its connection before it answered the command.
+The printer gave no usable answer to the command.
 
 - **status** `409`
 - **retryable** no
 - **occurrence detail** shown
 - **parameters** `verb`, `command_id`
-- **what to do** The command reached the printer, so it may have been carried out. Read the printer's state when it connects again and decide from that, rather than sending the command a second time. This server does not resend it for you.
+- **what to do** The command reached the printer, so it may have been carried out. Read the printer's state once the server can read it again and decide from that, rather than sending the command a second time. This server does not resend it for you.
 
 ### `core.printer/DEVICE_RESIDENT` {#core-printer-device-resident}
 
@@ -883,7 +973,7 @@ A file of that name is already on the printer.
 - **status** `409`
 - **retryable** no
 - **occurrence detail** shown
-- **parameters** `device_id`, `path`
+- **parameters** `device_id`, `path`, `read_only`
 - **what to do** Ask the person whether to replace the file on the printer. If they agree, send the same request again with replace set to true, which deletes the printer's file first. Otherwise send the file under another name.
 
 ### `core.printer/FLASH_NOT_SENT` {#core-printer-flash-not-sent}
@@ -1236,7 +1326,7 @@ The marketplace is switched off on this server.
 - **retryable** no
 - **occurrence detail** shown
 - **parameters** `source`
-- **what to do** Switch the marketplace on again in the Extensions settings, or install the release from a path or an address in from. Modules already installed from it keep running.
+- **what to do** Switch the marketplace on again in the Extensions settings, or install the release from the local index. Modules already installed from it keep running.
 
 ### `core.resource/MARKETPLACE_UNREACHABLE` {#core-resource-marketplace-unreachable}
 
@@ -1246,7 +1336,7 @@ The marketplace did not answer, so this server cannot say what it offers.
 - **retryable** yes
 - **occurrence detail** shown
 - **parameters** `source`
-- **what to do** Try again in a moment. If it keeps failing, check that core.marketplace.url is right and that this server reaches it, or install the release from a path or an address in from.
+- **what to do** Try again in a moment. If it keeps failing, check that core.marketplace.url is right and that this server reaches it, or install the release from the local index.
 
 ### `core.resource/MODULES_DISABLED` {#core-resource-modules-disabled}
 
@@ -1308,6 +1398,16 @@ A module the install needs is in no index this server reads.
 - **parameters** `resource`, `requires`
 - **what to do** requires names each missing module and its range. Install it from a release file first, add it to the index in the modules directory or to core.modules_local, or switch the marketplace on.
 
+### `core.resource/MODULE_DOWNGRADE_REFUSED` {#core-resource-module-downgrade-refused}
+
+The release is older than the one installed.
+
+- **status** `409`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `name`, `version`
+- **what to do** Install a release that is not older than the installed one, or send allow_downgrade to replace the module with the older release.
+
 ### `core.resource/MODULE_DOWNLOAD_FAILED` {#core-resource-module-download-failed}
 
 This server could not download the release.
@@ -1316,7 +1416,7 @@ This server could not download the release.
 - **retryable** yes
 - **occurrence detail** shown
 - **parameters** `source`
-- **what to do** Try again in a moment. If it keeps failing, the release's address is not one this server downloads from: it answered with an error, or it leads to this machine or the local network. Install the release from a path on this server instead.
+- **what to do** Try again in a moment. If it keeps failing, the release's address is not one this server downloads from: it answered with an error, or it leads to this machine or the local network. The operator can list the release in index.json in the modules directory by a path on this server, or run prusa-connect module add -from with that path.
 
 ### `core.resource/MODULE_FILES_HELD` {#core-resource-module-files-held}
 
@@ -1388,6 +1488,16 @@ Other installed modules require this module.
 - **parameters** `resource`, `requires`
 - **what to do** requires names each module that requires this one and its range. Remove or switch off those modules first, or update them to releases that work with the change.
 
+### `core.resource/MODULE_SOURCE_AMBIGUOUS` {#core-resource-module-source-ambiguous}
+
+The local index lists this release more than once with different sources.
+
+- **status** `409`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `name`, `version`
+- **what to do** Edit index.json in the modules directory so the module and version appear once, or with the same source and sha256 each time.
+
 ### `core.resource/MODULE_UPDATE_ROLLED_BACK` {#core-resource-module-update-rolled-back}
 
 The new release did not start, so the release it replaced runs again.
@@ -1397,6 +1507,16 @@ The new release did not start, so the release it replaced runs again.
 - **occurrence detail** shown
 - **parameters** `name`, `version`, `declared`, `reason`
 - **what to do** Nothing of the update was kept: the files, the declaration and the grants are those of the release named declared, and a database of the module's own is as it was before, because a migration that fails is undone whole. reason says why the new release did not start, such as a migration that failed or a database a newer release migrated. Install a release that fixes it.
+
+### `core.resource/RELEASE_SOURCE_UNAVAILABLE` {#core-resource-release-source-unavailable}
+
+The server could not read the releases from GitHub.
+
+- **status** `502`
+- **retryable** yes
+- **occurrence detail** shown
+- **parameters** none
+- **what to do** Try again in a moment. If it keeps failing, check that this server can reach github.com and that core.upgrade.release_repository, when set, names a repository that exists.
 
 ### `core.resource/SAFE_MODE` {#core-resource-safe-mode}
 
@@ -1470,6 +1590,16 @@ The file extension is not one this storage accepts.
 - **parameters** `storage_id`, `path`, `extension`
 - **what to do** Upload a file with an allowed extension. The allow-list is per storage and is part of the server configuration.
 
+### `core.storage/FILE_NAME_TAKEN` {#core-storage-file-name-taken}
+
+A file of that name is already in the storage.
+
+- **status** `409`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `storage_id`, `path`
+- **what to do** Ask the person whether to replace the file. If they agree, send the same request again with replace set to true. Otherwise use another name.
+
 ### `core.storage/FILE_NOT_FOUND` {#core-storage-file-not-found}
 
 The storage holds no file of that name.
@@ -1480,6 +1610,16 @@ The storage holds no file of that name.
 - **parameters** `storage_id`, `path`
 - **what to do** List the storage and send a name it reports. The name is relative to the storage root.
 
+### `core.storage/FOLDER_NAME_TAKEN` {#core-storage-folder-name-taken}
+
+A folder holds that name, or a folder is moved onto a file.
+
+- **status** `409`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `storage_id`, `path`
+- **what to do** Use another name. A folder is never replaced and never replaces a file, so sending the request again with replace set to true gets the same answer.
+
 ### `core.storage/INVALID_PATH` {#core-storage-invalid-path}
 
 The request names a path this storage will not accept.
@@ -1489,6 +1629,16 @@ The request names a path this storage will not accept.
 - **occurrence detail** shown
 - **parameters** `storage_id`, `path`
 - **what to do** Send a path relative to the storage root, with no .. segment and no drive or leading separator.
+
+### `core.storage/NOT_A_PRINT_FILE` {#core-storage-not-a-print-file}
+
+The file is not a print file.
+
+- **status** `400`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `storage_id`, `path`
+- **what to do** Upload G-code or binary G-code. A file with a print extension must start like one: binary G-code, or text with a G-code comment or command in its first 4 KiB.
 
 ### `core.storage/NOT_FOUND` {#core-storage-not-found}
 
@@ -1652,6 +1802,16 @@ The payload is not one gcode command.
 - **parameters** `gcode`, `command_id`
 - **what to do** Send one command: a G, M or T followed immediately by its number, then its parameters, in printable ASCII and on one line. Several commands are a sequence, not a payload, so split them and send them as separate steps.
 
+### `core.validation/LENGTH_REQUIRED` {#core-validation-length-required}
+
+The upload does not state the file's length.
+
+- **status** `411`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** none
+- **what to do** Send the file with a Content-Length header. A printer that takes the file straight from the request needs its length before the first byte.
+
 ### `core.validation/METHOD_NOT_ALLOWED` {#core-validation-method-not-allowed}
 
 The path exists but publishes no operation for that method.
@@ -1664,7 +1824,7 @@ The path exists but publishes no operation for that method.
 
 ### `core.validation/MODULE_DIGEST_MISMATCH` {#core-validation-module-digest-mismatch}
 
-The downloaded release is not the one the request or the marketplace names.
+The downloaded release is not the one this server's catalogue lists.
 
 - **status** `400`
 - **retryable** no
@@ -1674,13 +1834,13 @@ The downloaded release is not the one the request or the marketplace names.
 
 ### `core.validation/MODULE_NOT_OFFERED` {#core-validation-module-not-offered}
 
-The marketplace offers no such release for this server.
+No catalogue this server reads offers such a release for this server.
 
 - **status** `400`
 - **retryable** no
 - **occurrence detail** shown
 - **parameters** `name`, `version`
-- **what to do** Read the module index again and install a version a row offers, or name the release's address in from. The marketplace lists only releases built for this server's platform and accepting its version.
+- **what to do** Read the module index again and install a version a row offers. The index file, core.modules_local and the marketplace are the only sources. The marketplace lists only releases built for this server's platform and accepting its version.
 
 ### `core.validation/MODULE_NOT_SERVING` {#core-validation-module-not-serving}
 
@@ -1691,6 +1851,16 @@ A module claims this address and is not serving on it.
 - **occurrence detail** shown
 - **parameters** `resource`, `mount`
 - **what to do** Read the instance at /api/v1/resources to see where it stands. A module that is switched on and whose files are not installed is installed with `prusa-connect module add`; one that is switched off is started by declaring it enabled.
+
+### `core.validation/MODULE_SOURCE_NOT_LISTED` {#core-validation-module-source-not-listed}
+
+The release's address or digest is not one this server's catalogue names.
+
+- **status** `400`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `name`, `version`
+- **what to do** An install takes the address and the digest of a release from the local index, core.modules_local or the marketplace, and a request that names another one is refused. Leave from and sha256 out, or copy them from the module's row in the index.
 
 ### `core.validation/PRECONDITION_REQUIRED` {#core-validation-precondition-required}
 
@@ -1841,6 +2011,16 @@ This caller already holds as many event streams as the server allows one.
 - **occurrence detail** shown
 - **parameters** `limit_streams`
 - **what to do** Close a stream before opening another. One stream carries every origin the caller may observe, so a second is rarely needed; narrow one with the origins parameter instead.
+
+### `core.validation/UPLOAD_TOO_LARGE` {#core-validation-upload-too-large}
+
+The file is larger than this server accepts.
+
+- **status** `413`
+- **retryable** no
+- **occurrence detail** shown
+- **parameters** `limit_bytes`
+- **what to do** Send a file of at most {limit_bytes}. An administrator sets the largest file with core.api.max_upload_size.
 
 ### `core.validation/VERSION_CONFLICT` {#core-validation-version-conflict}
 

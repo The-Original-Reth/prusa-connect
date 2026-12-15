@@ -2,6 +2,7 @@ package printers
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"maps"
@@ -118,6 +119,7 @@ type world struct {
 	fleet    *fleet
 	bus      *bus
 	store    *stock.Store
+	db       *sql.DB
 	follower *Follower
 	ctx      context.Context
 }
@@ -132,6 +134,7 @@ func follow(t *testing.T, devices ...deviceapi.Device) *world {
 		fleet: &fleet{devices: map[string]deviceapi.Device{}},
 		bus:   &bus{windows: make(chan busapi.Window), applied: make(chan error)},
 		store: stock.New(db, wirerpc.DatabaseSQLite),
+		db:    db,
 		ctx:   context.Background(),
 	}
 
@@ -251,6 +254,70 @@ func sample(path string, value any) json.RawMessage {
 	})
 }
 
+func TestPendingLoadFollowsOneBusyPeriod(t *testing.T) {
+	w := follow(t, printer("p1", map[connectorapi.ToolID]tool{"0": pla(""), "1": pla("")}))
+	w.start(t)
+	read := func() Load {
+		p, _ := w.follower.Printer("p1")
+		return p.Load
+	}
+	state := func(word string) {
+		w.bus.send(t, busapi.Window{Telemetry: []json.RawMessage{sample(statePath, word)}})
+	}
+	fact := func(from, to string) json.RawMessage {
+		return encode(event.Envelope{Type: event.TypeDeviceStateChanged, Subject: "device:p1",
+			Data: encode(event.StateChanged{DeviceID: "p1", From: from, To: to})})
+	}
+
+	state("BUSY")
+	if read().ID != "" {
+		t.Fatal("telemetry alone offered a selection")
+	}
+	w.bus.send(t, busapi.Window{Events: []json.RawMessage{fact("IDLE", "BUSY")}})
+	first := read()
+	state("MANIPULATING")
+	state("IDLE")
+	if first.ID == "" || read().ID != first.ID || read().Finished || first.Finished {
+		t.Fatal("a sample ended the selection")
+	}
+	w.bus.send(t, busapi.Window{Events: []json.RawMessage{fact("BUSY", "MANIPULATING"), fact("MANIPULATING", "IDLE")}})
+	if got := read(); got.ID != first.ID || !got.Finished {
+		t.Fatal("the load lost its selection before confirmation")
+	}
+
+	w.bus.send(t, busapi.Window{Events: []json.RawMessage{fact("IDLE", "BUSY"), fact("BUSY", "IDLE")}})
+	second := read()
+	if second.ID == first.ID || !second.Finished {
+		t.Fatal("a second load kept the first selection")
+	}
+	w.bus.send(
+		t,
+		busapi.Window{
+			Events: []json.RawMessage{fact("IDLE", "BUSY"), fact("BUSY", "STOPPED"), fact("STOPPED", "IDLE")},
+		},
+	)
+	if stopped := read(); stopped.ID == "" || stopped.ID == second.ID || !stopped.Finished {
+		t.Fatal("a load that ended in STOPPED did not finish")
+	}
+	w.bus.send(t, busapi.Window{Events: []json.RawMessage{fact("IDLE", "BUSY")}})
+	enabled := connectorapi.ToolPath("0", connectorapi.ToolEnabled)
+	w.bus.send(t, busapi.Window{Telemetry: []json.RawMessage{sample(enabled, false)}})
+	w.bus.send(t, busapi.Window{Telemetry: []json.RawMessage{sample(enabled, true)}})
+	remaining := read()
+	if remaining.ForTool("0") != "" || remaining.ForTool("1") == "" {
+		t.Fatalf("after disabling tool 0 the tool ids are %q and %q", remaining.ForTool("0"), remaining.ForTool("1"))
+	}
+	w.bus.send(t, busapi.Window{Events: []json.RawMessage{fact("BUSY", "IDLE")}})
+	if load := read(); !load.Finished || load.ForTool("1") != remaining.ForTool("1") {
+		t.Fatal("the other tool could not confirm its load")
+	}
+	w.bus.send(t, busapi.Window{Events: []json.RawMessage{fact("IDLE", "BUSY")}})
+	w.bus.send(t, busapi.Window{Resync: true})
+	if read().ID != "" {
+		t.Fatal("the selection survived a gap in reports")
+	}
+}
+
 func TestFollowerAppliesAReportedNFCSpool(t *testing.T) {
 	w := follow(t)
 	read, assigned := w.spool(t), w.spool(t)
@@ -368,6 +435,73 @@ func TestAnUnknownNFCSpoolIsShownNotAdded(t *testing.T) {
 
 	if _, ok, err := w.store.SpoolByUUID(w.ctx, "tag-nobody-added"); err != nil || ok {
 		t.Fatalf("a spool was added: %v %v", ok, err)
+	}
+}
+
+// A spool a person put on a tool that reads a tag no spool carries stays
+// there while the printer reports the same tag, whatever material the tag
+// reports. A tag whose own values change is another spool.
+func TestAHandMadeSpoolStaysOnAnUnknownTag(t *testing.T) {
+	// tag is what a real tag reports: an instance, a material, a type and a colour.
+	tag := map[string]any{
+		connectorapi.MaterialUUID: "11111111-1111-4111-8111-111111111111",
+		connectorapi.MaterialType: "PLA", connectorapi.MaterialColor: "#ff0000ff",
+	}
+	reading := func(values map[string]any) deviceapi.Device {
+		d := printer("p1", map[connectorapi.ToolID]tool{"0": pla("tag-nobody-added")})
+		for path, v := range values {
+			d.State[connectorapi.ToolPath("0", path)] = encode(v)
+		}
+
+		return d
+	}
+
+	recoloured := maps.Clone(tag)
+	recoloured[connectorapi.MaterialColor] = "#00ff00ff"
+
+	for _, c := range []struct {
+		name         string
+		abbreviation string
+		first, next  map[string]any
+		stays        bool
+	}{
+		{"the tag reports only its instance", "PLA", nil, nil, true},
+		{"the tag reports another material and colour", "PLA", tag, tag, true},
+		{"a PLA+ spool on a tag that reports PLA", "PLA+", tag, tag, true},
+		{"the tag's own colour changes", "PLA", tag, recoloured, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := follow(t, reading(c.first))
+			w.start(t)
+
+			m, err := w.store.CreateCustom(w.ctx, "alice", stock.MaterialFields{
+				Name: "Matte", Class: "FFF", Type: "PLA", Abbreviation: c.abbreviation, ColorRGBA: "#000000ff",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			added, err := w.store.AddSpools(w.ctx, "alice",
+				stock.SpoolDraft{MaterialUUID: m.UUID, RemainingWeightG: 1000}, 1, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err = w.store.Assign(w.ctx, "alice", stock.Assignment{
+				DeviceID: "p1", ToolID: "0", SpoolID: &added[0].ID, By: stock.ByPerson,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			w.fleet.set(reading(c.next))
+			w.bus.send(t, busapi.Window{Resync: true})
+
+			got := w.assignments(t, "p1")["0"]
+			kept := got.By == stock.ByPerson && got.SpoolID != nil && *got.SpoolID == added[0].ID
+			if kept != c.stays {
+				t.Fatalf("after the next report the tool holds %+v, want the hand-made spool kept: %v", got, c.stays)
+			}
+		})
 	}
 }
 
@@ -747,5 +881,126 @@ func TestAHeaterOrFanSampleChangesNothingApplyReads(t *testing.T) {
 	changed, _ := f.samples([]json.RawMessage{sample(connectorapi.ToolPath("0", connectorapi.OdometerE), 1000)})
 	if !changed["p1"] {
 		t.Error("an odometer sample did not mark the printer changed")
+	}
+}
+
+// A spool added at 0 g before its printer reported a weight takes the weight
+// once the printer reports it, less what the tag says was used.
+func TestATaggedSpoolWithNoWeightIsWeighedByTheNextReport(t *testing.T) {
+	w := follow(t)
+
+	m, err := w.store.CreateCustom(w.ctx, "alice", stock.MaterialFields{
+		Name: "Galaxy", Class: "FFF", Type: "PLA", Abbreviation: "PLA",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tag := uuid.NewString()
+
+	sp, err := w.store.AddReported(w.ctx, "alice",
+		stock.ReportedSpool{UUID: tag, MaterialUUID: m.UUID, Abbreviation: "PLA"}, 1000)
+	if err != nil || sp.FullWeightG != nil || sp.RemainingWeightG != 0 {
+		t.Fatalf("added with no weight: %+v %v", sp, err)
+	}
+
+	d := printer("p1", map[connectorapi.ToolID]tool{"0": pla(tag)})
+	d.State[connectorapi.ToolPath("0", connectorapi.MaterialNominalFullWeight)] = encode(1000)
+	d.State[connectorapi.ToolPath("0", connectorapi.ConsumedWeight)] = encode(595)
+	w.fleet.set(d)
+	w.start(t)
+
+	got, _, err := w.store.Spool(w.ctx, sp.ID)
+	if err != nil || got.FullWeightG == nil || *got.FullWeightG != 1000 || got.RemainingWeightG != 405 {
+		t.Fatalf("the spool after the report: %+v %v", got, err)
+	}
+}
+
+// A person's spool on a tool the printer reports by a custom name stays when
+// the printer reports again, as after a stopped print.
+func TestAPersonsSpoolOverACustomNameStays(t *testing.T) {
+	custom := "ABS-PC"
+	stopped := printer("p1", map[connectorapi.ToolID]tool{"0": {material: &custom}})
+	stopped.State["/state"] = json.RawMessage(`"STOPPED"`)
+	w := follow(t, stopped)
+	w.start(t)
+
+	m, err := w.store.CreateCustom(w.ctx, "alice", stock.MaterialFields{
+		Name: "ABS-PC Signal White", Class: "FFF", Type: "PC", Abbreviation: "PC",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	added, err := w.store.AddSpools(
+		w.ctx,
+		"alice",
+		stock.SpoolDraft{MaterialUUID: m.UUID, RemainingWeightG: 727},
+		1,
+		1000,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = w.store.Assign(w.ctx, "alice", stock.Assignment{
+		DeviceID: "p1", ToolID: "0", SpoolID: &added[0].ID, By: stock.ByPerson,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w.bus.send(t, busapi.Window{Events: []json.RawMessage{encode(event.Envelope{
+		Type: event.TypeDeviceRecordChanged, Subject: "device:p1", Class: event.ClassState,
+	})}})
+
+	if got := w.assignments(t, "p1")["0"]; got.SpoolID == nil || *got.SpoolID != added[0].ID ||
+		got.By != stock.ByPerson {
+		t.Fatalf("the printer's report took the person's spool off: %+v", got)
+	}
+}
+
+// A filament swapped while the module did not run leaves no empty report
+// between the two names. Another custom name is then another filament, and
+// the person's spool leaves the tool.
+func TestAnotherCustomNameAfterARestartReplacesThePersonsSpool(t *testing.T) {
+	custom := "ABS-PC"
+	w := follow(t, printer("p1", map[connectorapi.ToolID]tool{"0": {material: &custom}}))
+	w.start(t)
+
+	m, err := w.store.CreateCustom(w.ctx, "alice", stock.MaterialFields{
+		Name: "ABS-PC Signal White", Class: "FFF", Type: "PC", Abbreviation: "PC",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	draft := stock.SpoolDraft{MaterialUUID: m.UUID, RemainingWeightG: 727}
+
+	added, err := w.store.AddSpools(w.ctx, "alice", draft, 1, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = w.store.Assign(w.ctx, "alice", stock.Assignment{
+		DeviceID: "p1", ToolID: "0", SpoolID: &added[0].ID, By: stock.ByPerson,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The module restarts, and the tool now reports another custom name.
+	other := "MY-PETG"
+	restarted := &world{
+		fleet: &fleet{devices: map[string]deviceapi.Device{}},
+		bus:   &bus{windows: make(chan busapi.Window), applied: make(chan error)},
+		store: w.store,
+		ctx:   w.ctx,
+	}
+	restarted.fleet.set(printer("p1", map[connectorapi.ToolID]tool{"0": {material: &other}}))
+	restarted.follower = New(restarted.fleet, restarted.bus.subscribe, w.store, slog.New(slog.DiscardHandler))
+	restarted.start(t)
+
+	if got := w.assignments(t, "p1")["0"]; got.By != stock.ByPrinter || got.Abbreviation != other ||
+		got.SpoolID != nil {
+		t.Fatalf("the stale spool stayed on the tool: %+v", got)
 	}
 }

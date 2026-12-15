@@ -23,12 +23,14 @@ updates:
       - /packages/svelte
       - /packages/standards
       - /packages/typescript
+      - /tools/design
       - /examples/nozzle-watch/ui
       - /examples/service-plugin/client
       - /packages/fractal/client
       - /examples/spools/ui
       - /examples/spools/client
       - /extensions/fleet-stats/ui
+      - /extensions/easyprint/ui
       - /extensions/parts/ui
       - /extensions/parts/client
       - /extensions/materials/ui
@@ -37,6 +39,10 @@ updates:
       - /extensions/buddy-debug-logs/client
       - /extensions/server-slicing/ui
       - /extensions/server-slicing/client
+      - /extensions/simple-queue/ui
+      - /extensions/simple-queue/client
+      - /extensions/prusaslicer3-connector/ui
+      - /extensions/prusaslicer3-connector/client
       - /extensions/threemf/ui
       - /extensions/threemf/client
       - /packages/typescript/testdata/consumers/browser-vite

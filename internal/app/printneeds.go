@@ -40,14 +40,7 @@ func fillNeeds(out *httpapi.PrintDetails, found printfile.Details) {
 		}
 	}
 
-	for _, object := range found.Objects {
-		outline := make([]httpapi.PrintPoint, 0, len(object.Polygon))
-		for _, point := range object.Polygon {
-			outline = append(outline, httpapi.PrintPoint{X: point.X, Y: point.Y})
-		}
-
-		out.Objects = append(out.Objects, httpapi.PrintObject{ID: object.ID, Name: object.Name, Outline: outline})
-	}
+	out.Objects = printObjectsOf(found.Objects)
 
 	if found.Bed != (printfile.Bed{}) {
 		out.Bed = &httpapi.PrintBed{
@@ -178,6 +171,22 @@ func detailsFromModule(info storageapi.PrintInfo) printfile.Details {
 		}
 
 		out.Checks = checks
+	}
+
+	return out
+}
+
+// printObjectsOf renders the objects a print file labels, and nil for none.
+func printObjectsOf(objects []printfile.LabelledObject) []httpapi.PrintObject {
+	var out []httpapi.PrintObject
+
+	for _, object := range objects {
+		outline := make([]httpapi.PrintPoint, 0, len(object.Polygon))
+		for _, point := range object.Polygon {
+			outline = append(outline, httpapi.PrintPoint{X: point.X, Y: point.Y})
+		}
+
+		out = append(out, httpapi.PrintObject{ID: object.ID, Name: object.Name, Outline: outline})
 	}
 
 	return out

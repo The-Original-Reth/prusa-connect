@@ -15,8 +15,8 @@ level higher, above many schools.
 
 The module does two jobs on your server:
 
-- it shows your printers to the server above, as Fractal interfaces that server
-  can read
+- it shows your printers to the server above. Each printer is a node of its
+  own under your server, with Fractal interfaces the server above can read
 - it receives commands from the server above and sends each one to your server,
   which checks its own permissions before a printer receives the command
 
@@ -141,6 +141,27 @@ The install does not write this one. `module.yaml` asks for `operate` as well as
 on the organization and no role above it, so nothing can hand a module the whole
 fleet to drive. You write `operate` on each printer you choose.
 
+### Let a person on this server send commands to its own printers
+
+A printer of this server is a node under it, so a command this server sends to
+that printer through the module is a Fractal call too. The module first asks
+your server whether the person may `operate` the printer, and answers
+`CALL_DENIED` when not. The call then runs as the module itself, `sink:fractal`,
+because a Fractal call names the server that sent it and no person. So the
+module needs the grant as well:
+
+```
+POST /api/v1/grants/device/{id}
+{"relation": "operator", "subject": "sink:fractal"}
+```
+
+The print dialog of a shared file writes this grant for you, when you
+administer the printer. It says so under the printer before you print. The
+grant stays after the print.
+
+A print of a `fractal` URL needs `read_storage` for `sink:fractal` too, as the
+grant on the storage kind above gives it to `node:brno`.
+
 ## Configuration
 
 `module.yaml` declares every key the module reads. Your server refuses a key
@@ -195,17 +216,34 @@ permission `0700`.
 }
 ```
 
-`advertise` is the address this server gives to the servers that join it. They
-connect to that address, and connect to it again after the connection drops, so
-it must be one they can reach from their network. Write it with the scheme in
-front, `tls://school.example:7422`. The module refuses a value with no scheme,
-such as `school.example:7422`.
+`advertise` is the address this server gives to the servers and printers that
+join it. They connect to that address, and connect to it again after the
+connection drops, so it must be one they can reach from their network. The
+printers of this server join it the same way, at the same address, as a printer
+on the network does. So this machine must reach that address too. Write it with
+the scheme in front, `tls://school.example:7422`. The module refuses a value
+with no scheme, such as `school.example:7422`.
 
 `shadow.patterns` selects the interfaces of the servers below that this server
 keeps a copy of. A `*` matches any characters, so `["*"]` keeps a copy of every
-interface. When you leave `shadow` out, this server keeps no copy.
+interface. When you leave `shadow` out, this server keeps no copy. A server
+with a `files` block always keeps the shared storages and the printers below
+it, so that a person can print a shared file on one of them.
 
 A server in the middle of a tree writes both `join` and `accept`.
+
+Write `join` before this server has its first printer. A printer is a node
+under this server, and the Fractal protocol lets no server that has a node
+under it join another server. A server that ran with no server above it and
+then gets a `join` block asks nobody, and its link says so with
+`GRANT_REFUSED`. It stays at the top of its own tree, and its printers stay
+under it. To join, stop the module, delete its data directory and start it: the
+printers get new nodes under the new place of this server.
+
+The same holds the other way. A server that joined another one and has a
+printer keeps its place when you remove its `join` block. It opens no
+connection to the server above, and its printers stay under the place it had.
+To make it the top of its own tree, delete the data directory in the same way.
 
 ### All settings
 
@@ -219,6 +257,7 @@ fails when a row differs from `module.yaml`.
 | `identity` | secret | none | The private key of this server, as NKEY seed text. By default the module creates one in `data_dir`. |
 | `join` | object | none | The server above this one. A server at the top of the network does not set it. |
 | `accept` | object | none | Lets other servers and printers join this server. A server that accepts nobody does not set it. |
+| `printers` | object | none | Settings for the nodes of this server's own printers. Only a server that checks join tokens needs it. |
 | `tls` | object | none | The TLS certificate of this server and the authorities it trusts. Without it, nothing is encrypted. |
 | `files` | object | none | Turns on file sharing in the Fractal network. Its base_url is the files address that every grant carries. |
 | `shadow` | object | `{}` | Selects which state of the servers and printers below is copied to this server. The default copies nothing. |
@@ -230,7 +269,7 @@ fails when a row differs from `module.yaml`.
 | `liveness_multiple` | int | `3` | How many heartbeats in a row a server below may miss before this server marks it as disconnected. |
 | `ack_wait` | duration | `30s` | How long the module waits for the receiver to confirm a command before it sends the command again. |
 | `stream_max_age` | duration | `168h` | How long a command waits for a disconnected server before the module deletes the command. |
-| `stream_max_bytes` | int | `268435456` | The most disk space, in bytes, for the waiting commands of one server. When it is full, a new command fails. |
+| `stream_max_bytes` | int | `33554432` | Disk space, in bytes, set aside for the waiting commands of each node that joins. When it is full, a new command fails. |
 | `max_payload` | int | `8388608` | The largest message the module sends or accepts, in bytes. The default is 8 MiB. |
 | `poll_interval` | duration | `1s` | How often the module checks whether each server below is still connected. |
 | `flush_interval` | duration | `500ms` | How often the module sends changed printer state to the server above. It sends the changes together. |
@@ -244,13 +283,13 @@ out, the node writes a new seed into the data directory at the first start and
 reads it from there afterwards. The smallest `liveness_multiple` is 2, and the
 interval it counts is `max_heartbeat_interval`.
 
-### Settings inside `join`, `accept`, `tls`, `files` and `shadow`
+### Settings inside `join`, `accept`, `printers`, `tls`, `files` and `shadow`
 
 | Key | What it is |
 | --- | --- |
 | `join.address` | The address of the server above, where this node sends its request to join. It is the `client_listen` port of that server. |
 | `join.credential` | The token this node sends with its request to join. Only a server above that checks tokens needs it. |
-| `accept.advertise` | The address this server gives to the servers that join it, such as `tls://school.example:7422`. Required under `accept:`. |
+| `accept.advertise` | The address servers and printers that join this one connect to, also from this machine. Required under `accept:`. |
 | `accept.client_listen` | The address and port where this server receives requests to join. Leave it out to use `127.0.0.1:4222`. |
 | `accept.leaf_listen` | Where the servers below keep their connections open. Leave it out to use the port of `client_listen` plus 1000. |
 | `accept.verification` | `tofu`, the default, trusts the key a server presents the first time. `jwt` checks a signed token. |
@@ -260,6 +299,7 @@ interval it counts is `max_heartbeat_interval`.
 | `accept.pending_expires` | How long a server that waits for approval stays in the list. Leave it out to use 24h. |
 | `accept.max_joins_in_flight` | The most requests to join this server checks at the same time. Leave it out to use 8. |
 | `accept.joins_per_second` | The most requests to join this server accepts per second. Leave it out to use 4. |
+| `printers.join_credentials` | The join token of each printer of this server, by the identifier of the printer. It is read under `jwt` alone. |
 | `tls.cert_file`, `tls.key_file` | The certificate this node presents and its private key. |
 | `tls.ca_files` | The certificate authorities this node uses to check the server above. |
 | `files.base_url` | The https address where the servers below fetch files from this server. Required under `files:`. |
@@ -284,6 +324,26 @@ token in `join.credential`. This server fetches the public keys from
 token names. Write `accept.jwks_url` as well, or the module refuses the
 settings at the start.
 
+The printers of this server are nodes under it, so under `jwt` each of them
+needs a token too. This server signs none. Ask the authority that signs the
+tokens of your network for one per printer. Its `nodeId` is the identifier of
+the printer and its `parentPath` is the path of this server. Write them down:
+
+```json
+"printers": {
+  "join_credentials": {
+    "5f0c7a2e-6b1d-4c3a-9e8f-2a4b6c8d0e1f": "eyJhbGciOiJSUzI1NiIs..."
+  }
+}
+```
+
+A printer with no token is not shown to the network, and the log names it.
+Keep the token in the settings: the node of the printer sends it at every
+start, and a printer whose token you removed has no node after the next one.
+
+With `accept.ask_first` the nodes of this server's own printers do not wait
+for a person. You admitted each printer to this server already.
+
 A server with a `files` block needs two grants. The operator approves the
 port `files` with `approve_listen` and the data directory with `approve`.
 Without either, the module refuses to start and names the one missing.
@@ -295,7 +355,40 @@ The module reads the shared folders and prints a file with the permission
 `read_storage`. The identity named by `command_principal` needs it on this
 server too, as it needs `operate` on the printer.
 
+## How many printers one server takes
+
+Each printer of your server is a node of its own, and each node costs memory,
+open files and disk. These bound how many printers one server takes:
+
+- **Memory.** Your server stops a module that uses more than its memory
+  budget, and the budget is 128 MiB until you set one. Each printer adds to
+  what this module uses. When the server stops the module over its memory,
+  raise `memory_mib` of this module on the Memory tab of its page under
+  Extensions.
+- **Open files.** Each node keeps several files open, and a process may often
+  open 1024. For many tens of printers raise the limit of the server's
+  process, which is `LimitNOFILE` in a systemd unit.
+- **Disk.** The server sets `stream_max_bytes` of free disk aside for each
+  server and each printer below it, when that one joins. A printer that no
+  longer fits is not shown to the network, and the log of the module says that
+  the link could not be prepared. Keep that much disk free, or lower
+  `stream_max_bytes`.
+- **Time after a start.** Every printer joins again when the module starts.
+  A server with no `accept` block takes its printers at once. A server with
+  an `accept` block takes `accept.joins_per_second` requests each second, 4 by
+  default, and its own printers count. A printer that is refused over that
+  rate waits before it asks again, longer each time. With many printers, raise
+  `accept.joins_per_second`.
+
+A small computer such as a Raspberry Pi suits a small number of printers. For
+many tens of printers use a larger machine.
+
 ## Network ports
+
+The nodes of this server's own printers join it at the host of
+`accept.advertise` and the port of `client_listen`, as a printer on the network
+does. When this machine cannot reach that address, it shows none of its
+printers (see [Accept servers below](#accept-servers-below)).
 
 A server that accepts others opens two NATS ports. `client_listen` receives the
 requests to join. `leaf_listen` is where the servers below keep their
@@ -303,11 +396,12 @@ connections open. The defaults are `127.0.0.1:4222` and `127.0.0.1:5222`, which
 only programs on the same machine can reach. Write addresses such as
 `0.0.0.0:4222` and `0.0.0.0:7422`, so servers on the network can connect.
 
-A server with no `accept:` block opens neither NATS port. Nothing outside the module
-connects to it: it sends its request to join to the server above, and it keeps
-that connection open from its own side. It binds one port on `127.0.0.1`, which
-the operating system picks and only this module uses. So you can run two such
-servers on one machine, and neither takes a port you need.
+A server with no `accept:` block opens both NATS ports on `127.0.0.1`, on
+numbers the operating system picks. The nodes of its own printers join it
+there, and no other machine can reach them. A program on the same machine can,
+so write an `accept:` block with `verification: jwt` on a machine you share
+with programs you do not trust. Two such servers run on one machine, and
+neither takes a port you need.
 
 A server with a `files:` block also opens the port `files`, whether or not it
 accepts others (see [Installation](#installation)).
@@ -331,9 +425,10 @@ Publish ports on the machine only when a server outside that network joins.
 Such a server needs both NATS ports: `client_listen` for its request to join,
 and `leaf_listen` for the connection it keeps open. `advertise` is then the
 address of the published `leaf_listen` port as those servers see it, which is
-the address of the machine and not of the container. `module.yaml` declares the
-port `files` and not the NATS ports, so you publish both NATS ports in the
-compose file yourself.
+the address of the machine and not of the container. This server's own printers
+connect to `advertise` from inside the container, so the machine's address must
+be reachable from there too. `module.yaml` declares the port `files` and not
+the NATS ports, so you publish both NATS ports in the compose file yourself.
 
 ## Read the servers below over HTTP
 
@@ -345,6 +440,8 @@ sends no command.
 
 `GET /nodes` lists every server and printer below this one, with its place in
 the tree and whether the values it reported are current.
+A server that reports no interface of its own is listed with `interfaces: 0`,
+and as connected while a printer or a server under it is.
 
 `GET /nodes/{path}` lists the interfaces of one of them and of the servers
 below it, each with its instance, its status, when it was last updated and the
@@ -359,8 +456,20 @@ answer carries the result, or the error with the code of the Fractal
 specification. The server that receives the command checks its own permissions
 again, for `node:<name of the server directly above it>`.
 
+A printer is a node under the server that drives it, and the Node ID of that
+node is the identifier that server gave the printer. So the path of a printer
+of the server `hq/brno` is `hq/brno/<identifier>`, and its `Printer1` has the
+instance `1`:
+
+```
+POST /nodes/hq/brno/<identifier>/interfaces/Printer1/1/methods/PauseJob
+```
+
 Both GETs read the copy this server keeps of the state below it, which
 `shadow.patterns` selects. A server that keeps no copy answers an empty list.
+A printer of this server is in the answer only for a person who may observe
+that printer. A printer of a server below is in it for everyone who may view
+this link.
 
 ## Share a folder with the servers below
 
@@ -530,15 +639,24 @@ sentence that goes with it.
 
 ## Printer data sent to the server above
 
-Each printer appears as a set of Fractal interfaces. The instance name of an
-interface is the identifier your server gave that printer. A print head and a
-slot of a multi-material unit add `_` and their number, counted from 1, such
-as `<identifier>_2`. The interfaces come from the Prusa interface
+Each printer is a Fractal node of its own, under the node of your server. Its
+Node ID is the identifier your server gave that printer. The node has one
+instance of each interface, with the instance `1`. A print head and a slot of
+a multi-material unit have their number, counted from 1. The interfaces come
+from the Prusa interface
 specification. They report the printer's identity, its
 firmware, its state and speed, the axes and the bed, and each print head. They
 also report each slot of a multi-material unit, and the current print job. The
 filament a print has used has a value only from a printer whose driver reports
 it, and a Prusa printer's driver does not.
+
+While a printer is switched off or out of reach, its node does not run. The
+servers above then mark the printer as stale, and keep the last values it
+reported. When the printer returns, its node joins again under the same Node
+ID. The keys of these nodes are in `printers/` of the module's data directory.
+The folder of a printer you removed stays there. Your server knows the node of
+a printer by that key, so a printer that comes back under the same identifier
+needs it. Delete a folder there only together with the whole data directory.
 
 When a printer does not report a reading, the property is `null`. This module
 does not provide the chamber, the controller board temperature or resin

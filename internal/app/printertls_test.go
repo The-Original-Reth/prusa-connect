@@ -28,9 +28,17 @@ import (
 	"github.com/prusa3d/prusa-connect/internal/printer/simulator"
 )
 
-// firmwareSuite is the one cipher suite xBuddy firmware offers, quoted from the
-// protocol contract at docs/src/content/docs/prusa-xbuddy-websocket-protocol.md.
-const firmwareSuite uint16 = tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+// The cipher suites xBuddy firmware offers, quoted from the protocol contract at
+// docs/src/content/docs/prusa-xbuddy-websocket-protocol.md. A printer offers
+// exactly one: older firmware is built without ChaCha20-Poly1305 and newer
+// firmware without AES-GCM.
+const (
+	aesGCMSuite   uint16 = tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+	chaCha20Suite uint16 = tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+)
+
+// firmwareSuites is what the printer listener has to accept.
+func firmwareSuites() []uint16 { return []uint16{aesGCMSuite, chaCha20Suite} }
 
 // printerName is the DNS name the fixture certificate is issued for, and what a
 // printer would carry as hostname in prusa_printer_settings.ini.
@@ -38,8 +46,9 @@ const printerName = "prusa-connect.local"
 
 // TestThePrinterListenerMeetsWhatTheFirmwareEnforces dials the printer listener
 // with a client held to exactly what the firmware enforces and to nothing more:
-// TLS 1.2 as both floor and ceiling, that one cipher suite, verification on
-// against the CA the printer would carry on its USB stick.
+// TLS 1.2 as both floor and ceiling, the one cipher suite that firmware offers,
+// verification on against the CA the printer would carry on its USB stick. It
+// dials once with each suite.
 //
 // A client that negotiates freely proves nothing here. Go and Go agree on far
 // more than mbedTLS 2.x will offer, so a handshake that succeeds because both
@@ -54,28 +63,34 @@ func TestThePrinterListenerMeetsWhatTheFirmwareEnforces(t *testing.T) {
 
 	start(t, dir, printerConfig(dir, addr, pki))
 
-	state := handshake(t, addr, pki, printerName)
+	for _, suite := range firmwareSuites() {
+		t.Run(tls.CipherSuiteName(suite), func(t *testing.T) {
+			t.Parallel()
 
-	require.Equal(t, uint16(tls.VersionTLS12), state.Version,
-		"the printer listener did not negotiate TLS 1.2, which is the only version the firmware speaks")
-	require.Equal(t, firmwareSuite, state.CipherSuite,
-		"the printer listener negotiated %s, not the suite the firmware offers",
-		tls.CipherSuiteName(state.CipherSuite))
-	require.True(t, state.HandshakeComplete)
+			state := handshake(t, addr, pki, printerName, suite)
 
-	leaf := state.PeerCertificates[0]
+			require.Equal(t, uint16(tls.VersionTLS12), state.Version,
+				"the printer listener did not negotiate TLS 1.2, which is the only version the firmware speaks")
+			require.Equal(t, suite, state.CipherSuite,
+				"the printer listener negotiated %s, not the suite the firmware offers",
+				tls.CipherSuiteName(state.CipherSuite))
+			require.True(t, state.HandshakeComplete)
 
-	require.IsType(t, &ecdsa.PublicKey{}, leaf.PublicKey,
-		"the firmware needs an ECDSA certificate, and this listener presented %T", leaf.PublicKey)
+			leaf := state.PeerCertificates[0]
 
-	// Earlier research, frozen: mbedTLS 2.x compares the string handed to
-	// mbedtls_ssl_set_hostname() against DNS SAN entries only, so a printer
-	// configured by IP needs the address in both forms or the handshake fails
-	// with 0x04. This asserts on the certificate that came off the wire.
-	for _, ip := range leaf.IPAddresses {
-		require.Containsf(t, leaf.DNSNames, ip.String(),
-			"the presented certificate carries IP:%s with no DNS:%s beside it, so every "+
-				"printer configured by that address fails the handshake with 0x04", ip, ip)
+			require.IsType(t, &ecdsa.PublicKey{}, leaf.PublicKey,
+				"the firmware needs an ECDSA certificate, and this listener presented %T", leaf.PublicKey)
+
+			// Earlier research, frozen: mbedTLS 2.x compares the string handed to
+			// mbedtls_ssl_set_hostname() against DNS SAN entries only, so a printer
+			// configured by IP needs the address in both forms or the handshake fails
+			// with 0x04. This asserts on the certificate that came off the wire.
+			for _, ip := range leaf.IPAddresses {
+				require.Containsf(t, leaf.DNSNames, ip.String(),
+					"the presented certificate carries IP:%s with no DNS:%s beside it, so every "+
+						"printer configured by that address fails the handshake with 0x04", ip, ip)
+			}
+		})
 	}
 }
 
@@ -102,15 +117,17 @@ func TestOpenSSLCompletesTheFirmwareHandshake(t *testing.T) {
 	// A printer configured by IP hands mbedTLS the address as a hostname, so
 	// the DNS name and the IP literal are both checked as names.
 	for _, name := range []string{printerName, "127.0.0.1"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+		for _, cipher := range []string{"ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-ECDSA-CHACHA20-POLY1305"} {
+			t.Run(name+"/"+cipher, func(t *testing.T) {
+				t.Parallel()
 
-			transcript := sClient(t, binary, addr, pki, name)
+				transcript := sClient(t, binary, addr, pki, name, cipher)
 
-			require.Contains(t, transcript, "Protocol  : TLSv1.2")
-			require.Contains(t, transcript, "Cipher    : ECDHE-ECDSA-AES128-GCM-SHA256")
-			require.Contains(t, transcript, "Verify return code: 0 (ok)")
-		})
+				require.Contains(t, transcript, "Protocol  : TLSv1.2")
+				require.Contains(t, transcript, "Cipher    : "+cipher)
+				require.Contains(t, transcript, "Verify return code: 0 (ok)")
+			})
+		}
 	}
 }
 
@@ -211,9 +228,9 @@ func TestPlainHTTPIsUnchangedBesideAPrinterListener(t *testing.T) {
 	require.Equal(t, "SIM-PLAIN", listed[0].Serial)
 }
 
-// TestTheAPIListenerServesTLSAtItsOwnFloor is the other half of the topology.
-// The API listener answers a browser, so it is held to TLS 1.3 and refuses the
-// version the printer listener exists to speak. One socket could not do both.
+// TestTheAPIListenerServesTLSAtItsOwnFloor dials the API listener as a browser
+// does, as PrusaSlicer 2.9 does with TLS 1.2 and nothing newer, and below that
+// floor.
 func TestTheAPIListenerServesTLSAtItsOwnFloor(t *testing.T) {
 	t.Parallel()
 
@@ -224,18 +241,43 @@ func TestTheAPIListenerServesTLSAtItsOwnFloor(t *testing.T) {
 	serveAPIOverTLS(t, dir, addr, pki)
 
 	browser := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: pki.pool, ServerName: printerName, MinVersion: tls.VersionTLS13,
+		RootCAs: pki.pool, ServerName: printerName,
 	}}}
 
-	require.Equal(t, http.StatusOK, healthOver(t, browser, addr).StatusCode,
+	response := healthOver(t, browser, addr)
+	require.Equal(t, http.StatusOK, response.StatusCode,
 		"the API listener never answered over TLS on %s", addr)
+	require.Equal(t, uint16(tls.VersionTLS13), response.TLS.Version,
+		"a client that speaks TLS 1.3 was served an older version")
 
-	// The printer's dialect is refused here, which is the whole reason the
-	// printer has a socket of its own.
+	slicer := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: pki.pool, ServerName: printerName,
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+	}}}
+
+	response = healthOver(t, slicer, addr)
+	require.Equal(t, http.StatusOK, response.StatusCode,
+		"the API listener never answered a TLS 1.2 client on %s", addr)
+	require.Equal(t, uint16(tls.VersionTLS12), response.TLS.Version)
+
 	var dialler net.Dialer
 
-	conn, err := tls.DialWithDialer(&dialler, "tcp", addr, firmwareClient(t, pki, printerName))
-	require.Error(t, err, "the API listener accepted TLS 1.2, so its floor is the printer's floor")
+	// Every suite the listener offers exists only in TLS 1.2, so the suite list
+	// refuses TLS 1.1 on its own. TestTheListenerProfilesAreTheOnesTheirClientsSpeak
+	// pins MinVersion.
+	conn, err := tls.DialWithDialer(&dialler, "tcp", addr, &tls.Config{
+		RootCAs: pki.pool, ServerName: printerName,
+		MinVersion: tls.VersionTLS11, MaxVersion: tls.VersionTLS11,
+	})
+	require.Error(t, err, "the API listener accepted TLS 1.1")
+	require.Nil(t, conn)
+
+	conn, err = tls.DialWithDialer(&dialler, "tcp", addr, &tls.Config{
+		RootCAs: pki.pool, ServerName: printerName,
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+		CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA},
+	})
+	require.Error(t, err, "the API listener accepted a TLS 1.2 suite with AES-CBC and SHA-1")
 	require.Nil(t, conn)
 }
 
@@ -319,13 +361,21 @@ func TestTheListenerProfilesAreTheOnesTheirClientsSpeak(t *testing.T) {
 		"the firmware speaks TLS 1.2 and nothing above it")
 	require.Equal(t, uint16(tls.VersionTLS12), printer.MaxVersion,
 		"without a ceiling Go ignores CipherSuites, so the suite below is advertised and not served")
-	require.Equal(t, []uint16{firmwareSuite}, printer.CipherSuites,
+	require.Equal(t, firmwareSuites(), printer.CipherSuites,
 		"the printer listener offers a suite the firmware does not")
 
 	api, err := apiTLS(t.Context(), discard(), certificate)
 	require.NoError(t, err)
-	require.Equal(t, uint16(tls.VersionTLS13), api.MinVersion,
-		"a browser reaches the API listener, and nothing there has to negotiate down to a printer")
+	require.Equal(t, uint16(tls.VersionTLS12), api.MinVersion,
+		"PrusaSlicer 2.9 reaches the API listener and speaks TLS 1.2 at most")
+	require.Equal(t, []uint16{
+		tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+		tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	}, api.CipherSuites, "with TLS 1.2 the API listener offers a suite other than ECDHE with AES-GCM or ChaCha20")
 
 	// No certificate is plain HTTP, not a failure. This is what every
 	// deployment that has configured nothing runs on.
@@ -519,10 +569,17 @@ func healthOver(t *testing.T, client *http.Client, addr string) *http.Response {
 	return answered
 }
 
-// firmwareClient is a TLS client held to exactly what the firmware enforces and
-// to nothing more. Every field here is a constraint the protocol contract names,
-// and relaxing any one of them is what makes a Go-to-Go handshake prove nothing.
+// firmwareClient is a TLS client held to exactly what newer firmware enforces
+// and to nothing more. Every field here is a constraint the protocol contract
+// names, and relaxing any one of them makes a Go-to-Go handshake prove nothing.
 func firmwareClient(t *testing.T, pki keypair, name string) *tls.Config {
+	t.Helper()
+
+	return firmwareClientOffering(t, pki, name, chaCha20Suite)
+}
+
+// firmwareClientOffering is firmwareClient for the firmware that offers suite.
+func firmwareClientOffering(t *testing.T, pki keypair, name string, suite uint16) *tls.Config {
 	t.Helper()
 
 	return &tls.Config{
@@ -530,15 +587,16 @@ func firmwareClient(t *testing.T, pki keypair, name string) *tls.Config {
 		ServerName:   name,
 		MinVersion:   tls.VersionTLS12,
 		MaxVersion:   tls.VersionTLS12,
-		CipherSuites: []uint16{firmwareSuite},
+		CipherSuites: []uint16{suite},
 	}
 }
 
-// handshake completes one connection and returns what was negotiated.
-func handshake(t *testing.T, addr string, pki keypair, name string) tls.ConnectionState {
+// handshake completes one connection as the firmware that offers suite and
+// returns what was negotiated.
+func handshake(t *testing.T, addr string, pki keypair, name string, suite uint16) tls.ConnectionState {
 	t.Helper()
 
-	return connect(t, addr, pki, name).ConnectionState()
+	return dial(t, addr, firmwareClientOffering(t, pki, name, suite)).ConnectionState()
 }
 
 // connect is handshake with the connection kept, for a case that has to hang
@@ -546,9 +604,16 @@ func handshake(t *testing.T, addr string, pki keypair, name string) tls.Connecti
 func connect(t *testing.T, addr string, pki keypair, name string) *tls.Conn {
 	t.Helper()
 
+	return dial(t, addr, firmwareClient(t, pki, name))
+}
+
+// dial completes one connection as client and closes it when the test ends.
+func dial(t *testing.T, addr string, client *tls.Config) *tls.Conn {
+	t.Helper()
+
 	var dialler net.Dialer
 
-	conn, err := tls.DialWithDialer(&dialler, "tcp", addr, firmwareClient(t, pki, name))
+	conn, err := tls.DialWithDialer(&dialler, "tcp", addr, client)
 	require.NoError(t, err, "a client constrained to what the firmware enforces could not connect")
 
 	t.Cleanup(func() { _ = conn.Close() })
@@ -585,7 +650,7 @@ func probe(t *testing.T, client *http.Client, url string) (int, string) {
 // sClient drives openssl s_client with the firmware's constraints and returns
 // what it printed. -verify_hostname is the mbedTLS 2.x check: it compares the
 // name against DNS SAN entries and not against IP ones.
-func sClient(t *testing.T, binary, addr string, pki keypair, name string) string {
+func sClient(t *testing.T, binary, addr string, pki keypair, name, cipher string) string {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -597,7 +662,7 @@ func sClient(t *testing.T, binary, addr string, pki keypair, name string) string
 		"-verify_hostname", name,
 		"-CAfile", pki.ca,
 		"-tls1_2",
-		"-cipher", "ECDHE-ECDSA-AES128-GCM-SHA256",
+		"-cipher", cipher,
 		"-verify_return_error",
 		"-verify", "2")
 	cmd.Stdin = strings.NewReader("")

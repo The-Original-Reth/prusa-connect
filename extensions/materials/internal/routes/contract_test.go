@@ -14,6 +14,7 @@ import (
 
 	"github.com/prusa3d/prusa-connect/sdk/connectorapi"
 
+	"github.com/prusa3d/materials/internal/printers"
 	"github.com/prusa3d/materials/internal/routes"
 	"github.com/prusa3d/materials/internal/stock"
 )
@@ -231,6 +232,16 @@ func TestEveryRouteAnswersWhatOpenAPISays(t *testing.T) {
 	h.sendHeld(t, doc, "/printers/{device}/tools/{tool}", http.MethodDelete, "/printers/d1/tools/0", "",
 		http.StatusNoContent)
 
+	// A spool picked while the printer loads filament waits for the load.
+	loading := printer("d4", "BUSY", new("PLA"))
+	loading.Load = printers.Load{ID: "load-1"}
+	h.fleet["d4"] = loading
+	h.sendHeld(t, doc, "/printers/{device}/tools/{tool}", http.MethodPut, "/printers/d4/tools/0",
+		`{"spool_id":2,"after_load":"load-1"}`, http.StatusAccepted)
+	h.sendHeld(t, doc, "/printers/{device}/tools", http.MethodGet, "/printers/d4/tools", "", http.StatusOK)
+	h.sendHeld(t, doc, "/printers/{device}/tools/{tool}/pending", http.MethodDelete, "/printers/d4/tools/0/pending", "",
+		http.StatusNoContent)
+
 	// A spool the printer read off a tag that names only itself and its
 	// material, merged with one added by hand.
 	tag := printer("d3", "IDLE", new("PLA"))
@@ -258,6 +269,19 @@ func TestEveryRouteAnswersWhatOpenAPISays(t *testing.T) {
 	h.sendHeld(t, doc, "/spools/{id}", http.MethodDelete, "/spools/1", "", http.StatusNoContent)
 
 	h.sendHeld(t, doc, "/custom-materials/{uuid}", http.MethodDelete, "/custom-materials/"+id, "", http.StatusNoContent)
+
+	// The upload's body is a file the host staged, so it goes past send.
+	status, answer := h.upload(t, h.stage(t))
+	if status != http.StatusAccepted {
+		t.Fatalf("POST /catalogue/upload answered %d %v", status, answer)
+	}
+
+	for _, problem := range doc.check("POST /catalogue/upload", answer,
+		doc.answerSchema(t, "/catalogue/upload", http.MethodPost, status)) {
+		t.Error(problem)
+	}
+
+	h.settle(t)
 	h.sendHeld(t, doc, "/catalogue/download", http.MethodPost, "/catalogue/download", "", http.StatusAccepted)
 }
 
@@ -312,6 +336,31 @@ func TestEveryCodeThisModuleAnswersIsInTheDocument(t *testing.T) {
 	for _, code := range listed {
 		if !slices.Contains(answered, code) {
 			t.Errorf("openapi.json lists %s and the module never answers it", code)
+		}
+	}
+}
+
+// TestEveryCodeThisModuleAnswersHasAText holds the code table to the texts
+// the pane shows. A code without an error line in a locale reaches the
+// person as the server's raw English detail.
+func TestEveryCodeThisModuleAnswersHasAText(t *testing.T) {
+	t.Parallel()
+
+	for _, locale := range []string{"en", "cs"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "ui", "src", "locales", locale+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var texts map[string]string
+		if err = json.Unmarshal(raw, &texts); err != nil {
+			t.Fatalf("read %s.json: %v", locale, err)
+		}
+
+		for _, code := range routes.Codes() {
+			if strings.TrimSpace(texts["error."+code.Name]) == "" {
+				t.Errorf("%s.json has no text for %s", locale, code.Name)
+			}
 		}
 	}
 }

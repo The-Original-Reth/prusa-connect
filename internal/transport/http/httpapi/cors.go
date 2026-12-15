@@ -1,14 +1,10 @@
 package httpapi
 
 import (
-	"errors"
 	"net/http"
-)
 
-// ErrWildcardOrigin reports a Config that allows every origin. The
-// configuration loader refuses the same value with a message naming the key;
-// this is the sealed constructor refusing it from any other caller.
-var ErrWildcardOrigin = errors.New("httpapi: Config.AllowedOrigins may not carry *")
+	"github.com/prusa3d/prusa-connect/internal/transport/http/httpfault"
+)
 
 // What a cross-origin request may carry and what a client reads back. Both
 // lists are written out by hand, because the browser checks its preflight
@@ -46,22 +42,24 @@ const (
 // answered as if no list were set. Vary: Origin goes on every response once a
 // list is set, allowed or not. The response depends on a request header, and
 // a cache without Vary would hand one origin's answer to another.
-func corsMiddleware(origins []string) func(http.Handler) http.Handler {
-	if len(origins) == 0 {
-		return func(next http.Handler) http.Handler { return next }
-	}
-
-	allowed := make(map[string]struct{}, len(origins))
-	for _, origin := range origins {
-		allowed[origin] = struct{}{}
-	}
-
+//
+// The list is read for every request, because a person changes it in Settings
+// and an extension adds to it while the server runs. A list that is empty at
+// the time of a request sends nothing, Vary included, and so does a server
+// built with no list.
+func corsMiddleware(origins BrowserOrigins) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if origins == nil || !origins.Any() {
+				next.ServeHTTP(w, r)
+
+				return
+			}
+
 			w.Header().Add("Vary", "Origin")
 
 			origin := r.Header.Get("Origin")
-			if _, ok := allowed[origin]; !ok {
+			if !origins.Allows(origin) {
 				next.ServeHTTP(w, r)
 
 				return
@@ -81,6 +79,37 @@ func corsMiddleware(origins []string) func(http.Handler) http.Handler {
 			}
 
 			header.Set("Access-Control-Expose-Headers", corsExposeHeaders)
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// crossOriginMiddleware refuses a write a browser sent from a page on another
+// origin, unless that origin is on the allow-list.
+//
+// CORS above only decides what such a page may read. A POST with no
+// Content-Type, text/plain or a form body needs no preflight, so without this
+// the browser delivers it and the server acts on it. With no credential at all
+// in open mode, and with the SameSite=Lax cookie from a page on the same host,
+// that is a write as the person whose browser it is.
+//
+// The standard library makes the call: it reads Sec-Fetch-Site, and where a
+// browser sends none, as over plain HTTP on a LAN address, it compares Origin
+// with Host. GET, HEAD and OPTIONS pass, and so does a request with neither
+// header, which is every client that is not a browser: a printer, the CLI, a
+// slicer, a module's own process.
+func crossOriginMiddleware(origins BrowserOrigins) func(http.Handler) http.Handler {
+	protection := http.NewCrossOriginProtection()
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := protection.Check(r); err != nil &&
+				(origins == nil || !origins.Allows(r.Header.Get("Origin"))) {
+				writeProblem(w, r, httpfault.CrossOriginRefused(r.Method, r.URL.Path))
+
+				return
+			}
 
 			next.ServeHTTP(w, r)
 		})

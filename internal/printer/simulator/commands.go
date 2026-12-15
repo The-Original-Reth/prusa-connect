@@ -3,9 +3,12 @@ package simulator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,6 +58,7 @@ const (
 	eventInfo         = "INFO"
 	eventJobInfo      = "JOB_INFO"
 	eventFileInfo     = "FILE_INFO"
+	eventFileChanged  = "FILE_CHANGED"
 	eventTransferInfo = "TRANSFER_INFO"
 	// The three ways a transfer ends. FINISHED is the only one that means the
 	// file is on the storage.
@@ -145,6 +149,12 @@ var writingCommands = map[string]bool{
 // delay on the JSON path alone would leave part of the command surface unable
 // to reach a host-side timeout.
 func (p *Printer) serve(ctx context.Context, conn *websocket.Conn, f frame) error {
+	// A load or unload runs as a background G-code, and the firmware refuses
+	// every command until it ends, with no reason (Planner::command).
+	if f.kind != frameTransfer && f.kind != frameDebug && p.filamentRunning() {
+		return p.reject(conn, f.id, "")
+	}
+
 	switch f.kind {
 	case frameJSON:
 		p.waitResponseDelay(ctx)
@@ -209,7 +219,73 @@ func (p *Printer) serveJSON(ctx context.Context, conn *websocket.Conn, f frame) 
 		return p.reject(conn, f.id, reason)
 	}
 
+	if definition.Name == "START_PRINT" {
+		if stallErr := p.stallStart(ctx, conn); stallErr != nil {
+			return stallErr
+		}
+	}
+
 	return p.dispatch(ctx, conn, f.id, jsonCommand{Command: definition.Name, Kwargs: command.Kwargs})
+}
+
+// stallStart holds the printer for the stall SetStartStall set. The path
+// checks ran before it, as the firmware checks a path before it starts.
+func (p *Printer) stallStart(ctx context.Context, conn *websocket.Conn) error {
+	p.mu.Lock()
+	stall, frameFirst := p.startStall, p.stallFrame
+	p.mu.Unlock()
+
+	if stall <= 0 {
+		return nil
+	}
+
+	if frameFirst {
+		if err := p.writeText(conn, p.telemetryFrame()); err != nil {
+			return fmt.Errorf("telemetry: %w", err)
+		}
+	}
+
+	p.setStalled(true)
+	defer p.setStalled(false)
+
+	wait(ctx, stall)
+
+	return nil
+}
+
+func (p *Printer) setStalled(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.stalled = on
+}
+
+// isQuiet reports whether the printer sends nothing now: during a stalled
+// start, or while SetSilent holds.
+func (p *Printer) isQuiet() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.stalled || p.silent
+}
+
+// pingHandler answers a ping as gorilla's own handler does, and not while the
+// printer is quiet.
+func (p *Printer) pingHandler(conn *websocket.Conn) func(string) error {
+	return func(payload string) error {
+		if p.isQuiet() {
+			return nil
+		}
+
+		err := conn.WriteControl(websocket.PongMessage, []byte(payload), time.Now().Add(time.Second))
+
+		var timeout net.Error
+		if errors.Is(err, websocket.ErrCloseSent) || (errors.As(err, &timeout) && timeout.Timeout()) {
+			return nil
+		}
+
+		return err //nolint:wrapcheck // gorilla reads its own error back from the handler.
+	}
 }
 
 // waitListing takes ListingDelay when the path names a folder. A file's own
@@ -260,14 +336,22 @@ func (p *Printer) serveGCode(conn *websocket.Conn, f frame) error {
 
 	p.beginBusy(f.payload)
 	p.noteToolTarget(f.payload)
+	p.noteChamberTarget(f.payload)
 	p.noteMetricsConfig(f.payload)
 
 	answer := map[string]any{AnswerKey: p.gcodeAnswer(f.payload)}
+	started := p.beginFilament(f.id, f.payload)
 
 	if err := p.send(conn, event{
 		Event: eventAccepted, CommandID: &f.id, State: p.State(), Data: answer,
 	}); err != nil {
 		return err
+	}
+
+	// The firmware sends FINISHED once the load or unload has run: see
+	// finishFilament.
+	if started {
+		return nil
 	}
 
 	return p.send(conn, event{
@@ -312,6 +396,12 @@ func (p *Printer) dispatch(ctx context.Context, conn *websocket.Conn, id uint32,
 		if !p.createFolder(pathArgument(command.Kwargs)) {
 			return p.reject(conn, id, ReasonFileExists)
 		}
+
+		// The firmware's answer is the FILE_CHANGED, with no FINISHED.
+		return p.send(conn, event{
+			Event: eventFileChanged, CommandID: &id, State: p.State(),
+			Data: p.createdFolderData(pathArgument(command.Kwargs)),
+		})
 	case "DELETE_FILE":
 		if !p.removeEntry(pathArgument(command.Kwargs), false) {
 			return p.reject(conn, id, ReasonFileNotFound)
@@ -346,7 +436,11 @@ func (p *Printer) dispatch(ctx context.Context, conn *websocket.Conn, id uint32,
 		return p.announceTools(conn)
 	}
 
-	return p.announceJob(conn, command.Command)
+	if err := p.announceJob(conn, command.Command); err != nil {
+		return err
+	}
+
+	return p.announceCancelable(conn, command.Command)
 }
 
 // announceTools volunteers an INFO after a tool setter, with no command id,
@@ -424,6 +518,10 @@ func (p *Printer) runStateVerb(id uint32, command jsonCommand) (reason string, r
 		if !p.setIdleState(stateIdle) {
 			return ReasonInvalidState, true
 		}
+	case "CANCEL_OBJECT", "UNCANCEL_OBJECT":
+		if !p.setCanceled(command.Kwargs, command.Command == "CANCEL_OBJECT") {
+			return ReasonInvalidState, true
+		}
 	case "DIALOG_ACTION":
 		if answerReason, answered := p.answerDialog(command.Kwargs); !answered {
 			return answerReason, true
@@ -440,7 +538,22 @@ func (p *Printer) reject(conn *websocket.Conn, id uint32, reason string) error {
 	return p.send(conn, event{Event: eventRejected, CommandID: &id, State: p.State(), Reason: reason})
 }
 
+// send writes one event. It puts the job number on the envelope of every event
+// but ACCEPTED and REJECTED while the machine holds a print, as the firmware
+// does, and notes the state a STATE_CHANGED told the host.
 func (p *Printer) send(conn *websocket.Conn, message event) error {
+	p.mu.Lock()
+	if message.JobID == nil && message.Event != eventAccepted && message.Event != eventRejected &&
+		p.job.path != "" && slices.Contains(machineHoldsAPrint, p.state) {
+		id := p.job.id
+		message.JobID = &id
+	}
+
+	if message.Event == eventStateChanged {
+		p.announced = message.State
+	}
+	p.mu.Unlock()
+
 	payload, err := json.Marshal(message)
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", message.Event, err)

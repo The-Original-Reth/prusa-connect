@@ -3,9 +3,12 @@ package xbuddy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prusa3d/prusa-connect/sdk/connectorapi"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
@@ -268,6 +271,155 @@ func TestAFileInfoForOneFileCarriesItsPicture(t *testing.T) {
 	}
 }
 
+// The firmware sends the slicer's headers of a print file beside its picture
+// (Prusa-Firmware-Buddy src/connect/render.cpp, the meta records). The print
+// time arrives as the slicer wrote it, "2h 5m 3s", and as whole seconds under
+// the name a file Connect prepared carries. A value this driver cannot read is
+// no time at all, and never a wrong one.
+func TestAFileInfoForOneFileCarriesItsPrintTime(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		header string
+		want   int64
+	}{
+		{name: "as the slicer writes it", header: `"estimated printing time (normal mode)":"2h 5m 3s"`, want: 7503},
+		{name: "days and minutes", header: `"estimated printing time (normal mode)":"1d 30m"`, want: 88200},
+		{name: "seconds alone", header: `"estimated printing time (normal mode)":"42s"`, want: 42},
+		{name: "whole seconds", header: `"estimated_print_time":930`, want: 930},
+		{name: "seconds win over the text", header: `"estimated_print_time":930,` +
+			`"estimated printing time (normal mode)":"2h"`, want: 930},
+		{name: "absent", header: `"layer_height":0.2`, want: 0},
+		{name: "not a duration", header: `"estimated printing time (normal mode)":"soon"`, want: 0},
+		{name: "a unit nobody writes", header: `"estimated printing time (normal mode)":"3w 1h"`, want: 0},
+		{name: "a unit with no number", header: `"estimated printing time (normal mode)":"1h m"`, want: 0},
+		{name: "a negative part", header: `"estimated printing time (normal mode)":"-5m"`, want: 0},
+		{name: "past a year", header: `"estimated printing time (normal mode)":"900000d"`, want: 0},
+		{name: "seconds past a year fall back to nothing", header: `"estimated_print_time":99999999999`, want: 0},
+		// A file writes these headers, so each can hold any type. None of them
+		// may cost the listing and the picture that came in the same answer.
+		{name: "seconds as text", header: `"estimated_print_time":"930"`, want: 930},
+		{name: "seconds with a part", header: `"estimated_print_time":930.5`, want: 930},
+		{name: "seconds that are a duration", header: `"estimated_print_time":"1h 2m"`, want: 0},
+		{name: "seconds of another type", header: `"estimated_print_time":{"s":930}`, want: 0},
+		{name: "the text as a number", header: `"estimated printing time (normal mode)":7503`, want: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			payload := json.RawMessage(`{"event":"FILE_INFO","data":{"path":"/usb/part.bgcode",` +
+				`"type":"PRINT_FILE","size":10,"filament used [g]":12.5,` + tc.header + `}}`)
+
+			listing, ok := listingFrom(payload)
+			if !ok {
+				t.Fatal("a FILE_INFO for one file was not read as a listing")
+			}
+
+			if listing.Directory.EstimatedSeconds != tc.want {
+				t.Errorf("the print time reads %d s, want %d", listing.Directory.EstimatedSeconds, tc.want)
+			}
+		})
+	}
+}
+
+// Beside the time, the headers name the printer the file was sliced for, the
+// layer height and the material. A value of a type this driver does not expect
+// is no value, and the rest of the answer still reads.
+func TestAFileInfoForOneFileCarriesWhatTheSlicerWrote(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		headers string
+		want    connectorapi.File
+	}{
+		{
+			name:    "as the firmware sends them",
+			headers: `"printer_model":"XL2IS","layer_height":0.2,"filament_type":"PLA"`,
+			want:    connectorapi.File{PrinterModel: "XL2IS", LayerHeightMM: 0.2, Material: "PLA"},
+		},
+		{
+			name:    "a material for each tool",
+			headers: `"filament_type":"PLA;PETG"`,
+			want:    connectorapi.File{Material: "PLA;PETG"},
+		},
+		{
+			name:    "types nobody writes",
+			headers: `"printer_model":7,"layer_height":"thin","filament_type":["PLA"]`,
+		},
+		{
+			name:    "a layer height out of bounds",
+			headers: `"layer_height":-0.2`,
+		},
+		{
+			name:    "a name too long to be a model",
+			headers: `"printer_model":"` + strings.Repeat("X", 65) + `"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			payload := json.RawMessage(`{"event":"FILE_INFO","data":{"path":"/usb/part.bgcode",` +
+				`"type":"PRINT_FILE","size":10,` + tc.headers + `}}`)
+
+			listing, ok := listingFrom(payload)
+			if !ok {
+				t.Fatal("a FILE_INFO for one file was not read as a listing")
+			}
+
+			got := listing.Directory
+			if got.PrinterModel != tc.want.PrinterModel || got.LayerHeightMM != tc.want.LayerHeightMM ||
+				got.Material != tc.want.Material {
+				t.Errorf("read model %q, layer %v, material %q; want %q, %v, %q",
+					got.PrinterModel, got.LayerHeightMM, got.Material,
+					tc.want.PrinterModel, tc.want.LayerHeightMM, tc.want.Material)
+			}
+		})
+	}
+}
+
+// The firmware passes objects_info on as text, and the driver keeps the value
+// whole for the host to parse.
+func TestAFileInfoForOneFileCarriesItsObjectOutlines(t *testing.T) {
+	t.Parallel()
+
+	const outlines = `{"objects":[{"name":"Cube","polygon":[[10,10],[20,10],[20,20]]}]}`
+
+	cases := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{name: "as the firmware sends it", header: `"objects_info":` + strconv.Quote(outlines), want: outlines},
+		{name: "as an object", header: `"objects_info":` + outlines, want: outlines},
+		{name: "absent", header: `"layer_height":0.2`},
+		{name: "a type nobody writes", header: `"objects_info":[1,2]`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			payload := json.RawMessage(`{"event":"FILE_INFO","data":{"path":"/usb/part.bgcode",` +
+				`"type":"PRINT_FILE","size":10,` + tc.header + `}}`)
+
+			listing, ok := listingFrom(payload)
+			if !ok {
+				t.Fatal("a FILE_INFO for one file was not read as a listing")
+			}
+
+			if got := listing.Directory.ObjectsInfo; got != tc.want {
+				t.Errorf("read objects_info %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A payload that is not a FILE_INFO node is not a listing. Reading one as an
 // empty directory would report a folder with nothing in it for every answer the
 // firmware gives that this driver has no reading of.
@@ -408,5 +560,73 @@ func TestAFileChangedBecomesTheChangeItNames(t *testing.T) {
 	storages, _ := session.Storages(t.Context())
 	if storages[0].FreeSpace != 1 {
 		t.Errorf("the USB drive reports %d bytes free, want the last FILE_CHANGED's 1", storages[0].FreeSpace)
+	}
+}
+
+// The firmware names the file a FILE_INFO is about by its short file name path
+// (for example usb/PART~1.GCO) and its long name, and sends no short name of
+// its own (render.cpp, the FileInfo arm). A later delete names the file by that
+// short file name path alone, so the change carries the short name for the host
+// to match it by.
+func TestAFileInfoForOneFileCarriesItsShortName(t *testing.T) {
+	t.Parallel()
+
+	session := queuedSession(t)
+
+	message, err := classify([]byte(`{"event":"FILE_INFO","data":{"size":4096,"m_timestamp":1700000000,` +
+		`"read_only":false,"display_name":"new part.gcode","type":"PRINT_FILE","path":"/usb/NEWPAR~1.GCO"}}`))
+	if err != nil {
+		t.Fatalf("classify the FILE_INFO: %v", err)
+	}
+
+	session.observe(message)
+
+	select {
+	case got := <-session.FilesChanged():
+		if got.File.Name != "NEWPAR~1.GCO" || got.File.DisplayName != "new part.gcode" {
+			t.Errorf("the file's names are %q and %q, want the short one and the long one",
+				got.File.Name, got.File.DisplayName)
+		}
+	default:
+		t.Fatal("a FILE_INFO for one file reported no change")
+	}
+}
+
+// The firmware answers CREATE_FOLDER with a FILE_CHANGED and no FINISHED
+// (planner.cpp, CreateFolder). render.cpp names the new folder by its short
+// file name path (for example /usb/NEWFOL~1) and its long name. The frame
+// settles the command, and the change carries the short name a later delete
+// on the printer names the folder by.
+func TestTheFileChangedThatAnswersACreatedFolderCarriesItsShortName(t *testing.T) {
+	t.Parallel()
+
+	printer := standHostile(t)
+
+	answered := make(chan outcome, 1)
+
+	go func() {
+		err := printer.session.CreateFolder(t.Context(), "usb/New folder")
+		answered <- outcome{err: err}
+	}()
+
+	id := printer.takeFrame(t)
+	printer.text(t, fmt.Sprintf(`{"event":"FILE_CHANGED","command_id":%d,"state":"IDLE","data":`+
+		`{"free_space":1000,"new_path":"/usb/NEWFOL~1","file":{"size":0,"m_timestamp":1767225600,`+
+		`"type":"FOLDER","name":"New folder"}}}`, id))
+
+	if _, err := printer.await(t, answered); err != nil {
+		t.Fatalf("CreateFolder answered by a FILE_CHANGED: %v", err)
+	}
+
+	select {
+	case got := <-printer.session.FilesChanged():
+		want := connectorapi.File{
+			Path: "usb/NEWFOL~1", Name: "NEWFOL~1", DisplayName: "New folder", Folder: true, Modified: 1767225600,
+		}
+		if !reflect.DeepEqual(got, connectorapi.FileChange{File: want}) {
+			t.Errorf("the created folder read as %+v, want %+v", got, want)
+		}
+	case <-time.After(hostileBudget):
+		t.Fatal("the FILE_CHANGED that answered CREATE_FOLDER reported no change")
 	}
 }

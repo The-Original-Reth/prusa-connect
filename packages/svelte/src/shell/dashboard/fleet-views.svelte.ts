@@ -8,7 +8,8 @@
 import type { DeviceIssues } from '../../data';
 import type { ReadonlyFleet } from '../../domain';
 
-import { activeOf, type PrinterView, tagsOf, viewOf } from './printers';
+import { activeOf } from '../../domain';
+import { type PrinterView, tagsOf, viewOf } from './printers';
 
 /** One choice in a form: a value and the words that name it. */
 export interface Option {

@@ -38,6 +38,8 @@ const row = (over: Partial<PrinterRow> = {}): PrinterRow => ({
   nozzleTarget: 230,
   bed: 60,
   bedTarget: 60,
+  chamber: undefined,
+  chamberTarget: undefined,
   material: 'PETG',
   statusNote: undefined,
   statusAction: undefined,
@@ -58,20 +60,27 @@ describe('PrinterFrame', () => {
     );
   });
 
-  it('writes the percent over the picture', async () => {
+  it('writes the percent in the job footer', async () => {
     await render(PrinterFrame, { props: { row: row() } });
 
     await expect.element(page.getByText('42%')).toBeVisible();
+    expect(
+      document.querySelector('[data-slot="printer-frame-job"]')?.textContent,
+    ).toContain('42%');
+    expect(
+      document.querySelector('[data-slot="printer-frame-pictures"]')
+        ?.textContent,
+    ).not.toContain('42%');
   });
 
-  it('writes no overlay for a printer reporting no progress', async () => {
+  it('writes no percentage for a printer reporting no progress', async () => {
     const { container } = await render(PrinterFrame, {
       props: { row: row({ progress: null, state: 'IDLE' }) },
     });
 
-    expect(container.querySelector('[data-slot="printer-frame-overlay"]')).toBe(
-      null,
-    );
+    expect(
+      container.querySelector('[data-slot="printer-frame-progress"]'),
+    ).toBe(null);
   });
 
   it('has nothing axe refuses', async () => {
@@ -102,6 +111,46 @@ describe('PrinterFrame with a camera', () => {
       .toBeInTheDocument();
   });
 
+  // The name's link stretches over the frame. A point is read with
+  // elementFromPoint because a click on the picture lands on whatever is drawn
+  // on top there, which is what a person gets.
+  it('opens the printer from the picture and from the footer', async () => {
+    const { container } = await render(PrinterFrame, {
+      props: { row: row(), camera: FEED },
+    });
+    await expect
+      .element(page.getByRole('img', { name: /MK4S #1234/ }))
+      .toBeVisible();
+
+    const linkAt = (element: Element | null, dx: number, dy: number) => {
+      const box = element!.getBoundingClientRect();
+      return document
+        .elementFromPoint(box.left + dx, box.top + dy)
+        ?.closest('a')
+        ?.getAttribute('href');
+    };
+    const pictures = container.querySelector(
+      '[data-slot="printer-frame-pictures"]',
+    );
+    const job = container.querySelector('[data-slot="printer-frame-job"]');
+    expect(linkAt(pictures, 8, 8)).toBe('/printers/p1');
+    expect(linkAt(job, 2, 2)).toBe('/printers/p1');
+  });
+
+  it('keeps the camera buttons above the link', async () => {
+    await render(PrinterFrame, { props: { row: row(), camera: FEED } });
+    const play = page
+      .getByRole('button', { name: 'Play bed-cam live' })
+      .element();
+    const box = play.getBoundingClientRect();
+
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2,
+    );
+    expect(hit?.closest('button')).toBe(play);
+  });
+
   it('draws the artwork and no camera for a printer with none', async () => {
     await render(PrinterFrame, { props: { row: row() } });
 
@@ -115,6 +164,30 @@ describe('PrinterFrame with a camera', () => {
       props: { row: row(), camera: FEED },
     });
 
+    await expectNoViolations(container);
+  });
+});
+
+describe('PrinterFrame camera group', () => {
+  it('shows both angles with one printer identity and one progress value', async () => {
+    const rear: CameraFeed = {
+      ...FEED,
+      camera: { ...FEED.camera, name: 'rear-cam' },
+    };
+    const { container } = await render(PrinterFrame, {
+      props: { row: row(), cameras: [FEED, rear] },
+    });
+    await expect
+      .element(page.getByRole('img', { name: /bed-cam/ }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('img', { name: /rear-cam/ }))
+      .toBeVisible();
+    expect(container.querySelectorAll('[data-camera-name]').length).toBe(2);
+    expect(
+      container.querySelectorAll('[data-slot="printer-frame-progress"]').length,
+    ).toBe(1);
+    expect(container.querySelectorAll('h2').length).toBe(1);
     await expectNoViolations(container);
   });
 });

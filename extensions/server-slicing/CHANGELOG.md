@@ -4,6 +4,42 @@ What changed in this module, newest first. The top heading is the version
 `module.yaml` declares and the version this process reports to the host, and
 `changelog_test.go` fails when the three differ.
 
+## 0.2.8 - 2026-12-11
+
+### Changed
+
+- The tabs of the slicing page are drawn as one segmented control.
+
+## 0.2.7 - 2026-12-10
+
+### Fixed
+
+- The page calls the module's routes under the namespace the module is installed under. Before, a copy installed under another namespace, such as a fork, sent them to `com.github.aux.prusa3d.server-slicing`.
+
+## 0.2.6 - 2026-12-09
+
+### Changed
+
+- The code that measures the memory a slice uses is tidied for the Go 1.27 linters. It measures the same as before.
+
+## 0.2.5 - 2026-12-09
+
+### Changed
+
+- Built with Go 1.27.5.
+
+## 0.2.4 - 2026-11-26
+
+### Changed
+
+- The module's stories now render in the product Storybook, and its own Storybook is gone.
+
+## 0.2.3 - 2026-11-16
+
+### Changed
+
+- The job page's name moves from the monospaced face to the theme's sans face. The page sets it through the page trail's `sansPage` property, which replaces `monoPage`.
+
 ## 0.2.2 - 2026-11-16
 
 ### Changed

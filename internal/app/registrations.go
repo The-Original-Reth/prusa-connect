@@ -54,7 +54,15 @@ func (r registrations) Pending(context.Context) ([]httpapi.Registration, error) 
 
 	for _, table := range r.tables {
 		for _, item := range table.driver.Pending() {
-			waiting = append(waiting, rowOf(table.ref.String(), item))
+			row := rowOf(table.ref.String(), item)
+
+			// The device this machine is already here as, so the person
+			// deciding learns that approving takes that device's access away.
+			if r.fleet != nil {
+				row.Replaces = r.fleet.identities.metDevice(item.Fingerprint)
+			}
+
+			waiting = append(waiting, row)
 		}
 	}
 

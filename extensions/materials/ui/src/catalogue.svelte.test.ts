@@ -12,6 +12,8 @@ const MOUNT = '/api/v1/modules/com.github.aux.prusa3d.materials';
 
 const status = (phase: 'idle' | 'running' | 'failed') => ({
   loaded: phase === 'idle',
+  managed: false,
+  uploads: true,
   import: { phase },
 });
 
@@ -166,6 +168,7 @@ describe('the catalogue', () => {
       tools: () => Promise.reject(new Error('unused')),
       assign: () => Promise.reject(new Error('unused')),
       unassign: () => Promise.reject(new Error('unused')),
+      dismiss: () => Promise.reject(new Error('unused')),
       addReported: () => Promise.reject(new Error('unused')),
       printers: () => Promise.resolve([]),
       printerPage: () => Promise.resolve({ printers: [] }),
@@ -181,6 +184,7 @@ describe('the catalogue', () => {
         });
       },
       download: () => Promise.reject(new Error('unused')),
+      upload: () => Promise.reject(new Error('unused')),
     };
     const catalogue = new Catalogue(service);
     await catalogue.read();
@@ -220,6 +224,7 @@ describe('the catalogue', () => {
       tools: () => Promise.reject(new Error('unused')),
       assign: () => Promise.reject(new Error('unused')),
       unassign: () => Promise.reject(new Error('unused')),
+      dismiss: () => Promise.reject(new Error('unused')),
       addReported: () => Promise.reject(new Error('unused')),
       printers: () => Promise.resolve([]),
       printerPage: () => Promise.resolve({ printers: [] }),
@@ -231,6 +236,7 @@ describe('the catalogue', () => {
           releaseRead = resolve;
         }),
       download: () => Promise.resolve(status('running')),
+      upload: () => Promise.reject(new Error('unused')),
     };
     const catalogue = new Catalogue(service);
 
@@ -239,6 +245,63 @@ describe('the catalogue', () => {
     releaseRead(status('idle'));
     await read;
 
+    expect(catalogue.status?.import.phase).toBe('running');
+  });
+
+  it('uploads, reports the share sent, and keeps the status the module answered', async () => {
+    let during: number | undefined;
+    const catalogue: Catalogue = new Catalogue({
+      upload: (
+        _file: Blob,
+        onProgress: (sent: number, total: number) => void,
+      ) => {
+        onProgress(50, 100);
+        during = catalogue.sent;
+        return Promise.resolve(status('running'));
+      },
+    } as unknown as MaterialsService);
+
+    expect(await catalogue.upload(new Blob(['zip']))).toBe(true);
+
+    expect(during).toBe(0.5);
+    expect(catalogue.sent).toBeUndefined();
+    expect(catalogue.status?.import.phase).toBe('running');
+  });
+
+  it('keeps the fault when the upload is refused as running', async () => {
+    // Somebody else's import is not this person's file: the upload failed.
+    const stub = stubHost([{ status: 200, body: status('running') }]);
+    const catalogue = new Catalogue({
+      ...materialsOn(stub.host),
+      upload: () =>
+        Promise.reject(
+          Object.assign(new Error('running'), {
+            code: 'materials/IMPORT_RUNNING',
+          }),
+        ),
+    });
+
+    expect(await catalogue.upload(new Blob(['zip']))).toBe(false);
+    expect(catalogue.fault).toMatchObject({ code: 'materials/IMPORT_RUNNING' });
+    expect(stub.calls).toHaveLength(0);
+  });
+
+  it('keeps an upload answer over a read that was asked during the upload', async () => {
+    // A long upload: the pane remounts, or the Add dialog reads, before it answers.
+    let answerUpload: (status: Status) => void = () => undefined;
+    const catalogue = new Catalogue({
+      catalogue: () => Promise.resolve(status('idle')),
+      upload: () =>
+        new Promise<Status>((resolve) => {
+          answerUpload = resolve;
+        }),
+    } as unknown as MaterialsService);
+
+    const upload = catalogue.upload(new Blob(['zip']));
+    await catalogue.read();
+    answerUpload(status('running'));
+
+    expect(await upload).toBe(true);
     expect(catalogue.status?.import.phase).toBe('running');
   });
 });

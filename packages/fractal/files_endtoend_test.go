@@ -205,9 +205,25 @@ type printingMachine struct {
 	*oneMachine
 
 	dataDir string
-	mu      sync.Mutex
-	prints  []printedFile
-	held    map[string]heldFile
+	// own is the storage of the server of this printer. A print from it reads
+	// the file there, as the core does, and not from module:data.
+	own    *library
+	mu     sync.Mutex
+	prints []printedFile
+	held   map[string]heldFile
+}
+
+// read returns the bytes a print names: a file of the server's own storage,
+// or a copy in module:data.
+func (m *printingMachine) read(p deviceapi.PrintParams) ([]byte, error) {
+	if m.own != nil && p.Storage == m.own.storage() {
+		chunk, err := m.own.Read(context.Background(), storageapi.ReadParams{Storage: p.Storage, Path: p.Source})
+
+		return chunk.Data, err
+	}
+
+	//nolint:wrapcheck // the error is shown as the bytes of the print, in a test.
+	return os.ReadFile(filepath.Join(m.dataDir, cacheFolder, filepath.FromSlash(p.Source)))
 }
 
 // heldFile is a file on the printer and the source it was sent from.
@@ -230,7 +246,7 @@ func (m *printingMachine) Print(_ context.Context, p deviceapi.PrintParams) (dev
 		return deviceapi.Started{CommandID: "command-" + strconv.Itoa(len(m.prints))}, nil
 	}
 
-	data, err := os.ReadFile(filepath.Join(m.dataDir, cacheFolder, filepath.FromSlash(p.Source)))
+	data, err := m.read(p)
 	if err != nil {
 		data = []byte("unreadable: " + err.Error())
 	}
@@ -325,6 +341,7 @@ func startedWith(
 	// when ctx ends, so waiting for the group closes both.
 	t.Cleanup(func() {
 		group.Wait()
+		built.printers.Close()
 		_ = built.node.Close()
 		_ = built.binding.Close()
 	})
@@ -346,17 +363,6 @@ func awaitTrue(t *testing.T, what string, cond func() bool) {
 	}
 
 	t.Fatalf("waited in vain for %s", what)
-}
-
-// owns reports whether node has registered the interface instance.
-func owns(node *fractalnode.Node, name fractal.InterfaceName, instance fractal.InstanceID) bool {
-	for _, handle := range node.Interfaces() {
-		if handle.Name() == name && handle.Instance() == instance {
-			return true
-		}
-	}
-
-	return false
 }
 
 // TestThreeServersPrintASharedFile: the grant, the proof, the relay and the
@@ -402,7 +408,9 @@ func TestThreeServersPrintASharedFile(t *testing.T) {
 		session{fleet: printerOnWorkshop, storage: &library{}}, workshopPorts.files, workshopData)
 
 	awaitTrue(t, "workshop to join brno", func() bool { return workshop.binding.Path() == "hq/brno/workshop" })
-	awaitTrue(t, "workshop to register its printer", func() bool { return owns(workshop.node, "Printer1", machine) })
+	awaitTrue(t, "the node of the printer to join workshop", func() bool {
+		return connectedBelow(workshop, machine) == "hq/brno/workshop/"+machine
+	})
 
 	if got := answerOf(t, hqRoutes, http.MethodPut, "/files/shares/library/prints"); got != (answered{
 		status: http.StatusNoContent,
@@ -423,7 +431,7 @@ func TestThreeServersPrintASharedFile(t *testing.T) {
 		t.Helper()
 
 		answer, err := hq.node.Call(ctx, fractalnode.CallRequest{
-			Target: "hq/brno/workshop", Interface: "Printer1", Instance: fractal.InstanceID(machine),
+			Target: "hq/brno/workshop/" + machine, Interface: "Printer1", Instance: "1",
 			Method:  "PrintFile",
 			Params:  []json.RawMessage{json.RawMessage(strconv.Quote(sdkfiles.URL{ID: id, Name: name}.String()))},
 			Expires: fractal.TimestampOf(time.Now().Add(crossWait)),
@@ -897,4 +905,130 @@ func TestARevocationDropsTheCopiesFromAbove(t *testing.T) {
 	if want := (result{Revoked: true}); got != want {
 		t.Errorf("after the revocation brno gave %+v, want %+v", got, want)
 	}
+}
+
+// TestAServerPrintsASharedFileOnItsOwnPrinter: a server calls PrintFile with a
+// fractal URL on the node of its own printer. The node of the printer reads
+// the file where the node of the server holds it, so a file the server
+// publishes prints from its storage with no copy. A file from the server above
+// is fetched once into the copies of the server, and prints from there. The
+// node of the printer selects ContentStore1 of every node above it.
+func TestAServerPrintsASharedFileOnItsOwnPrinter(t *testing.T) {
+	if testing.Short() {
+		t.Skip("this test starts four NATS servers and fetches a file between two of them")
+	}
+
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	material := writeTLS(t)
+	above := []byte("GCDE a cube from hq")
+	local := []byte("GCDE a bracket of brno")
+	hqShared := &library{files: map[string][]byte{"prints/cube.bgcode": above}}
+	brnoShared := &library{files: map[string][]byte{"parts/bracket.bgcode": local}}
+
+	hqPorts, brnoPorts := portsOf(t), portsOf(t)
+
+	hq, hqRoutes := startedWith(ctx, t, filesSettings(t, "hq", hqPorts, 0, material),
+		session{fleet: noMachines{}, storage: hqShared}, hqPorts.files, t.TempDir())
+	awaitTrue(t, "hq to listen", func() bool { return len(hq.binding.Status().Listeners) > 0 })
+
+	brnoData := t.TempDir()
+	device := newMachine()
+	device.device.State["/state"] = json.RawMessage(`"READY"`)
+	printerOnBrno := &printingMachine{oneMachine: device, dataDir: brnoData, own: brnoShared}
+	brno, brnoRoutes := startedWith(ctx, t, filesSettings(t, "brno", brnoPorts, hqPorts.client, material),
+		session{fleet: printerOnBrno, storage: brnoShared}, brnoPorts.files, brnoData)
+
+	printerNode := fractal.NodePath("hq/brno/" + machine)
+	awaitTrue(t, "the node of the printer to join brno", func() bool {
+		return connectedBelow(brno, machine) == printerNode
+	})
+
+	for routes, folder := range map[http.Handler]string{hqRoutes: "prints", brnoRoutes: "parts"} {
+		if got := answerOf(t, routes, http.MethodPut, "/files/shares/library/"+folder); got != (answered{
+			status: http.StatusNoContent,
+		}) {
+			t.Fatalf("sharing the folder %s answered %+v", folder, got)
+		}
+	}
+
+	aboveID, localID := sdkfiles.Sum(above), sdkfiles.Sum(local)
+	awaitTrue(t, "both servers to publish their folder", func() bool {
+		_, hasAbove := hq.publisher.Lookup(t.Context(), aboveID)
+		_, hasLocal := brno.publisher.Lookup(t.Context(), localID)
+
+		return hasAbove && hasLocal
+	})
+
+	for step, file := range []struct {
+		id   sdkfiles.Identity
+		name string
+	}{{localID, "bracket.bgcode"}, {aboveID, "cube.bgcode"}} {
+		answer, err := brno.node.Call(ctx, fractalnode.CallRequest{
+			Target: printerNode, Interface: "Printer1", Instance: "1", Method: "PrintFile",
+			Params: []json.RawMessage{
+				json.RawMessage(strconv.Quote(sdkfiles.URL{ID: file.id, Name: file.name}.String())),
+			},
+			Expires: fractal.TimestampOf(time.Now().Add(crossWait)),
+		})
+		if err != nil || answer.Error != nil {
+			t.Fatalf("the PrintFile of %s ended with %v and the answer %+v", file.name, err, answer.Error)
+		}
+
+		awaitTrue(t, "the print of "+file.name, func() bool {
+			return brno.bridge.FetchCounts()[bridge.OutcomeStarted] == uint64(step+1)
+		})
+	}
+
+	type outcome struct {
+		Prints        []printedFile
+		BrnoKeptCube  bool
+		BrnoKeptLocal bool
+		Selected      []string
+	}
+
+	got := outcome{
+		Prints:        printerOnBrno.printed(),
+		BrnoKeptCube:  brno.files.cache.Path(aboveID) != "",
+		BrnoKeptLocal: brno.files.cache.Path(localID) != "",
+		Selected:      storesAbove(brno.printers, machine),
+	}
+	want := outcome{
+		Prints: []printedFile{
+			{Storage: "library", Path: "usb/bracket.bgcode", Bytes: string(local)},
+			{Storage: deviceapi.ModuleDataStorage, Path: "usb/cube.bgcode", Bytes: string(above)},
+		},
+		BrnoKeptCube: true,
+		Selected:     []string{"hq ContentStore1/library", "hq/brno ContentStore1/library"},
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the prints on the own printer ended as\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// storesAbove returns the content stores the node of one printer holds in its
+// copy of the state above, sorted.
+func storesAbove(nodes *printerNodes, id string) []string {
+	nodes.mu.Lock()
+	held, runs := nodes.running[id]
+	nodes.mu.Unlock()
+
+	if !runs {
+		return nil
+	}
+
+	var out []string
+
+	view := bridge.NewShadowView(held.node.Ancestors())
+	for _, one := range view.Subtree("hq") {
+		out = append(out, string(one.Node)+" "+string(one.Interface)+"/"+string(one.Instance))
+	}
+
+	slices.Sort(out)
+
+	return out
 }

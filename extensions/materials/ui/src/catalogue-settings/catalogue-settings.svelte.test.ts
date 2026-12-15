@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
+import { heldCatalogue } from '../catalogue.svelte';
 import setup from '../index';
 import { heldList } from '../list.svelte';
 import { type Answer, type Stub, stubHost } from '../test/host';
@@ -23,8 +24,15 @@ const meta = (extra: Record<string, unknown> = {}) => ({
   imported_at: '2026-10-02T10:00:00Z',
   ...extra,
 });
-const loaded = (extra = {}, imp: Record<string, unknown> = idle) => ({
+const loaded = (
+  extra = {},
+  imp: Record<string, unknown> = idle,
+  managed = false,
+  uploads = true,
+) => ({
   loaded: true,
+  managed,
+  uploads,
   meta: meta(extra),
   import: imp,
 });
@@ -124,7 +132,7 @@ describe('catalogue settings', () => {
   it('shows the step an import failed at', async () => {
     await draw([ok(loaded({}, { phase: 'failed', reason: 'catalogue' }))]);
     await expect
-      .element(page.getByText(/downloaded a file that is not a catalogue/))
+      .element(page.getByText(/read a file that is not a catalogue/))
       .toBeVisible();
   });
 
@@ -186,5 +194,111 @@ describe('catalogue settings', () => {
     const before = reads();
     await new Promise((resolve) => setTimeout(resolve, 2500));
     expect(reads()).toBe(before);
+  });
+
+  it('disables both buttons and says the config sets the catalogue when managed', async () => {
+    await draw([ok(loaded({}, idle, true))]);
+    await expect
+      .element(page.getByText(/config sets the catalogue file/))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: 'Download from GitHub' }))
+      .toBeDisabled();
+    await expect
+      .element(page.getByRole('button', { name: 'Upload ZIP' }))
+      .toBeDisabled();
+    expect(
+      page.getByText(/No internet on this server/).elements(),
+    ).toHaveLength(0);
+  });
+
+  it('shows the guide to someone who may write', async () => {
+    await draw([ok(loaded())]);
+    await expect
+      .element(page.getByText(/No internet on this server/))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: 'Upload ZIP' }))
+      .toBeEnabled();
+  });
+
+  it('draws the share of rows written while the import stores', async () => {
+    await draw([
+      ok(loaded({}, { phase: 'running', step: 'store', done: 50, total: 200 })),
+    ]);
+    await expect
+      .element(page.getByRole('progressbar'))
+      .toHaveAttribute('aria-valuenow', '25');
+    await expect.element(page.getByText('Saving the catalogue…')).toBeVisible();
+  });
+
+  it('draws a moving bar while the download has no length', async () => {
+    await draw([
+      ok({
+        loaded: false,
+        managed: false,
+        import: { phase: 'running', step: 'download', done: 5_000_000 },
+      }),
+    ]);
+    await expect.element(page.getByRole('progressbar')).toBeVisible();
+    expect(
+      page.getByRole('progressbar').element().hasAttribute('aria-valuenow'),
+    ).toBe(false);
+    await expect
+      .element(page.getByText(/Downloading… [\d.,]+\s?MB/))
+      .toBeVisible();
+  });
+
+  it('uploads the picked file, polls, and says already up to date', async () => {
+    const { view } = await drawn([
+      ok({ loaded: false, managed: false, import: idle }),
+      ok({ loaded: false, managed: false, import: { phase: 'running' } }),
+      ok(loaded({}, { phase: 'idle', finished: FIN, unchanged: true })),
+    ]);
+    await expect
+      .element(page.getByRole('button', { name: 'Upload ZIP' }))
+      .toBeEnabled();
+    // The body goes over XMLHttpRequest, which the stub host does not see:
+    // the upload answers what the module would, an import that now runs.
+    const catalogue = heldCatalogue();
+    const sent: Blob[] = [];
+    vi.spyOn(catalogue, 'upload').mockImplementation(async (file) => {
+      sent.push(file);
+      await catalogue.read();
+      return true;
+    });
+
+    const picker =
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const files = new DataTransfer();
+    files.items.add(new File(['zip'], 'main.zip'));
+    picker.files = files.files;
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+
+    await expect
+      .element(page.getByText('Already up to date'), { timeout: 8000 })
+      .toBeVisible();
+    expect(sent.map((f) => (f as File).name)).toEqual(['main.zip']);
+    expect(picker.value).toBe('');
+  });
+
+  it('turns Upload off and says why when the config does not grant uploads', async () => {
+    await draw([ok(loaded({}, idle, false, false))]);
+    await expect
+      .element(page.getByText(/config does not grant the upload route/))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: 'Upload ZIP' }))
+      .toBeDisabled();
+    await expect
+      .element(page.getByRole('button', { name: 'Download from GitHub' }))
+      .toBeEnabled();
+  });
+
+  it('says the file at start was already up to date while the config sets it', async () => {
+    await draw([
+      ok(loaded({}, { phase: 'idle', finished: FIN, unchanged: true }, true)),
+    ]);
+    await expect.element(page.getByText('Already up to date')).toBeVisible();
   });
 });

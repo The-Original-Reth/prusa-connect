@@ -292,6 +292,10 @@ func appPlaces(ui *manifest.UI) []string {
 				line += ", but only on the printer this server runs on"
 			}
 
+			if entry.isolated {
+				line += ", as a cross-origin isolated page"
+			}
+
 			lines = append(lines, line)
 		}
 	}
@@ -313,6 +317,7 @@ type slotEntry struct {
 	title     string
 	fileTypes []string
 	devices   manifest.DeviceSelector
+	isolated  bool
 }
 
 func slotEntries(c manifest.Contributes, slot manifest.SlotName) []slotEntry {
@@ -333,7 +338,10 @@ func slotEntries(c manifest.Contributes, slot manifest.SlotName) []slotEntry {
 	}
 
 	for _, section := range c.Sections[slot] {
-		out = append(out, slotEntry{title: section.Title, fileTypes: section.FileTypes, devices: section.Devices})
+		out = append(out, slotEntry{
+			title: section.Title, fileTypes: section.FileTypes, devices: section.Devices,
+			isolated: section.CrossOriginIsolated,
+		})
 	}
 
 	for _, action := range c.Actions[slot] {
@@ -437,8 +445,50 @@ func approvals(m manifest.Manifest) []string {
 		lines = append(lines, "asking what a person may do while that person is not using it")
 	}
 
+	if len(m.AllowedOrigins) > 0 {
+		lines = append(lines, "pages of "+codeList(m.AllowedOrigins)+
+			" to call the API from a browser while it is switched on, approved at install")
+	}
+
 	if len(m.Calls) > 0 {
 		lines = append(lines, "calls to the routes of "+codeList(m.Calls))
+	}
+
+	return append(lines, routeApprovals(m.Routes)...)
+}
+
+// routeApprovals lists what the routes block asks for: the routes with no
+// caller, the staged routes and the request headers.
+func routeApprovals(routes manifest.Routes) []string {
+	var lines []string
+
+	if len(routes.Public) > 0 {
+		public := make([]string, 0, len(routes.Public))
+		for _, route := range routes.Public {
+			public = append(public, route.String())
+		}
+
+		lines = append(lines, "routes anybody may call without signing in: "+codeList(public))
+	}
+
+	if len(routes.Staged) > 0 {
+		staged := make([]string, 0, len(routes.Staged))
+		for _, route := range routes.Staged {
+			staged = append(staged, fmt.Sprintf("%s up to %d MiB", route.Route, route.MaxMiB))
+		}
+
+		lines = append(lines, "routes whose request body the server writes into its data directory, "+
+			"with the largest body each asks for: "+codeList(staged))
+	}
+
+	if len(routes.Headers) > 0 {
+		headers := make([]string, 0, len(routes.Headers))
+		for _, header := range routes.Headers {
+			headers = append(headers, header.Name)
+		}
+
+		lines = append(lines, "request headers the server passes to its routes beyond the usual ones: "+
+			codeList(headers))
 	}
 
 	return lines

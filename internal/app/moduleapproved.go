@@ -43,25 +43,45 @@ func recordsGranted(mib int) string {
 }
 
 // approvedOf splits what an approved install gave from what it did not. A
-// permission is given only when a grant for it was written into the
-// authorization graph. One the organization cannot confer, and one this install
-// had no graph to write into, is recorded in the ceiling with no grant behind
-// it, so the module cannot use it and it is withheld.
+// permission is given when a grant for it was written into the authorization
+// graph, and operate is given to a module offering a camera type, which the
+// camera's own type authorizes with no grant (ADR-20261106-km2 rule 7). One the
+// organization cannot confer, and one this install had no graph to write into,
+// is recorded in the ceiling with no grant behind it, so the module cannot use
+// it and it is withheld.
 //
-// check_absent_people, list_people and the events are given by the
-// declaration itself, which an approved install writes whatever happens to
+// check_absent_people, list_people, the routes, the events and the browser
+// origins are given by the declaration itself, which an approved install
+// writes whatever happens to
 // the grants.
 func approvedOf(declared manifest.Manifest, namespace string, written []authz.Action) ([]string, []string) {
 	var given, withheld []string
 
+	offersCameraTypes := len(declared.CameraTypes) > 0
+
 	for _, action := range declared.Permissions {
-		if !slices.Contains(written, authz.Action(strings.TrimSpace(action))) {
-			withheld = append(withheld, "permission "+action)
+		trimmed := authz.Action(strings.TrimSpace(action))
+
+		if slices.Contains(written, trimmed) {
+			given = append(given, "permission "+action)
 
 			continue
 		}
 
-		given = append(given, "permission "+action)
+		// A module offering a camera type is obliged to name operate
+		// (ADR-20261106-km2 rule 1), and the frames it sends as itself reach a
+		// camera of that type with no grant written (rule 7). It holds operate
+		// there and nowhere else: the same action gates the fleet, the files
+		// and the commands of a printer, which still take a grant on that
+		// printer. The line says which of the two this is, so a module that
+		// also acts on printers is not told it holds more than it does.
+		if offersCameraTypes && trimmed == authz.ActionOperate {
+			given = append(given, "permission "+action+" on the cameras of its own types")
+
+			continue
+		}
+
+		withheld = append(withheld, "permission "+action)
 	}
 
 	for _, action := range declared.Checks {
@@ -78,6 +98,22 @@ func approvedOf(declared manifest.Manifest, namespace string, written []authz.Ac
 
 	for _, namespace := range declared.Calls {
 		given = append(given, callRequest(namespace))
+	}
+
+	for _, route := range declared.Routes.Public {
+		given = append(given, publicRequest(route.String()))
+	}
+
+	for _, route := range install.StagedRoutesOf(declared.Routes.Staged) {
+		given = append(given, stagedRequest(route))
+	}
+
+	for _, header := range declared.Routes.Headers {
+		given = append(given, headerRequest(install.RequestHeader(header)))
+	}
+
+	for _, origin := range declared.AllowedOrigins {
+		given = append(given, originRequest(origin))
 	}
 
 	if declared.RecordsMiB > 0 {

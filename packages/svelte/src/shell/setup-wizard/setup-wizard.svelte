@@ -23,19 +23,26 @@
     AlertDescription,
     AlertTitle,
     Button,
-    Logo,
+    ConnectLogo,
     PrinterIcon,
     Progress,
     StepList,
   } from '../../primitives';
   import { oidcAnswers, stepIsComplete } from './checks';
-  import { encryptionDecision } from './encryption';
+  import { networkAddress, printerTarget } from '../../domain/printer-address';
+  import {
+    effectiveEncryption,
+    encryptionDecision,
+    webTlsFromFile,
+  } from './encryption';
   import { sectionLead, sectionShort, sectionTitle } from './labels';
   import {
     configurationOf,
     IDENTITY_KEYS,
     keysOf,
     movedOrigin,
+    openDelay,
+    followTarget,
     OIDC_CALLBACK,
     reachedOf,
     sectionOfStep,
@@ -43,6 +50,7 @@
     shownOf,
     type StepId,
     stepsOf,
+    waitTitleKey,
   } from './model';
   import { SetupDraft } from './setup-draft.svelte';
   import StepAdmission from './step-admission.svelte';
@@ -124,8 +132,28 @@
       ? location.port || (location.protocol === 'https:' ? '443' : '80')
       : undefined,
   );
+  // The origin the add-printer page chooses with nothing stored. An address
+  // equal to it is left out of the file, so it follows the server.
+  // A container's addresses are its own, so none of them is a candidate.
+  const automatic = $derived(
+    current === undefined
+      ? ''
+      : printerTarget({
+          page: current,
+          hosts: contract?.contained
+            ? []
+            : (contract?.hosts ?? []).map(networkAddress),
+        }).origin.href,
+  );
   const encrypted = $derived(
-    encryptionDecision(draft.encryption, printersApi, webPort),
+    encryptionDecision(
+      effectiveEncryption(draft.encryption, contract),
+      printersApi,
+      webPort,
+      automatic,
+      contract?.contained ?? false,
+      webTlsFromFile(contract) !== undefined,
+    ),
   );
   // The address the add-printer page gives printers, from the encryption
   // step, unless the person wrote one of their own on the advanced path.
@@ -220,12 +248,7 @@
     }),
   });
 
-  const waitTitle = $derived.by(() => {
-    if (flow.phase === 'ready') return t('setupWizard.done.title');
-    if (flow.phase === 'timeout') return t('setupWizard.timeout.title');
-
-    return t('setupWizard.wait.title');
-  });
+  const waitHeading = $derived(t(waitTitleKey(flow.phase)));
 
   const title = $derived(
     section === undefined ? (TITLE[step] ?? '') : sectionTitle(section),
@@ -275,13 +298,23 @@
     if (focused.length > 0) heading?.focus();
   });
 
+  // Only a move that turns http into https on the same host and port can be
+  // probed from this page; its policy refuses a request to any other address.
+  const follows = $derived(
+    current === undefined ? undefined : followTarget(current, moves),
+  );
+
   // The server moved to another address, which this page cannot read from.
+  // A move the page followed has answered, so the page opens it at once.
   $effect(() => {
     if (flow.phase !== 'moved' || moves === undefined) return;
     const target = moves;
-    const timer = setTimeout(() => {
-      location.assign(target);
-    }, 4000);
+    const timer = setTimeout(
+      () => {
+        location.assign(target);
+      },
+      openDelay(follows !== undefined),
+    );
 
     return () => {
       clearTimeout(timer);
@@ -383,6 +416,7 @@
                 ...(draft.mqttPassword === ''
                   ? {}
                   : { password: draft.mqttPassword }),
+                ...(draft.mqttRead ? { read_printers: true } : {}),
               },
             }
           : {}),
@@ -395,6 +429,7 @@
             }),
       },
       moves === undefined,
+      follows,
     );
   };
 
@@ -406,16 +441,16 @@
 </script>
 
 <div
-  class="@container/setup min-h-svh bg-background text-foreground"
+  class="@container/setup min-h-svh bg-background text-foreground not-dark:bg-shell-canvas"
   data-part="setup-wizard"
 >
   <div class="flex min-h-svh">
     <aside
-      class="hidden w-88 shrink-0 flex-col justify-between gap-10 bg-muted px-10 py-12 @4xl/setup:flex"
+      class="hidden w-88 shrink-0 flex-col justify-between gap-10 border-e border-border bg-muted px-10 py-12 not-dark:border-panel-outline not-dark:bg-shell-chrome @4xl/setup:flex"
     >
       <div class="flex flex-col gap-10">
         <div class="flex flex-col gap-3">
-          <Logo size="md" />
+          <ConnectLogo size="md" label="Prusa Connect" />
           <p class="text-sm text-muted-foreground">
             {t('setupWizard.aside.tagline')}
           </p>
@@ -446,7 +481,9 @@
     >
       <div class="flex w-full max-w-xl flex-col gap-8">
         <div class="flex items-center justify-between gap-4">
-          <span class="@4xl/setup:invisible"><Logo size="sm" /></span>
+          <span class="shrink-0 @4xl/setup:invisible"
+            ><ConnectLogo size="sm" label="" /></span
+          >
           <WizardToolbar onlanguage={chooseLanguage} />
         </div>
         <div class="flex flex-col gap-2 @4xl/setup:hidden">
@@ -457,7 +494,7 @@
             })}
           </span>
           <Progress
-            class="h-1"
+            size="sm"
             value={Math.round(((index + 1) / steps.length) * 100)}
             aria-label={t('setupWizard.steps.label')}
           />
@@ -469,7 +506,7 @@
             tabindex="-1"
             class="text-2xl font-semibold outline-none"
           >
-            {waiting ? waitTitle : title}
+            {waiting ? waitHeading : title}
           </h1>
           {#if !waiting}
             <p class="text-muted-foreground">{lead}</p>
@@ -507,6 +544,7 @@
             phase={flow.phase}
             elapsed={flow.elapsed}
             {moves}
+            certificates={flow.certificates}
             busy={finishing}
             failure={flow.failure?.message}
             {webOff}
@@ -550,6 +588,7 @@
             {contract}
             {docsHref}
             showErrors={attempted}
+            page={current}
           />
         {:else if section !== undefined && contract !== undefined}
           <StepSection

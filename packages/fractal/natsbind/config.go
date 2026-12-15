@@ -40,8 +40,12 @@ const (
 	// DefaultStreamMaxAge is how long a stream keeps a message for a node that
 	// cannot be reached. A stream is a JetStream queue stored on disk.
 	DefaultStreamMaxAge = 7 * 24 * time.Hour
-	// DefaultStreamMaxBytes is the most bytes one stream stores.
-	DefaultStreamMaxBytes = 256 << 20
+	// DefaultStreamMaxBytes is the most bytes one stream stores. The NATS
+	// server sets that much of the free disk aside for every stream when it
+	// creates it, and a node has one stream for each node below it. A server
+	// has one node below it for each of its printers, so the default is
+	// small: a waiting method invocation is a few hundred bytes.
+	DefaultStreamMaxBytes = 32 << 20
 	// DefaultMaxPayload is the largest NATS message the server accepts, in
 	// bytes.
 	DefaultMaxPayload = 8 << 20
@@ -149,8 +153,22 @@ type Config struct {
 
 	// AdvertisedLeafRemote is the leafnode address this node sends to every
 	// node that joins it, for example "tls://hq.example:7422". It is required
-	// when AcceptsChildren is set.
+	// when AcceptsChildren is set, unless LocalOnly is.
 	AdvertisedLeafRemote string
+
+	// LocalOnly makes a node that accepts children accept them on this
+	// machine alone. It listens on the loopback address, on ports the system
+	// chooses, and sends a node that joins the leafnode address it got. It
+	// reads neither ClientListen, LeafListen nor AdvertisedLeafRemote. A node
+	// that joins sends its request to JoinAddress.
+	LocalOnly bool
+
+	// SameProcess says that this node runs in the process of the node it
+	// joins, as the node of a printer does. It waits for the answer to its
+	// join request before it starts, because the address it saved may be dead:
+	// a parent with LocalOnly listens on another port after every start. It
+	// does not repeat the warning that TLS is off.
+	SameProcess bool
 
 	// ClientListen is the address where this node's NATS server accepts client
 	// connections. Join requests arrive there. It defaults to
@@ -298,6 +316,27 @@ type Config struct {
 	OnChange func(s Status)
 }
 
+// servesTLS reports whether the listeners of this node serve TLS. A node for
+// this machine alone serves none: its listeners are on the loopback address,
+// which no other machine reaches, and it has no name a certificate could
+// carry.
+func (c Config) servesTLS() bool {
+	return c.TLS.Serves() && !c.LocalOnly
+}
+
+// warnsOfTLS reports whether this node says at its start that TLS is off. It
+// does when none of its connections is encrypted, and when it accepts nodes
+// from other machines with no certificate. A node in the process of its
+// parent leaves the warning to that node, and the listeners of a node for
+// this machine alone need none.
+func (c Config) warnsOfTLS() bool {
+	if c.SameProcess {
+		return false
+	}
+
+	return c.TLS == nil || (c.AcceptsChildren && !c.LocalOnly && !c.TLS.Serves())
+}
+
 // Validate returns an error for a Config a node cannot run with. It does not
 // fill in defaults.
 func (c Config) Validate() error {
@@ -309,7 +348,7 @@ func (c Config) Validate() error {
 		return ErrNoDataDir
 	case c.DedupWindow <= 0:
 		return ErrNoDedupWindow
-	case c.AcceptsChildren && c.AdvertisedLeafRemote == "":
+	case c.AcceptsChildren && !c.LocalOnly && c.AdvertisedLeafRemote == "":
 		return ErrNoLeafRemote
 	case c.Verification != "" && !c.Verification.Valid():
 		return fmt.Errorf("%q: %w", c.Verification, ErrBadMode)

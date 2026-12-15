@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -105,22 +106,30 @@ func TestEveryRowNamesAVerbThisServerSpells(t *testing.T) {
 	}
 }
 
-// TestAnInstanceIsNamedAfterTheDevice: every instance id contains the device
-// identifier of this server and is a valid Interface Instance ID. So the node
-// above and this server name a printer by the same identifier.
-func TestAnInstanceIsNamedAfterTheDevice(t *testing.T) {
+// TestAnInstanceIsNumberedOnItsNode: a printer's node holds one printer, so
+// an instance id names no device. An interface the printer has once is 1, and
+// a head or a slot has its number.
+func TestAnInstanceIsNumberedOnItsNode(t *testing.T) {
 	t.Parallel()
 
+	got := map[fractal.InterfaceName]fractal.InstanceID{}
 	for _, exposed := range mapping(t).Interfaces() {
-		id := exposed.InstanceID(printerOne, 1)
+		got[exposed.Name] = exposed.InstanceID(2)
+	}
 
-		if !strings.HasPrefix(string(id), printerOne) {
-			t.Errorf("the instance id of %s is %q, which does not contain the device identifier", exposed.Name, id)
-		}
+	want := map[fractal.InterfaceName]fractal.InstanceID{
+		"Device1":           instanceOne,
+		"UpgradableDevice1": instanceOne,
+		"Printer1":          instanceOne,
+		"FDMPrinter1":       instanceOne,
+		"FDMPrinterHead1":   instanceTwo,
+		"PrintJob1":         instanceOne,
+		"FDMPrintJob1":      instanceOne,
+		"FilamentSlot1":     instanceTwo,
+	}
 
-		if err := id.Validate(); err != nil {
-			t.Errorf("the instance id of %s is %q, which is not valid: %v", exposed.Name, id, err)
-		}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the second head or slot gives the instance ids %v, want %v", got, want)
 	}
 }
 
@@ -159,31 +168,31 @@ func TestABrokenTableIsRefusedByName(t *testing.T) {
 			want:  bridge.ErrMappingVersion,
 		},
 		"an interface nothing declares": {
-			table: `{"version":1,"interfaces":[{"interface":"Nothing1","instance":"{device}"}]}`,
+			table: `{"version":1,"interfaces":[{"interface":"Nothing1","instance":"1"}]}`,
 			want:  bridge.ErrUnknownInterface,
 		},
 		"a property the interface does not declare": {
-			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"1",
 				"properties":[{"name":"tempBoard","state":"/x"}]}]}`,
 			want: bridge.ErrUnknownProperty,
 		},
 		"a method the interface does not declare": {
-			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"1",
 				"methods":[{"name":"Explode","verb":"core.command.beep"}]}]}`,
 			want: bridge.ErrUnknownMethod,
 		},
 		"a state the vocabulary does not have": {
-			table: `{"version":1,"interfaces":[{"interface":"Printer1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Printer1","instance":"1",
 				"methods":[{"name":"Beep","verb":"core.command.beep","onlyIn":["IDLE"]}]}]}`,
 			want: bridge.ErrUnknownState,
 		},
 		"a value table nothing declares": {
-			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"1",
 				"properties":[{"name":"tempCPU","state":"/x","enum":"nothing"}]}]}`,
 			want: bridge.ErrUnknownEnum,
 		},
 		"an argument naming a value table nothing declares": {
-			table: `{"version":1,"interfaces":[{"interface":"FDMPrinterHead1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"FDMPrinterHead1","instance":"1",
 				"methods":[{"name":"LoadFilament","verb":"core.command.load_filament",
 				"args":[{"arg":"filament","param":0,"enum":"nothing"}]}]}]}`,
 			want: bridge.ErrUnknownEnum,
@@ -193,34 +202,34 @@ func TestABrokenTableIsRefusedByName(t *testing.T) {
 				"values":{"FLEX":"TPU"},"printerNames":{"PLA":"FLEX"}}}}`,
 			want: bridge.ErrPrinterName,
 		},
-		"an instance that names no device": {
-			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"1"}]}`,
+		"an instance that is no instance id": {
+			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"{device}"}]}`,
 			want:  bridge.ErrBadInstance,
 		},
 		"a verb for a property the device alone sets": {
-			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"1",
 				"properties":[{"name":"tempCPU","state":"/x",
 				"write":{"verb":"core.command.beep","arg":"x"}}]}]}`,
 			want: bridge.ErrNotWritable,
 		},
 		"a writable property with no verb": {
-			table: `{"version":1,"interfaces":[{"interface":"Chamber1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Chamber1","instance":"1",
 				"properties":[{"name":"ledIntensity","state":"/x"}]}]}`,
 			want: bridge.ErrNoWriteVerb,
 		},
 		"one property named twice": {
-			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Controller1","instance":"1",
 				"properties":[{"name":"tempCPU","state":"/x"},{"name":"tempCPU","state":"/y"}]}]}`,
 			want: bridge.ErrDuplicateRow,
 		},
 		"an argument naming a parameter the method has not": {
-			table: `{"version":1,"interfaces":[{"interface":"Printer1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Printer1","instance":"1",
 				"methods":[{"name":"Beep","verb":"core.command.beep",
 				"args":[{"arg":"x","param":0}]}]}]}`,
 			want: bridge.ErrBadParam,
 		},
 		"a letter naming a parameter the method has not": {
-			table: `{"version":1,"interfaces":[{"interface":"Printer1","instance":"{device}",
+			table: `{"version":1,"interfaces":[{"interface":"Printer1","instance":"1",
 				"methods":[{"name":"Beep","verb":"core.command.beep",
 				"args":[{"arg":"x","letters":[{"param":3,"letter":"X"}]}]}]}]}`,
 			want: bridge.ErrBadParam,
@@ -252,7 +261,7 @@ func TestAPropertyThatIsNeverNullHasToBeProvided(t *testing.T) {
 	t.Parallel()
 
 	table := `{"version":1,
-		"interfaces":[{"interface":"UpgradableDevice1","instance":"{device}"}],
+		"interfaces":[{"interface":"UpgradableDevice1","instance":"1"}],
 		"absent":[
 			{"interface":"UpgradableDevice1","property":"firmwareVersion","reason":"none"},
 			{"interface":"UpgradableDevice1","method":"UpgradeFromFile","reason":"none"},
@@ -291,76 +300,5 @@ func TestATableWithAKeyThisBuildDoesNotReadIsRefused(t *testing.T) {
 				t.Fatal("ParseMapping accepted a table it must refuse")
 			}
 		})
-	}
-}
-
-// TestADeviceNameOnTheNetwork checks the name a device takes on the Fractal
-// network. An Interface Instance ID follows the Identifier grammar, and the
-// identifier this server gives a printer is a UUID with hyphens.
-func TestADeviceNameOnTheNetwork(t *testing.T) {
-	t.Parallel()
-
-	for _, row := range []struct {
-		name   string
-		device string
-		want   string
-		usable bool
-	}{
-		{
-			name:   "a uuid loses its hyphens",
-			device: "0a29c74c-4984-4515-8267-d12b993a5373",
-			want:   "0a29c74c49844515" + "8267d12b993a5373",
-			usable: true,
-		},
-		{
-			name:   "an identifier the grammar takes is unchanged",
-			device: "DEMO_01",
-			want:   "DEMO_01",
-			usable: true,
-		},
-		{
-			name:   "a digit may start an instance id",
-			device: "1",
-			want:   "1",
-			usable: true,
-		},
-		{name: "a name with a space is no name on the network", device: "back office"},
-		{name: "a name with a dot is no name on the network", device: "printer.one"},
-		{name: "an empty identifier is no name on the network", device: ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-
-			got, usable := bridge.InstanceName(row.device)
-
-			if usable != row.usable {
-				t.Fatalf("InstanceName(%q) is usable %v and it is %v", row.device, usable, row.usable)
-			}
-
-			if got != row.want {
-				t.Errorf("InstanceName(%q) = %q, want %q", row.device, got, row.want)
-			}
-		})
-	}
-}
-
-// TestTheNameOnTheNetworkIsTheSameEveryTime: the name a device takes is worked
-// out from its identifier alone, so the interfaces of one printer keep their
-// instance after a restart and a command from the server above still finds the
-// printer.
-func TestTheNameOnTheNetworkIsTheSameEveryTime(t *testing.T) {
-	t.Parallel()
-
-	device := "0a29c74c-4984-4515-8267-d12b993a5373"
-
-	first, _ := bridge.InstanceName(device)
-	second, _ := bridge.InstanceName(device)
-
-	if first != second {
-		t.Fatalf("the same identifier gave %q and then %q", first, second)
-	}
-
-	if again, _ := bridge.InstanceName(first); again != first {
-		t.Errorf("the name %q gave %q when it was worked out again", first, again)
 	}
 }

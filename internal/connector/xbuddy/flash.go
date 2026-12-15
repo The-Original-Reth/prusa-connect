@@ -16,6 +16,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/prusa3d/prusa-connect/sdk/connectorapi"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
@@ -52,20 +53,17 @@ var flashNotSent = fault.Register(
 		"path",
 	))
 
-// gcodeFlash renders M997 for the file the path names, or a bare M997, which
-// makes the firmware flash the newest image on the stick when it restarts. An
-// empty path reaches here as the root of the storage (see absolutePath), so the
-// root is the bare form too.
-//
-// A path M997 would misread is refused here rather than flashing nothing.
+// gcodeFlash renders M997 for the file the path names. A bare M997 is never
+// sent: the printer firmware crashes on it. An empty path, or the root of the
+// stick, is refused like any other path M997 cannot read, rather than flashing
+// nothing. So is a name with white space, which would render a command that
+// ends in a blank.
 func gcodeFlash(args arguments) (string, error) {
-	path, named := args.text("path")
-	if !named || path == "" || path+"/" == flashRoot || path == flashRoot {
-		return flashGCode, nil
-	}
+	path, _ := args.text("path")
 
 	name, onStick := strings.CutPrefix(path, flashRoot)
-	if !onStick || name == "" || strings.Contains(name, "/") || len(name) > shortNameMax ||
+	if !onStick || name == "" || strings.Contains(name, "/") || strings.ContainsFunc(name, unicode.IsSpace) ||
+		len(name) > shortNameMax ||
 		moduleWord.MatchString(name) {
 		return "", fmt.Errorf("%w: the firmware flashes only a file in the root of %s named by an 8.3 "+
 			"short name with no S before a digit, and %q is not one", ErrArgumentUnusable, flashRoot, path)
@@ -83,7 +81,8 @@ func gcodeFlash(args arguments) (string, error) {
 // with answered set. A FILE_INFO that names no path leaves the path as it was,
 // and gcodeFlash refuses it unless it is already a short name.
 //
-// No path, or the stick itself, is the bare M997, and needs no question.
+// No path, or the stick itself, names no file, and needs no question: gcodeFlash
+// refuses it.
 func (s *Session) shortNamed(
 	ctx context.Context, cmd connectorapi.Command,
 ) (named connectorapi.Command, answer connectorapi.Result, answered bool, err error) {
@@ -93,9 +92,6 @@ func (s *Session) shortNamed(
 
 	path := cmd.Args["path"]
 	if path == "" || absolutePath(path, s.storage) == s.storage {
-		cmd.Args = maps.Clone(cmd.Args)
-		delete(cmd.Args, "path")
-
 		return cmd, connectorapi.Result{}, false, nil
 	}
 
@@ -141,11 +137,7 @@ func (s *Session) refuseInState(verb connectorapi.Capability) error {
 		return nil
 	}
 
-	state := connectorapi.StateName(stateUnknown)
-	if now := s.machineState.Load(); now != nil && s.stateHeard.Load() {
-		state = connectorapi.StateName(*now)
-	}
-
+	state := s.heardState()
 	if acceptedIn(verb, state) {
 		return nil
 	}
@@ -153,6 +145,17 @@ func (s *Session) refuseInState(verb connectorapi.Capability) error {
 	return fault.PrinterVerbNotAllowedInState.
 		New("the printer reported "+string(state)+", and "+verb.String()+" is not sent in that state").
 		With(fault.StringParam("verb", verb.String()), fault.StringParam("state", string(state)))
+}
+
+// refuseInStateOn is refuseInState for a frame about to go out on current.
+// Right after a reconnection the printer has not reported its state yet, and
+// UNKNOWN would refuse, so a stateChecked verb waits for it first.
+func (s *Session) refuseInStateOn(current *link, verb connectorapi.Capability) error {
+	if wireTable[verb].stateChecked {
+		s.awaitState(current)
+	}
+
+	return s.refuseInState(verb)
 }
 
 // settledOnWrite settles a settlesOnWrite verb whose frame has just left, and

@@ -57,6 +57,9 @@ type SetupConfiguration struct {
 	// PrintersTLS is whether the operator's file gives the printers' listener
 	// a certificate, which is what the wizard shows when Printers is false.
 	PrintersTLS bool `json:"printers_tls" doc:"Whether the operator's file gives the printers' listener a certificate. The wizard shows it in place of its own choice when printers is false."`
+	// Contained is whether this server runs in a container whose addresses
+	// are its own, so no entry of Hosts is one a printer reaches.
+	Contained bool `json:"contained,omitempty" doc:"Whether this server runs in a container whose addresses are its own, such as a bridge network's. No entry of hosts is then an address a printer can reach. Absent means false."`
 }
 
 // SetupFailure is the start that failed after the last wizard was confirmed.
@@ -95,7 +98,7 @@ func registerSetupConfiguration(api huma.API, cfg Config) {
 	}, func(ctx context.Context, in *setupConfigurationInput) (*setupConfigurationOutput, error) {
 		contract, err := cfg.Setup.Configuration(ctx, setupClientOf(cfg, requestFrom(ctx)), in.Code)
 		if err != nil {
-			return nil, withRetryAfter(setupFault(err, "read the configuration the first run asks for"))
+			return nil, withRetryAfter(serverFault(err, "read the configuration the first run asks for"))
 		}
 
 		if contract.Keys == nil {
@@ -158,7 +161,7 @@ func registerSetupStorage(api huma.API, cfg Config) {
 	}, func(ctx context.Context, in *setupStorageInput) (*setupStorageOutput, error) {
 		check, err := cfg.Setup.CheckStorage(ctx, setupClientOf(cfg, requestFrom(ctx)), in.Code, in.Body.Root)
 		if err != nil {
-			return nil, withRetryAfter(setupFault(err, "check the folder for uploads"))
+			return nil, withRetryAfter(serverFault(err, "check the folder for uploads"))
 		}
 
 		return &setupStorageOutput{Body: check}, nil
@@ -212,7 +215,7 @@ func registerSetupCertificates(api huma.API, cfg Config) {
 	}, func(ctx context.Context, in *setupCertificatesInput) (*setupCertificatesOutput, error) {
 		made, err := cfg.Setup.CreateCertificates(ctx, setupClientOf(cfg, requestFrom(ctx)), in.Code, in.Body.Names)
 		if err != nil {
-			return nil, withRetryAfter(setupFault(err, "make the certificates"))
+			return nil, withRetryAfter(serverFault(err, "make the certificates"))
 		}
 
 		return &setupCertificatesOutput{Body: made}, nil

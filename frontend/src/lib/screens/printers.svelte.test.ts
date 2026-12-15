@@ -9,7 +9,7 @@ import { FEATURES } from '@prusa/connect-ui/domain';
 import { tick } from 'svelte';
 
 import { appContext } from '../../test/app-context';
-import { empty, json, type Routes, stubFetch } from '../../test/stub';
+import { empty, json, problem, type Routes, stubFetch } from '../../test/stub';
 import Printers from './printers.svelte';
 
 const deviceOf = (id: string, name: string) => ({
@@ -246,46 +246,209 @@ describe.skipIf(!FEATURES.tags)('the tag filter on the printers page', () => {
 });
 
 describe('the printers page at every home page setting', () => {
-  const fleetOf = (count: number): Routes => ({
-    'GET /api/v1/devices': json(200, {
-      items: ['a', 'b', 'c'].slice(0, count).map((id) => deviceOf(id, id)),
-      total: count,
-    }),
+  const fleetOf = (count: number, retired = 0): Routes => ({
+    'GET /api/v1/devices': (call) =>
+      json(200, {
+        items: call.query.includes('retired=only')
+          ? Array.from({ length: retired }, (_, index) =>
+              deviceOf(`r${String(index)}`, `Retired ${String(index)}`),
+            )
+          : ['a', 'b', 'c'].slice(0, count).map((id) => deviceOf(id, id)),
+        total: count,
+      }),
     'GET /api/v1/cameras': json(200, { items: [] }),
   });
 
-  // The setting decides where the app opens. The printers page stays the list,
-  // so the rail entry and the Add printer button are always reachable.
+  const opened = async (
+    routes: Routes,
+    home: 'auto' | 'dashboard' | 'all-printers',
+    over: { printer?: string | undefined; search?: string } = {},
+  ) => {
+    const preferences = new Preferences(null);
+    preferences.setHome(home);
+    if (over.printer !== undefined) preferences.setPrinter(over.printer);
+
+    const went: { path: string; replace: boolean | undefined }[] = [];
+    const ctx = appContext(routes, {
+      preferences,
+      search: over.search ?? '',
+      go: (path, options) => {
+        went.push({ path, replace: options?.replace });
+      },
+    });
+    await render(Printers, { props: { ctx } });
+
+    return { ctx, went };
+  };
+
+  // One or two printers have no list: the address is a way to the printer.
   it.each([
-    [1, 'auto'],
-    [2, 'auto'],
+    [1, undefined, '/printers/a'],
+    [2, undefined, '/printers/a'],
+    [2, 'b', '/printers/b'],
+    [2, 'gone', '/printers/a'],
+  ] as const)(
+    'sends %i printers under auto (last on %s) to %s',
+    async (count, printer, expected) => {
+      const { went } = await opened(fleetOf(count), 'auto', { printer });
+
+      await expect
+        .poll(() => went)
+        .toEqual([{ path: expected, replace: true }]);
+    },
+  );
+
+  it.each([
     [3, 'auto'],
-    [1, 'my-printer'],
-    [3, 'my-printer'],
-    [1, 'all-printers'],
+    [0, 'auto'],
+    [1, 'dashboard'],
+    [2, 'all-printers'],
   ] as const)(
     'lists %i printers under %s and goes nowhere',
     async (count, home) => {
-      const preferences = new Preferences(null);
-      preferences.setHome(home);
-      preferences.setPrinter('b');
-
-      const went: string[] = [];
-      const ctx = appContext(fleetOf(count), {
-        preferences,
-        go: (path) => {
-          went.push(path);
-        },
-      });
-      await render(Printers, { props: { ctx } });
+      const { ctx, went } = await opened(fleetOf(count), home);
 
       await expect.poll(() => ctx.fleet.loaded).toBe(true);
       await tick();
 
       await expect
-        .element(page.getByRole('button', { name: 'Add printer' }))
+        .element(page.getByRole('heading', { level: 1, name: 'Printers' }))
         .toBeInTheDocument();
       expect(went).toEqual([]);
     },
   );
+
+  // A retired row stays in the fleet, and it is neither counted nor opened.
+  it('counts and opens the active printers only', async () => {
+    const retiredA = {
+      ...deviceOf('a', 'a'),
+      retired: { at: '2026-12-01T00:00:00Z', reason: 'ownership_changed' },
+    };
+    const { went } = await opened(
+      {
+        'GET /api/v1/devices': json(200, {
+          items: [
+            retiredA,
+            deviceOf('b', 'b'),
+            deviceOf('c', 'c'),
+            deviceOf('d', 'd'),
+          ].slice(0, 3),
+          total: 3,
+        }),
+        'GET /api/v1/cameras': json(200, { items: [] }),
+      },
+      'auto',
+      { printer: 'a' },
+    );
+
+    await expect
+      .poll(() => went)
+      .toEqual([{ path: '/printers/b', replace: true }]);
+  });
+
+  // The redirect is for entering the page. A reader on the list who retires
+  // a printer stays on it, even when two are left.
+  it('keeps a reader on the list when the count falls to two', async () => {
+    const { ctx, went } = await opened(fleetOf(3), 'auto');
+
+    await expect.poll(() => ctx.fleet.loaded).toBe(true);
+    await expect
+      .element(page.getByRole('heading', { level: 1, name: 'Printers' }))
+      .toBeInTheDocument();
+
+    ctx.fleet.withdraw('c');
+    await tick();
+
+    expect(went).toEqual([]);
+    await expect
+      .element(page.getByRole('heading', { level: 1, name: 'Printers' }))
+      .toBeInTheDocument();
+  });
+
+  it.each(['?tag=night', '?severity=error'])(
+    'keeps the list for the address %s',
+    async (search) => {
+      const { ctx, went } = await opened(fleetOf(2), 'auto', { search });
+
+      await expect.poll(() => ctx.fleet.loaded).toBe(true);
+      await tick();
+
+      await expect
+        .element(page.getByRole('heading', { level: 1, name: 'Printers' }))
+        .toBeInTheDocument();
+      expect(went).toEqual([]);
+    },
+  );
+
+  it('draws the retired list for a small fleet that opens on a printer', async () => {
+    const { ctx, went } = await opened(fleetOf(2, 1), 'auto', {
+      search: '?retired=1',
+    });
+
+    await expect.poll(() => ctx.fleet.loaded).toBe(true);
+
+    await expect
+      .element(
+        page.getByRole('heading', { level: 1, name: 'Retired printers' }),
+      )
+      .toBeInTheDocument();
+    expect(went).toEqual([]);
+  });
+
+  it('draws the list, and its error, when the fleet cannot be read', async () => {
+    const { went } = await opened(
+      {
+        'GET /api/v1/devices': problem(500, 'core.api/UNEXPECTED'),
+        'GET /api/v1/cameras': json(200, { items: [] }),
+      },
+      'auto',
+    );
+
+    await expect
+      .element(page.getByRole('heading', { level: 1, name: 'Printers' }))
+      .toBeInTheDocument();
+    expect(went).toEqual([]);
+  });
+});
+
+describe('multiple cameras on one printer', () => {
+  it('keeps both cameras in one group, including an unavailable camera', async () => {
+    const camera = (name: string, serving: boolean) => ({
+      device_id: 'a',
+      type: 'generic',
+      formats: ['image/jpeg'],
+      name,
+      serving,
+      snapshot: true,
+      stream: true,
+      watch: false,
+    });
+    const routes: Routes = {
+      ...SERVED,
+      'GET /api/v1/cameras': json(200, {
+        items: [camera('front', true), camera('rear', false)],
+      }),
+    };
+    const { container } = await render(Printers, {
+      props: { ctx: appContext(routes) },
+    });
+    await expect.element(page.getByText('Alpha').first()).toBeInTheDocument();
+    await page.getByRole('radio', { name: 'Cameras' }).click();
+    await expect
+      .poll(() => container.querySelectorAll('[data-camera-name]').length)
+      .toBe(2);
+    const group = container
+      .querySelector('[data-camera-name="front"]')
+      ?.closest('[data-slot="printer-frame"]');
+    expect(group?.querySelector('[data-camera-name="rear"]')).not.toBeNull();
+    expect(
+      container.querySelectorAll('[data-slot="printer-frame"]').length,
+    ).toBe(2);
+    await expect
+      .element(page.getByRole('button', { name: 'Play front live' }))
+      .toBeInTheDocument();
+    expect(
+      page.getByRole('button', { name: 'Play rear live' }).elements(),
+    ).toHaveLength(0);
+  });
 });

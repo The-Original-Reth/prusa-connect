@@ -27,8 +27,33 @@ const listPeople = "list_people"
 // about without taking it as itself.
 func checkRequest(action string) string { return "check " + action }
 
+// originRequest is the request line of a browser origin the module asks the
+// API to answer.
+func originRequest(origin string) string { return "origin " + origin }
+
 // callRequest is the request line of a call to another module's routes.
 func callRequest(namespace string) string { return "call " + namespace }
+
+// publicRequest is the request line of a route the module answers without a
+// caller, such as "public POST /hooks/announce/" (ADR-20261120-xys rule 2).
+func publicRequest(route string) string { return "public " + route }
+
+// stagedRequest is the request line of a route whose body the host writes to
+// a file, such as "upload PUT /files/{name} up to 1024 MiB" (ADR-20261120-xys
+// rule 5).
+func stagedRequest(route install.StagedRoute) string { return "upload " + route.String() }
+
+// headerRequest is the request line of a request header the host passes to
+// the module, with the reason the module gives, such as
+// "header Print-After-Upload (PrusaSlicer 2 says whether to print the file it
+// uploads)" (ADR-20261118-nnm).
+func headerRequest(header install.RequestHeader) string {
+	if header.Required {
+		return "header " + header.Name + ", required (" + header.Reason + ")"
+	}
+
+	return "header " + header.Name + " (" + header.Reason + ")"
+}
 
 // asksOf is what a manifest asks for, before anything is decided about it.
 func asksOf(declared manifest.Manifest) install.ModuleAsks {
@@ -39,11 +64,15 @@ func asksOf(declared manifest.Manifest) install.ModuleAsks {
 		CheckAbsentPeople: declared.CheckAbsentPeople,
 		ListPeople:        declared.ListPeople,
 		Calls:             slices.Clone(declared.Calls),
+		PublicRoutes:      routeLines(declared.Routes.Public),
+		StagedRoutes:      install.StagedAsksOf(declared.Routes.Staged),
+		RequestHeaders:    install.RequestHeadersOf(declared.Routes.Headers),
 		RecordsMiB:        declared.RecordsMiB,
 		MemoryMiB:         declared.Needs.MemoryMiB,
 		Listen:            listenAsksOf(declared.Needs.Listen),
 		Data:              declared.Needs.Data,
 		Database:          declared.Needs.Database,
+		AllowedOrigins:    slices.Clone(declared.AllowedOrigins),
 	}
 }
 
@@ -70,6 +99,10 @@ func beyondAsks(asked, ceiling install.ModuleAsks, namespace string) []string {
 	}
 
 	out = append(out, callsBeyond(asked.Calls, ceiling.Calls)...)
+	out = append(out, linesBeyond(asked.AllowedOrigins, ceiling.AllowedOrigins, originRequest)...)
+	out = append(out, linesBeyond(asked.PublicRoutes, ceiling.PublicRoutes, publicRequest)...)
+	out = append(out, stagedBeyond(asked.StagedRoutes, ceiling.StagedRoutes)...)
+	out = append(out, headersBeyond(asked.RequestHeaders, ceiling.RequestHeaders)...)
 
 	if asked.RecordsMiB > ceiling.RecordsMiB {
 		out = append(out, recordsRequest(asked.RecordsMiB))
@@ -369,22 +402,37 @@ func decidedAsks(
 		return install.ModuleAsks{}, nil, err
 	}
 
-	if !request.approve || before == nil || declared.Spec.Service == nil {
+	if !request.approve || before == nil {
 		return given, nil, nil
+	}
+
+	// A module with no process holds its origins too, so they are decided
+	// before the service block is asked for.
+	var added []string
+
+	given.AllowedOrigins, added = keptLines(asked.AllowedOrigins, before.AllowedOrigins,
+		declared.Spec.Module.AllowedOrigins, added, originRequest)
+
+	if declared.Spec.Service == nil {
+		slices.Sort(added)
+
+		return given, added, nil
 	}
 
 	held := declared.Spec.Service
 
-	var added []string
+	var fresh []string
 
-	given.Permissions, added = keptPermissions(asked.Permissions, before.Permissions, declaredPermissions(declared))
-	given.Checks, added = keptChecks(asked.Checks, before.Checks, authz.ActionNames(held.Checks), added)
+	given.Permissions, fresh = keptPermissions(asked.Permissions, before.Permissions, declaredPermissions(declared))
+	added = append(added, fresh...)
+	given.Checks, added = keptLines(asked.Checks, before.Checks, authz.ActionNames(held.Checks), added,
+		checkRequest)
 	given.Events, added = keptEvents(asked.Events, before.Events, held.Events, namespace, added)
 
-	fresh := asked.CheckAbsentPeople && !before.CheckAbsentPeople
-	given.CheckAbsentPeople = asked.CheckAbsentPeople && (fresh || held.CheckAbsentPeople)
+	freshAbsent := asked.CheckAbsentPeople && !before.CheckAbsentPeople
+	given.CheckAbsentPeople = asked.CheckAbsentPeople && (freshAbsent || held.CheckAbsentPeople)
 
-	if fresh {
+	if freshAbsent {
 		added = append(added, "permission "+checkAbsentPeople)
 	}
 
@@ -395,7 +443,17 @@ func decidedAsks(
 		added = append(added, "permission "+listPeople)
 	}
 
-	given.Calls, added = keptCalls(asked.Calls, before.Calls, held.Calls, added)
+	given.Calls, added = keptLines(asked.Calls, before.Calls, held.Calls, added, callRequest)
+	given.PublicRoutes, added = keptLines(asked.PublicRoutes, before.PublicRoutes,
+		routeLines(held.PublicRoutes), added, publicRequest)
+	given.StagedRoutes, added = keptStaged(asked.StagedRoutes, before.StagedRoutes, held.StagedRoutes, added)
+	given.RequestHeaders, added = keptHeaders(asked.RequestHeaders, before.RequestHeaders, held.RequestHeaders, added)
+
+	if missing := requiredMissing(asked.RequestHeaders, given.RequestHeaders); missing != "" {
+		return install.ModuleAsks{}, nil, fmt.Errorf("%w: the module requires the request header %s, and the "+
+			"operator took it away from service.request_headers. Grant it there again, or remove the module",
+			ErrUsage, missing)
+	}
 
 	given.RecordsMiB, added = keptRoom(request, asked, *before, held, given.RecordsMiB, added)
 
@@ -451,6 +509,15 @@ func grantAsks(declared *manifest.Manifest, given install.ModuleAsks) {
 	declared.CheckAbsentPeople = given.CheckAbsentPeople
 	declared.ListPeople = given.ListPeople
 	declared.Calls = given.Calls
+	declared.AllowedOrigins = given.AllowedOrigins
+	declared.Routes.Public = slices.DeleteFunc(declared.Routes.Public, func(route manifest.Route) bool {
+		return !slices.Contains(given.PublicRoutes, route.String())
+	})
+	declared.Routes.Staged = stagedGiven(declared.Routes.Staged, given.StagedRoutes)
+	granted := install.RequestHeaderNames(given.RequestHeaders)
+	declared.Routes.Headers = slices.DeleteFunc(declared.Routes.Headers, func(header manifest.RequestHeader) bool {
+		return !slices.Contains(granted, header.Name)
+	})
 	declared.RecordsMiB = given.RecordsMiB
 	declared.Needs = manifest.Needs{
 		Listen: manifestListen(given.Listen), Data: given.Data, Database: given.Database,
@@ -476,44 +543,165 @@ func linesBeyond(asked, ceiling []string, line func(string) string) []string {
 	return out
 }
 
-// keptCalls is each call asked that the declaration still holds, or that the
-// ask before did not have, with the lines for the second kind added to added.
-// A call the operator took away from the release before stays away.
-func keptCalls(asked, before, held, added []string) ([]string, []string) {
+// keptLines is each entry asked that the declaration still holds, or that the
+// ask before did not have, with the request line of the second kind added to
+// added. An entry the operator took away from the release before stays away.
+func keptLines(asked, before, held, added []string, line func(string) string) ([]string, []string) {
 	var kept []string
 
-	for _, namespace := range asked {
-		fresh := !slices.Contains(before, namespace)
+	for _, entry := range asked {
+		fresh := !slices.Contains(before, entry)
 		if fresh {
-			added = append(added, callRequest(namespace))
+			added = append(added, line(entry))
 		}
 
-		if fresh || slices.Contains(held, namespace) {
-			kept = append(kept, namespace)
+		if fresh || slices.Contains(held, entry) {
+			kept = append(kept, entry)
 		}
 	}
 
 	return kept, added
 }
 
-// keptChecks is each check asked that the declaration still holds, or that the
-// ask before did not have, with the lines for the second kind added to added.
-// A check the operator took away from the release before stays away.
-func keptChecks(asked, before, held, added []string) ([]string, []string) {
-	var kept []string
+// keptHeaders is each request header asked that the declaration still holds,
+// or that the ask before did not have, with the request line of the second
+// kind added to added. A header the operator took away stays away.
+func keptHeaders(asked, before []install.RequestHeader, held, added []string) ([]install.RequestHeader, []string) {
+	var kept []install.RequestHeader
 
-	for _, action := range asked {
-		fresh := !slices.Contains(before, action)
+	for _, header := range asked {
+		fresh := !slices.Contains(install.RequestHeaderNames(before), header.Name)
 		if fresh {
-			added = append(added, checkRequest(action))
+			added = append(added, headerRequest(header))
 		}
 
-		if fresh || slices.Contains(held, action) {
-			kept = append(kept, action)
+		if fresh || slices.Contains(held, header.Name) {
+			kept = append(kept, header)
 		}
 	}
 
 	return kept, added
+}
+
+// requiredMissing is the first request header asked that the module marks
+// required and given leaves out, and the empty string when there is none.
+func requiredMissing(asked, given []install.RequestHeader) string {
+	for _, header := range asked {
+		if header.Required && !slices.Contains(install.RequestHeaderNames(given), header.Name) {
+			return header.Name
+		}
+	}
+
+	return ""
+}
+
+// headersBeyond is the request line of each request header asked that the
+// ceiling does not name.
+func headersBeyond(asked, ceiling []install.RequestHeader) []string {
+	var out []string
+
+	for _, header := range asked {
+		if !slices.Contains(install.RequestHeaderNames(ceiling), header.Name) {
+			out = append(out, headerRequest(header))
+		}
+	}
+
+	return out
+}
+
+// stagedBeyond is the request line of each staged route asked that the
+// ceiling does not hold, or holds with a smaller limit.
+func stagedBeyond(asked, ceiling []install.StagedRoute) []string {
+	var out []string
+
+	for _, route := range asked {
+		held, found := stagedNamed(ceiling, route)
+		if !found || route.MaxMiB > held.MaxMiB {
+			out = append(out, stagedRequest(route))
+		}
+	}
+
+	return out
+}
+
+// keptStaged is each staged route asked that the declaration still holds, or
+// that the ask before did not have, with the request line of each route new
+// to this release or asking more than before added to added. A route the
+// operator took away stays away. A limit that differs from the ask before is
+// the operator's and stays, as a records room the operator set does (keptRoom).
+// A route that asks for more than before and more than that limit is a new
+// request even then (ADR-20261120-xys rule 5), and approving it gives the new
+// ask.
+func keptStaged(asked, before, held []install.StagedRoute, added []string) ([]install.StagedRoute, []string) {
+	var kept []install.StagedRoute
+
+	for _, route := range asked {
+		// A grant is a limit: the title stays with the ask.
+		route.Title = ""
+		previous, wasAsked := stagedNamed(before, route)
+		granted, isHeld := stagedNamed(held, route)
+
+		switch {
+		case !wasAsked:
+			added = append(added, stagedRequest(route))
+			kept = append(kept, route)
+		case !isHeld:
+			continue
+		case granted.MaxMiB != previous.MaxMiB:
+			if route.MaxMiB > previous.MaxMiB && route.MaxMiB > granted.MaxMiB {
+				added = append(added, stagedRequest(route))
+				kept = append(kept, route)
+
+				continue
+			}
+
+			kept = append(kept, granted)
+		default:
+			if route.MaxMiB > previous.MaxMiB {
+				added = append(added, stagedRequest(route))
+			}
+
+			kept = append(kept, route)
+		}
+	}
+
+	return kept, added
+}
+
+// stagedNamed is the route of routes with the method and the path of route.
+func stagedNamed(routes []install.StagedRoute, route install.StagedRoute) (install.StagedRoute, bool) {
+	for _, held := range routes {
+		if held.Route() == route.Route() {
+			return held, true
+		}
+	}
+
+	return install.StagedRoute{}, false
+}
+
+// stagedGiven is each staged route of the manifest that was given, with the
+// limit it was given.
+func stagedGiven(declared []manifest.StagedRoute, given []install.StagedRoute) []manifest.StagedRoute {
+	var out []manifest.StagedRoute
+
+	for _, route := range declared {
+		granted, found := stagedNamed(given, install.StagedRoute{Method: route.Method, Path: route.Path})
+		if found {
+			out = append(out, manifest.StagedRoute{Route: route.Route, MaxMiB: granted.MaxMiB})
+		}
+	}
+
+	return out
+}
+
+// routeLines is each route as a request names it.
+func routeLines(routes []manifest.Route) []string {
+	var out []string
+	for _, route := range routes {
+		out = append(out, route.String())
+	}
+
+	return out
 }
 
 // keptPermissions is each permission asked that the declaration still holds,

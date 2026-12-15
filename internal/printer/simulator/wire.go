@@ -56,6 +56,7 @@ type event struct {
 	CommandID  *uint32        `json:"command_id,omitempty"`
 	DialogID   *int64         `json:"dialog_id,omitempty"`
 	TransferID *int           `json:"transfer_id,omitempty"`
+	JobID      *uint32        `json:"job_id,omitempty"`
 	State      string         `json:"state,omitempty"`
 	Reason     string         `json:"reason,omitempty"`
 	Source     string         `json:"source,omitempty"`

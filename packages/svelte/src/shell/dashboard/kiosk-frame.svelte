@@ -4,7 +4,7 @@
   It is a modal dialog, which covers the app's own frame from the browser's
   top layer, and it draws nothing that changes the dashboard. The rows of the
   grid stretch so the dashboard fills the height of the screen.
-  The pointer and the two buttons hide after a few quiet seconds and come
+  The pointer and the buttons hide after a few quiet seconds and come
   back when the pointer moves or a key is pressed, so a wall shows the
   printers and nothing else. Hidden, the buttons are inert: a press only
   brings them back, and Tab does not land on a button nobody can see.
@@ -28,7 +28,7 @@
   import ShrinkIcon from '@lucide/svelte/icons/shrink';
   import XIcon from '@lucide/svelte/icons/x';
   import type { Snippet } from 'svelte';
-  import { onMount } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
 
   import { t } from '../../i18n';
   import { Button } from '../../primitives';
@@ -58,24 +58,39 @@
   let frame = $state<HTMLElement | undefined>(undefined);
   let quiet = $state(false);
   let full = $state(false);
+  let closed = false;
+  // A browser with no full screen for a page, such as Safari on an iPhone or
+  // a frame that does not allow it, gets no button that would do nothing.
+  let canFull = $state(false);
 
   const leave = (): void => {
     if (document.fullscreenElement !== null) void document.exitFullscreen();
     navigation.kiosk(false);
   };
 
+  // The page goes full screen, not the frame: the Fullscreen standard
+  // refuses a dialog element, and the modal frame stays drawn over the page
+  // from the top layer, so the wall covers the screen all the same.
   const toggleFull = async (): Promise<void> => {
     try {
-      if (document.fullscreenElement === null) await frame?.requestFullscreen();
-      else await document.exitFullscreen();
+      if (document.fullscreenElement === null) {
+        await document.documentElement.requestFullscreen();
+        // The wall can close while the browser switches, such as on Back
+        // right after the press, and full screen would then outlive it.
+        if (closed) await document.exitFullscreen();
+      } else await document.exitFullscreen();
     } catch {
-      // A browser that refuses the full screen, such as one in a frame that
-      // does not allow it, keeps the frame over the window, which is the
-      // same dashboard at the size of the window.
+      // A refusal the button cannot foresee, such as a request that did not
+      // come from a press, keeps the wall over the window, which is the same
+      // dashboard at the size of the window.
     }
   };
 
   onMount(() => {
+    // Drawn before showModal, which gives the first focus to the first
+    // button the dialog holds at that moment.
+    canFull = document.fullscreenEnabled;
+    flushSync();
     // A modal dialog is drawn in the browser's top layer, above the app's own
     // frame whatever its stacking.
     if (frame instanceof HTMLDialogElement && !frame.open) frame.showModal();
@@ -89,6 +104,7 @@
       }, QUIET_MS);
     };
     wake();
+    full = document.fullscreenElement !== null;
 
     const fullChanged = (): void => {
       full = document.fullscreenElement !== null;
@@ -127,6 +143,12 @@
       document.removeEventListener('fullscreenchange', fullChanged);
       document.removeEventListener('visibilitychange', shown);
       sleep();
+      closed = true;
+      // The page holds full screen, and it outlives the wall when the wall
+      // closes some other way than its own buttons, such as a printer tile
+      // link or the browser's Back.
+      if (document.fullscreenElement === document.documentElement)
+        void document.exitFullscreen();
     };
   });
 </script>
@@ -153,18 +175,20 @@
         quiet && 'opacity-0',
       ]}
     >
-      <Button
-        variant="secondary"
-        size="icon-lg"
-        label={full ? t('dashboard.kiosk.window') : t('dashboard.kiosk.full')}
-        onclick={() => void toggleFull()}
-      >
-        {#if full}
-          <ShrinkIcon aria-hidden="true" />
-        {:else}
-          <ExpandIcon aria-hidden="true" />
-        {/if}
-      </Button>
+      {#if canFull}
+        <Button
+          variant="secondary"
+          size="icon-lg"
+          label={full ? t('dashboard.kiosk.window') : t('dashboard.kiosk.full')}
+          onclick={() => void toggleFull()}
+        >
+          {#if full}
+            <ShrinkIcon aria-hidden="true" />
+          {:else}
+            <ExpandIcon aria-hidden="true" />
+          {/if}
+        </Button>
+      {/if}
       <Button
         variant="secondary"
         size="icon-lg"

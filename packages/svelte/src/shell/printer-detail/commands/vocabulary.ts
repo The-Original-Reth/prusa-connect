@@ -55,6 +55,7 @@ export const VERB_GROUP: Readonly<Record<string, CommandGroup>> = {
   'core.command.beep': 'system',
   'core.command.cancel_object': 'print',
   'core.command.cancel_printer_ready': 'state',
+  'core.command.change_filament': 'filament',
   'core.command.disable_steppers': 'movement',
   'core.command.factory_reset': 'system',
   'core.command.flash': 'system',
@@ -116,6 +117,7 @@ const READING_ORDER: readonly string[] = [
   'core.command.set_chamber_led_intensity',
   'core.command.mesh_bed_leveling',
   'core.command.load_filament',
+  'core.command.change_filament',
   'core.command.unload_filament',
   'core.command.reset_printer',
   'core.command.set_hostname',
@@ -177,7 +179,9 @@ export const spellOut = (verb: string): string => {
 };
 
 /** The verb's name as a person reads it. */
-export const verbText = (verb: string): string => {
+export const verbText = (verb: string, compact = false): string => {
+  if (compact && verb === 'core.command.disable_steppers')
+    return t('printerDetailControls.disableSteppers.label');
   const key = labelKeyOf(verb);
 
   return key === undefined ? spellOut(verb) : t(key);

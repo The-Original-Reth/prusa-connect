@@ -34,10 +34,11 @@ import (
 // browser, an operator would have to tunnel in to admit one device that shows
 // a code.
 //
-// Both read the operator's configuration, open the database it names and
-// migrate it, exactly as a start does. A deployment can so be set up before
-// the server has ever run: the account and the first grant are written, and
-// the server starts with an administrator already in it.
+// Both read the operator's configuration and the database it names. `admin
+// create` creates and migrates the database as a start does, so a deployment
+// can be set up before the server has ever run: the account and the first grant
+// are written, and the server starts with an administrator already in it. List,
+// reset-password and registrations refuse a database that is not there.
 
 // ErrUsage reports a command line this build cannot act on. The caller renders
 // it as a usage exit and not as a failure, so a supervisor can tell a typo
@@ -85,9 +86,16 @@ func Admin(ctx context.Context, out io.Writer, args []string) error {
 		return err
 	}
 
-	// A reset is the command somebody runs beside a server that is up. It must
-	// not migrate that server's database to another version's schema.
-	accounts, closeHost, err := openAccountsFor(ctx, *configPath, args[0] == "reset-password")
+	use := needsDatabase
+
+	switch args[0] {
+	case "create":
+		use = createsDatabase
+	case "reset-password":
+		use = needsDatabaseOfThisBuild
+	}
+
+	accounts, closeHost, err := openAccountsFor(ctx, *configPath, use)
 	if err != nil {
 		return err
 	}
@@ -129,6 +137,72 @@ func usableAccountLine(command, name, password string) error {
 // write its account into a database the server never opens.
 const defaultConfigPath = "config/config.yaml"
 
+// requireExistingDatabase refuses a SQLite database that is not there. Opening
+// one creates it, so a command that only reads or edits what a server holds
+// would otherwise make an empty database beside a wrong configuration and
+// report that the server's accounts do not exist.
+func requireExistingDatabase(core config.Core, configPath string) error {
+	if core.Persistence.Type == config.EnginePostgres {
+		return nil
+	}
+
+	database := databaseLabel(core)
+	if fileExists(database) {
+		return nil
+	}
+
+	return fmt.Errorf("no database at %s, so nothing was changed. %s. If the server uses another file, "+
+		"pass -config the one it logs as config= at start, and run the command from the folder the server "+
+		"runs in, which relative paths are taken from. A server that has never started has no database yet: "+
+		"admin create makes one", database, configurationRead(configPath))
+}
+
+// configurationRead says where this run's settings came from. A server the
+// first-run wizard set up may have no configuration file and still has
+// settings, in the file the wizard wrote beside it.
+func configurationRead(path string) string {
+	missing, looked, found := configurationHint(path, fileExists, executableDir())
+	setup := config.SetupFile(path)
+
+	switch {
+	case !missing:
+		return "This run read the configuration " + looked
+	case fileExists(setup):
+		return "This run read the first-run wizard's settings in " + absolutePath(setup)
+	case len(found) > 0:
+		return "The configuration " + looked + " does not exist, so the defaults were used. A " +
+			configurationName + " is at " + strings.Join(found, ", ")
+	default:
+		return "The configuration " + looked + " does not exist, so the defaults were used"
+	}
+}
+
+// databaseLabel names the database a command works on in what it prints: the
+// absolute path of a SQLite file, or the Postgres DSN without its password.
+func databaseLabel(core config.Core) string {
+	if core.Persistence.Type == config.EnginePostgres {
+		return core.Persistence.Postgres.RedactedDSN()
+	}
+
+	return absolutePath(core.Authz.Database)
+}
+
+// databaseUse is what a command may do to the database its configuration names.
+type databaseUse int
+
+const (
+	// createsDatabase creates and migrates the database as a start does, so a
+	// deployment can be set up before the server has ever run.
+	createsDatabase databaseUse = iota
+	// needsDatabase works on what a server already holds, and refuses a
+	// database that is not there instead of creating an empty one.
+	needsDatabase
+	// needsDatabaseOfThisBuild is for a command run beside a server that is up.
+	// It also refuses a database another version of this program migrated,
+	// before anything is written to it, so that server's schema stays as it is.
+	needsDatabaseOfThisBuild
+)
+
 // adminAccounts is what the account commands work through: the account store
 // and the credential store the HTTP surface uses, and the id the first
 // administrator is created under.
@@ -136,6 +210,9 @@ type adminAccounts struct {
 	store       *local.Accounts
 	credentials subjectEnder
 	pairings    principalUnpairer
+	// database names the database in what a command prints, so an answer
+	// read from a database the server does not use says which one it was.
+	database string
 	// older counts the rows an older build wrote with no creator, which a
 	// password change cannot end.
 	older   olderRows
@@ -150,9 +227,8 @@ type adminAccounts struct {
 // written for, so a `create` that did not write the grant would produce a
 // person who can log in and do nothing.
 //
-// sameSchema refuses a database that another version of this program has
-// migrated, before anything is written to it.
-func openAccountsFor(ctx context.Context, path string, sameSchema bool) (adminAccounts, func(), error) {
+// use says whether a database that is not there is created or refused.
+func openAccountsFor(ctx context.Context, path string, use databaseUse) (adminAccounts, func(), error) {
 	core, err := config.Load(path)
 	if err != nil {
 		return adminAccounts{}, nil, err
@@ -162,7 +238,13 @@ func openAccountsFor(ctx context.Context, path string, sameSchema bool) (adminAc
 		return adminAccounts{}, nil, err
 	}
 
-	if sameSchema {
+	if use != createsDatabase {
+		if err = requireExistingDatabase(core, path); err != nil {
+			return adminAccounts{}, nil, err
+		}
+	}
+
+	if use == needsDatabaseOfThisBuild {
 		if err = requireSameSchema(ctx, core); err != nil {
 			return adminAccounts{}, nil, err
 		}
@@ -213,6 +295,7 @@ func openAccountsFor(ctx context.Context, path string, sameSchema bool) (adminAc
 		pairings:    pairings,
 		older:       olderRows{tokens: credentials, pairings: pairings},
 		firstID:     core.Principal,
+		database:    databaseLabel(core),
 	}, closeHost, nil
 }
 
@@ -236,10 +319,11 @@ func requireSameSchema(ctx context.Context, core config.Core) error {
 
 	switch {
 	case errors.Is(err, sqlstore.ErrSchemaOlder):
-		return fmt.Errorf("%w. This database is from an earlier version: start the new server once so it "+
-			"updates the database, then run the reset again", err)
+		return fmt.Errorf("%w. The database at %s is from an earlier version: start the new server once so "+
+			"it updates the database, then run the reset again", err, databaseLabel(core))
 	case err != nil:
-		return fmt.Errorf("%w. Run the reset with the same version as the server that uses this database", err)
+		return fmt.Errorf("%w. Run the reset with the same version as the server that uses the database at %s",
+			err, databaseLabel(core))
 	}
 
 	return nil
@@ -379,7 +463,8 @@ func listAccounts(ctx context.Context, out io.Writer, accounts adminAccounts) er
 	}
 
 	if len(rows) == 0 {
-		fmt.Fprintln(out, "this server holds no accounts, so the first-run setup path is open.")
+		fmt.Fprintf(out, "the database at %s holds no accounts, so the first-run setup path is open.\n",
+			accounts.database)
 
 		return nil
 	}
@@ -423,7 +508,8 @@ func accountNamed(ctx context.Context, accounts adminAccounts, name string) (loc
 		}
 	}
 
-	return local.Account{}, fmt.Errorf("no account is held under the username %q", name)
+	return local.Account{}, fmt.Errorf("no account is held under the username %q in the database at %s",
+		name, accounts.database)
 }
 
 // Registrations runs the admission commands: list, approve and reject.
@@ -454,6 +540,10 @@ func Registrations(ctx context.Context, out io.Writer, args []string) error {
 	}
 
 	if err = core.Validate(); err != nil {
+		return err
+	}
+
+	if err = requireExistingDatabase(core, *configPath); err != nil {
 		return err
 	}
 

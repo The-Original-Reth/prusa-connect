@@ -145,6 +145,11 @@ func Run(ctx context.Context, opts Options) error {
 	metrics.attach(logger)
 	metrics.stamp(opts.version())
 
+	for _, key := range core.Ignored {
+		logger.WarnContext(ctx, "the configuration sets a key this build ignores",
+			"file", key.File, "line", key.Line, "key", key.Key, "advice", key.Advice)
+	}
+
 	// After applyTo, because the marker sits beside the overlay it resolves.
 	opts.safe = takeSafeMode(ctx, logger, core.Overlay, opts.SafeMode, time.Now())
 	core = opts.safe.hold(core)
@@ -155,9 +160,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	started := time.Now()
 
-	logger.InfoContext(ctx, "starting",
-		"version", opts.version(),
-		"config", opts.ConfigPath, "overlay", core.Overlay)
+	logStarting(ctx, logger, opts.version(), opts.ConfigPath, core.Overlay)
 	warnMissingConfiguration(ctx, logger, opts.ConfigPath)
 
 	err = serve(ctx, core, opts, logger, metrics, ring, crashes, started)
@@ -225,15 +228,12 @@ func serve(
 	// plane's own feed. A deployment that declares none opens no file, runs no
 	// migration and holds no subscription, and that needs no branch here.
 	supervision, err := startPlane(
-		ctx,
-		logger,
-		hub,
-		metrics,
+		ctx, logger, hub, metrics,
 		moduleDataRoot(core),
-		!core.ModulesOn(),
-		core.SafeMode,
-		core.ModulesSwitchOff,
+		!core.ModulesOn(), core.SafeMode, core.ModulesSwitchOff,
 		opts.Reaper,
+		storageGuard{core: core, configPath: opts.ConfigPath, log: logger}.refuse,
+		opts.historySampleDelay,
 	)
 	if err != nil {
 		return err
@@ -276,11 +276,13 @@ func serveOver(
 	}
 
 	store, err := resource.New(resource.Config{
-		Paths:    resource.Paths{File: opts.ConfigPath, Overlay: core.Overlay},
-		Plane:    supervision.host,
-		Graph:    graph,
-		Declared: declaredSettings{types: supervision.types},
-		Logger:   logger,
+		Paths:     resource.Paths{File: opts.ConfigPath, Overlay: core.Overlay},
+		Plane:     supervision.host,
+		Graph:     graph,
+		Org:       bootstrapOrg,
+		Declared:  declaredSettings{types: supervision.types},
+		Logger:    logger,
+		Validator: storageGuard{core: core, configPath: opts.ConfigPath, log: logger, types: supervision.types},
 
 		ModulesOff: !core.ModulesOn(),
 		SafeMode:   core.SafeMode,
@@ -422,6 +424,7 @@ func serveOver(
 	// connectors were mounted onto the fleet a moment ago. Nothing that reads
 	// them runs until the Reload below.
 	supervision.fleets.bind(fleet)
+	supervision.fleets.bindStates(states)
 	supervision.fleets.bindAdmission(&admissions, graph)
 
 	// A sink that takes samples is handed the whole tree of each printer it
@@ -436,6 +439,7 @@ func serveOver(
 	handles := newFileHandles()
 	storageReader := storagePlane{
 		graph: graph, stores: stores{host: supervision.host}, previews: previews, incoming: incoming,
+		names:    &nameLocks{},
 		analysis: newFileAnalysis(supervision.host, handles, analysisBytes),
 	}
 
@@ -459,6 +463,7 @@ func serveOver(
 		types: declaredSettings{types: supervision.types}, org: bootstrapOrg, log: logger,
 	}
 	fleet.dropCameras = cameraBook.withdraw
+	fleet.cameras = cameraPlane.Cameras
 
 	// The graph a module asks about somebody it has served. It is the same
 	// store every other permission check reaches.
@@ -497,6 +502,10 @@ func serveOver(
 		return err
 	}
 
+	// The credential table is swept while the server runs, and the sweep is
+	// waited for on the way out, before the database closes.
+	defer startCredentialSweep(ctx, who.expired, logger)()
+
 	code, shown, err := newSetupGate(core.Auth.SetupCode, logger, time.Now)
 	if err != nil {
 		return err
@@ -504,6 +513,7 @@ func serveOver(
 
 	first := newFirstRun(core, store, mode, code, who.accounts, opts.version(), logger)
 	first.configPath, first.restart = opts.ConfigPath, opts.restart
+	first.grants = graph
 	first.apiFlag, first.listening = opts.APIAddr, core.API.Addr
 
 	// The decision a confirmed wizard left is recorded first. Then an install
@@ -523,7 +533,9 @@ func serveOver(
 	// the device plane does, because the defer above was registered first: a
 	// loop still running while fleet.Close tears sessions down would dial a
 	// printer into a plane that is shutting.
-	dials := startDialling(ctx, logger, built.dialled)
+	drivers := moduleDrivers{store: store, host: supervision.host, plane: fleet, log: logger}
+	supervision.host.HoldDrivers(fleet.printingOn)
+	dials := startDialling(ctx, logger, built.dialled, drivers.lookup)
 	defer dials.stop()
 
 	// The store hands it the list as it stands and again whenever a write moves
@@ -533,13 +545,14 @@ func serveOver(
 	// Where the web app stands, decided once: this build either carries it or
 	// does not, and core.frontend.enabled was read from the file at load. The
 	// readiness report and the startup line below both say the same word.
-	mounts, appState := withCoreApp(built.mounts, core.Frontend)
+	mounts, appState := withCoreApp(built.mounts, core.Frontend, core.Diagnostics,
+		modulePlane{host: supervision.host, store: store}.IsolatedTab, opts.appMounter())
 
 	// What this server tells the local network about itself. It is built here
 	// and started in listen, because the record names the port bind was
 	// granted. Nothing it carries comes from a configuration key the record
 	// does not name. The link is the one mDNS socket of the process.
-	link := discovery.NewLink(logger, metrics.counter("pcl_mdns_packets_dropped_total"))
+	link := discovery.NewLink(logger, metrics.counter("pcl_mdns_packets_dropped_total"), core.API.Addr)
 	announcer := discovery.New(discovery.Config{
 		Enabled:    core.Discovery.On(),
 		Services:   core.Discovery.Services,
@@ -568,6 +581,11 @@ func serveOver(
 
 	clock := newTimeService(ctx, core, timeserver.New(timeserver.Addr, logger), timeserver.Port, store, logger)
 	defer clock.stop()
+
+	// The store hands it the origins of the modules that are switched on, as
+	// they stand and again with every write, so an origin needs no restart.
+	origins := newBrowserOrigins(ctx, core, store, logger)
+	store.WatchModuleOrigins(ctx, origins)
 
 	probes := readiness{store: store, host: supervision.host, app: appState, announcer: announcer}
 
@@ -634,8 +652,7 @@ func serveOver(
 		return fmt.Errorf("build upgrade service: %w", err)
 	}
 
-	installer := newModuleInstaller(
-		core, opts.ConfigPath, graph, supervision.host, store, graph, logger, entitlement)
+	installer := newModuleInstaller(core, opts.ConfigPath, graph, supervision.host, store, graph, logger, entitlement)
 	maintenance.requestRestart, maintenance.logger = opts.restart, logger
 	// A core upgrade's module plan reads the same index an install does.
 	maintenance.catalog = installer
@@ -644,7 +661,7 @@ func serveOver(
 		Version:     opts.version(),
 		InstanceID:  host.instance,
 		Logger:      logger,
-		Principals:  who.principals,
+		Principals:  who.servedPrincipals(origins),
 		Sessions:    who.sessions,
 		Accounts:    who.accounts,
 		Profiles:    who.profiles,
@@ -667,6 +684,7 @@ func serveOver(
 		ModulesOff:      !core.ModulesOn(),
 		Discovery:       nearby,
 		TimeServer:      clock,
+		PrinterAddress:  newPrinterAddress(ctx, core, opts.ConfigPath, store, built.listeners, logger),
 		Links:           newLinkStore(store, supervision.host, graph, instanceEmitter(hub, metrics.meters())),
 		Endpoints:       store,
 		Grants:          graph,
@@ -689,9 +707,10 @@ func serveOver(
 		Heartbeat:       core.Events.Heartbeat,
 		Retry:           core.Events.Retry,
 		InsecureCookies: !who.secureCookies,
-		AllowedOrigins:  core.API.AllowedOrigins,
+		Origins:         origins,
 		RequestBudget:   core.API.RequestTimeout,
 		StreamBudget:    core.API.StreamTimeout,
+		MaxUploadBytes:  core.API.MaxUploadSize,
 		Mounts:          mounts,
 		App: withPrinterAdmission(
 			withSafeMode(appSettings(core.Frontend, core.Diagnostics, appState), opts.safe),
@@ -743,7 +762,7 @@ func serveOver(
 	// which no key in the file can change.
 	logger.InfoContext(ctx, "the web app", "state", appState,
 		"title", core.Frontend.Title, "language", core.Frontend.DefaultLanguage,
-		"theme", core.Frontend.Theme, "skin", core.Frontend.Skin)
+		"theme", core.Frontend.Theme)
 
 	// The metrics the file asked for. `make build` reads the same key to decide
 	// whether the client is linked, so one line says what this binary was built

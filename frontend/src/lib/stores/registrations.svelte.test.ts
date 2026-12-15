@@ -123,6 +123,24 @@ describe('the registrations as the stream moves them', () => {
     ]);
   });
 
+  it('keeps which printer a waiting request would replace, read or announced', async () => {
+    const { client } = stubClient({
+      'GET /api/v1/registrations': json(200, {
+        items: [{ ...waiting('a1'), replaces: 'dev-1' }, waiting('b2')],
+      }),
+    });
+    const store = new Registrations(client, () => 1000);
+    await store.load();
+
+    expect(store.pending.map((row) => row.replaces)).toEqual([
+      { deviceId: 'dev-1' },
+      undefined,
+    ]);
+
+    store.apply(frame('announced', { ...waiting('c3'), replaces: 'dev-2' }));
+    expect(store.pending.at(-1)?.replaces).toEqual({ deviceId: 'dev-2' });
+  });
+
   it('keeps a refusal with its reason and never a fingerprint', () => {
     const { client } = stubClient({});
     const store = new Registrations(client, () => 5);

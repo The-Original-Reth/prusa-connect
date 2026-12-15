@@ -6,7 +6,6 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
@@ -91,15 +90,12 @@ const (
 	defaultTitle       = "Prusa Connect"
 	defaultVersion     = "0.0.0"
 	defaultMaxBodySize = 1 << 20
-	// defaultMaxUploadSize bounds a body that is a file.
-	//
-	// The wire could carry more: a printer transfer describes its length in a
-	// uint32, so its limit is 4 GiB. But a deployment sits behind a proxy with
-	// a body limit of its own. With different limits in one path, a person
-	// waits out an upload and is refused by the lowest one. The frontend
-	// (packages/svelte/src/data/services/storage.ts) and the nginx manifests
-	// refuse at this same number.
+	// defaultMaxUploadSize bounds a body that is a file when the caller names
+	// no bound. The app passes core.api.max_upload_size.
 	defaultMaxUploadSize = 200 << 20
+	// defaultMaxUpgradeSize bounds an upgrade bundle. It is apart from the
+	// storage bound so an operator who lowers that one can still upgrade.
+	defaultMaxUpgradeSize = 200 << 20
 
 	// Bounds on the wire. The zero value of each is no timeout at all.
 	// ReadHeaderTimeout matters on the way in: without it a connection that
@@ -181,20 +177,20 @@ type Config struct {
 	// BetaPortal runs OAuth device pairing without exposing the device code,
 	// token or proof key. Nil publishes the same contract and answers not found.
 	BetaPortal BetaPortalPairing
-	// App is core.frontend as the page reads it: the name, the language, the
-	// theme and the brand file, served unauthenticated at /api/v1/ui. The zero
+	// App is core.frontend as the page reads it: the name, the language and the
+	// theme, served unauthenticated at /api/v1/ui. The zero
 	// value is a deployment that serves no app, which is what a caller reading
 	// it is told.
 	App AppSettings
-	// AllowedOrigins are the browser origins a page may call this API from,
-	// each exact and matched byte for byte against the Origin header. Empty
-	// sends no CORS header at all, so a page from another origin cannot read a
-	// response. A wildcard is refused by New: the API takes a credential, and a
-	// browser sends none to an origin that answers every page with *.
+	// Origins is the browser origins a page may call this API from, each
+	// matched byte for byte against the Origin header. The CORS answer reads it
+	// for every request, because a person and the extensions change it while
+	// the server runs. Nil answers no origin and stores no list, so a page
+	// from another origin cannot read a response.
 	//
 	// It applies to the API listener alone. The device listener serves wires a
 	// printer dials, and a printer is not a browser.
-	AllowedOrigins []string
+	Origins BrowserOrigins
 	// InsecureCookies drops the Secure attribute from the session cookie. It is
 	// set from the scheme of the redirect URI the issuer sends the browser back
 	// to, because a Secure cookie on an origin a browser reaches over http is
@@ -232,6 +228,10 @@ type Config struct {
 	// TimeServer is the SNTP server on the local network. Nil reports off and
 	// answers not found to a change.
 	TimeServer TimeServer
+	// PrinterAddress is the origin printers dial, which the printer-address
+	// operations read and write and get-ui-settings answers from. Nil reports
+	// no stored address and answers not found to a change.
+	PrinterAddress PrinterAddressSettings
 	// Endpoints is the addresses this server dials, which the endpoint
 	// operations read and write. It shares the machine-owned overlay with
 	// Resources, so one implementation satisfies both and a write to either
@@ -334,6 +334,10 @@ type Config struct {
 	// so this is the ceiling over the whole response rather than what notices a
 	// peer that stopped.
 	StreamBudget time.Duration
+	// UploadIdleWindow is how long the body of a file upload may go without a
+	// byte before the server stops reading it. Zero is one minute. A test
+	// shortens it to see a deadline expire.
+	UploadIdleWindow time.Duration
 	// MaxBodyBytes bounds a request body. Nothing here allocates in proportion
 	// to a body; this stops a client trying to make it.
 	MaxBodyBytes int64
@@ -342,6 +346,8 @@ type Config struct {
 	// document over a megabyte is a client doing something wrong, and a print
 	// file over a megabyte is normal.
 	MaxUploadBytes int64
+	// MaxUpgradeBytes bounds an upgrade bundle the same way.
+	MaxUpgradeBytes int64
 	// Mounts are the paths this origin serves that are not operations: a frozen
 	// device wire, and the frontend at the root. Each one carries the reason it
 	// is not published, and the route-and-document diff is told to expect
@@ -510,16 +516,19 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	if slices.Contains(cfg.AllowedOrigins, "*") {
-		return nil, ErrWildcardOrigin
-	}
-
 	mux := chi.NewMux()
-	// First, and on this router only. A preflight is answered here before it
-	// is counted, traced or routed, and the device router never sees the
-	// allow-list; see corsMiddleware.
-	mux.Use(corsMiddleware(cfg.AllowedOrigins))
+	// First, and on this router only: the device and the metrics routers are
+	// other origins. It wraps every answer a handler or a middleware of this
+	// router writes, a preflight and a recovered panic included. net/http's own
+	// refusal of a request it cannot parse does not pass through it.
+	mux.Use(inertByDefault)
+	// A preflight is answered here before it is counted, traced or routed,
+	// and the device router never sees the allow-list; see corsMiddleware.
+	mux.Use(corsMiddleware(cfg.Origins))
 	mux.Use(middlewareStack(cfg)...)
+	// After the stack, so a refused write is logged, traced and counted like
+	// any other answer.
+	mux.Use(crossOriginMiddleware(cfg.Origins))
 	// Last of the router's own, so the deadline is the nearest bound to the
 	// handler and the refusal it leads to is recovered, counted and traced like
 	// any other answer. The table behind it is empty until the operations are
@@ -535,7 +544,7 @@ func New(cfg Config) (*Server, error) {
 	// The first run comes before identity. On an install that has recorded no
 	// decision there is no answer to who the caller is, because that is the
 	// decision nobody has taken yet.
-	api.UseMiddleware(requestMiddleware,
+	api.UseMiddleware(requestMiddleware(cfg.UploadIdleWindow),
 		setupMiddleware(api, cfg.Setup),
 		principalMiddleware(api, cfg.Principals, cfg.Logger))
 
@@ -763,6 +772,10 @@ func (c Config) withDefaults() Config {
 		c.MaxUploadBytes = defaultMaxUploadSize
 	}
 
+	if c.MaxUpgradeBytes <= 0 {
+		c.MaxUpgradeBytes = defaultMaxUpgradeSize
+	}
+
 	if c.RequestBudget <= 0 {
 		c.RequestBudget = defaultRequestBudget
 	}
@@ -900,7 +913,7 @@ func middlewareStack(cfg Config) []func(http.Handler) http.Handler {
 		// this origin took time over and answered 500 to.
 		servedMiddleware(cfg.Served),
 		recoverMiddleware(),
-		bodyLimitMiddleware(cfg.MaxBodyBytes, cfg.MaxUploadBytes),
+		bodyLimitMiddleware(cfg.MaxBodyBytes, cfg.MaxUploadBytes, cfg.MaxUpgradeBytes, cfg.Modules),
 	}
 }
 

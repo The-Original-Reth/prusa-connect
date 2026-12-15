@@ -156,6 +156,22 @@ type Service struct {
 	// no action: a call in a person's name is held to that person's grants,
 	// and a call as the module runs as the instance.
 	Calls []string
+	// PublicRoutes is the routes the host sends to the module without
+	// resolving a caller. The operator writes each one at install, from the
+	// manifest's routes.public, and may take one away (ADR-20261120-xys rules 1
+	// to 3). A route the list does not hold takes an authorized caller.
+	PublicRoutes []manifest.Route
+	// StagedRoutes is the routes whose request body the host writes into the
+	// module's data directory, each with the largest body it takes. The
+	// operator approves each one at install, from the manifest's
+	// routes.staged, and may change its limit later (ADR-20261120-xys rules 4
+	// to 6). A route the list does not hold gets its body on the wire.
+	StagedRoutes []StagedRoute
+	// RequestHeaders is the request headers the host passes to the module
+	// beside the ones every module gets, each in its canonical form. The
+	// operator approves each one at install, from the manifest's
+	// routes.headers, and may take one away (ADR-20261118-nnm).
+	RequestHeaders []string
 	// RecordsMiB is the room the operator granted the module's record
 	// namespace, in mebibytes. Zero is no grant, and the namespace then holds
 	// stateapi.DefaultNamespaceBytes. The operator writes it at install when
@@ -460,6 +476,10 @@ type ModuleEntry struct {
 	// camera_types (ADR-20261106-km2). A camera declared as
 	// <namespace>/<name> runs on the core's generic driver.
 	CameraTypes []CameraType `json:"camera_types,omitempty" yaml:"camera_types"`
+	// Driver is what a driver module's driver is, from its manifest's driver
+	// block (ADR-20261123-sat rule 3). The host dials the module's endpoints
+	// with it, long after the release is gone.
+	Driver *DriverBlock `json:"driver,omitempty" yaml:"driver,omitempty"`
 	// Options is the settings the module declared it reads, with the default
 	// of each. It is the module's own default configuration.
 	//
@@ -474,6 +494,11 @@ type ModuleEntry struct {
 	// permission the operator took away stays away. Nil is a declaration
 	// installed without approve, or one that records no ask.
 	Asked *ModuleAsks `json:"asked,omitempty" yaml:"asked"`
+	// AllowedOrigins is the browser origins the operator let this module add
+	// to the ones the API answers, from its manifest's allowed_origins. The
+	// server answers them while the module is switched on, and they leave
+	// with the declaration. An approved install writes it.
+	AllowedOrigins []string `json:"allowed_origins,omitempty" yaml:"allowed_origins"`
 	// Channel is the marketplace channel the release came from, stable or
 	// beta, and empty for a release that did not come from a marketplace. An
 	// empty channel reads as stable.
@@ -482,9 +507,12 @@ type ModuleEntry struct {
 
 // ModuleAsks is what a module's manifest asks the operator for: the
 // permissions it takes as itself, the events it publishes, whether it may ask
-// about a person it is not serving, whether it may list the people, the room
-// for its records, the ports it listens on, whether it wants a data directory
-// and whether it wants a database of its own.
+// about a person it is not serving, whether it may list the people, the
+// modules it calls, the routes it answers with no caller, the routes whose
+// body it reads from a file, the request headers it reads, the room for its
+// records, the ports it listens on, whether it wants a data directory, whether
+// it wants a database of its own, and the browser origins it wants the API to
+// answer.
 type ModuleAsks struct {
 	Permissions       []string          `json:"permissions,omitempty"         yaml:"permissions"`
 	Checks            []string          `json:"checks,omitempty"              yaml:"checks"`
@@ -492,11 +520,15 @@ type ModuleAsks struct {
 	CheckAbsentPeople bool              `json:"check_absent_people,omitempty" yaml:"check_absent_people"`
 	ListPeople        bool              `json:"list_people,omitempty"         yaml:"list_people"`
 	Calls             []string          `json:"calls,omitempty"               yaml:"calls"`
+	PublicRoutes      []string          `json:"public_routes,omitempty"       yaml:"public_routes"`
+	StagedRoutes      []StagedRoute     `json:"staged_routes,omitempty"       yaml:"staged_routes"`
+	RequestHeaders    []RequestHeader   `json:"request_headers,omitempty"     yaml:"request_headers"`
 	RecordsMiB        int               `json:"records_mib,omitempty"         yaml:"records_mib"`
 	MemoryMiB         int               `json:"memory_mib,omitempty"          yaml:"memory_mib"`
 	Listen            []ListenAsk       `json:"listen,omitempty"              yaml:"listen"`
 	Data              bool              `json:"data,omitempty"                yaml:"data"`
 	Database          bool              `json:"database,omitempty"            yaml:"database"`
+	AllowedOrigins    []string          `json:"allowed_origins,omitempty"     yaml:"allowed_origins"`
 }
 
 // ListenAsk is one port a manifest asks for, as the declaration records the
@@ -560,6 +592,9 @@ type ServiceEntry struct {
 	CheckAbsentPeople bool              `json:"check_absent_people,omitempty" yaml:"check_absent_people"`
 	ListPeople        bool              `json:"list_people,omitempty"         yaml:"list_people"`
 	Calls             []string          `json:"calls,omitempty"               yaml:"calls"`
+	PublicRoutes      []string          `json:"public_routes,omitempty"       yaml:"public_routes"`
+	StagedRoutes      []StagedRoute     `json:"staged_routes,omitempty"       yaml:"staged_routes"`
+	RequestHeaders    []string          `json:"request_headers,omitempty"     yaml:"request_headers"`
 	RecordsMiB        int               `json:"records_mib,omitempty"         yaml:"records_mib"`
 	MemoryMiB         int               `json:"memory_mib,omitempty"          yaml:"memory_mib"`
 	OnOverMemory      string            `json:"on_over_memory,omitempty"      yaml:"on_over_memory"`
@@ -882,10 +917,14 @@ func serviceOf(mode Runtime, typeName string, declared *ServiceEntry) (Service, 
 		return Service{}, err
 	}
 
-	for _, namespace := range declared.Calls {
-		if err = extension.Namespace(namespace).Validate(); err != nil {
-			return Service{}, fmt.Errorf("service.calls names %q, which is not a module namespace: %w", namespace, err)
-		}
+	public, staged, err := routeGrantsOf(declared)
+	if err != nil {
+		return Service{}, err
+	}
+
+	headers, err := headerGrantsOf(declared.RequestHeaders)
+	if err != nil {
+		return Service{}, err
 	}
 
 	listen, err := listenOf(declared.Listen)
@@ -920,6 +959,9 @@ func serviceOf(mode Runtime, typeName string, declared *ServiceEntry) (Service, 
 		CheckAbsentPeople: declared.CheckAbsentPeople,
 		ListPeople:        declared.ListPeople,
 		Calls:             slices.Clone(declared.Calls),
+		PublicRoutes:      public,
+		StagedRoutes:      staged,
+		RequestHeaders:    headers,
 		RecordsMiB:        declared.RecordsMiB,
 		MemoryMiB:         declared.MemoryMiB,
 		OnOverMemory:      declared.OnOverMemory,

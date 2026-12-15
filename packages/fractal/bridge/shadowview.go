@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 
 	"github.com/prusa3d/prusa-connect/sdk/fractal"
 	"github.com/prusa3d/prusa-connect/sdk/fractal/shadow"
@@ -60,36 +62,68 @@ type ShadowNode struct {
 	Stale int `json:"stale"`
 }
 
-// Nodes returns every node the shadow has interfaces for, in the order the
-// store lists them.
-func (v *ShadowView) Nodes() []ShadowNode {
+// Nodes returns every node below own that the shadow holds interfaces for,
+// and every node on the way from own to one of them, sorted by path. A server
+// that reports no interface of its own is listed with none, and as connected
+// while a node under it is.
+func (v *ShadowView) Nodes(own fractal.NodePath) []ShadowNode {
 	if v == nil || v.store == nil {
 		return nil
 	}
 
-	var out []ShadowNode
+	listed := make(map[fractal.NodePath]*ShadowNode)
 
 	for path := range v.store.Nodes() {
-		one := ShadowNode{Path: path}
+		listed[path] = v.counted(path)
+	}
 
-		for key := range v.store.Interfaces(path) {
-			status, _, ok := v.store.Status(key)
-			if !ok {
-				continue
+	// The nodes on the way are added after the nodes with interfaces are
+	// counted, so a server is connected by what the nodes under it are.
+	for _, path := range slices.Sorted(maps.Keys(listed)) {
+		reporting := listed[path].Connected
+
+		for above, ok := path.Parent(); ok && own.IsAncestorOf(above); above, ok = above.Parent() {
+			onTheWay, held := listed[above]
+			if !held {
+				onTheWay = &ShadowNode{Path: above}
+				listed[above] = onTheWay
 			}
 
-			one.Interfaces++
-
-			if status == shadow.StatusStale {
-				one.Stale++
+			if onTheWay.Interfaces == 0 && reporting {
+				onTheWay.Connected = true
 			}
 		}
+	}
 
-		one.Connected = one.Interfaces > 0 && one.Stale == 0
-		out = append(out, one)
+	out := make([]ShadowNode, 0, len(listed))
+	for _, path := range slices.Sorted(maps.Keys(listed)) {
+		out = append(out, *listed[path])
 	}
 
 	return out
+}
+
+// counted returns one node with the number of its interfaces in the shadow
+// and how many of them are stale.
+func (v *ShadowView) counted(path fractal.NodePath) *ShadowNode {
+	one := &ShadowNode{Path: path}
+
+	for key := range v.store.Interfaces(path) {
+		status, _, ok := v.store.Status(key)
+		if !ok {
+			continue
+		}
+
+		one.Interfaces++
+
+		if status == shadow.StatusStale {
+			one.Stale++
+		}
+	}
+
+	one.Connected = one.Interfaces > 0 && one.Stale == 0
+
+	return one
 }
 
 // Subtree returns every interface the shadow has for one node and for the

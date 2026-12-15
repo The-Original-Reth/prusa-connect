@@ -12,6 +12,8 @@ export {
   type CommandProjection,
   type CommandRefusal,
   type Device,
+  type JobObject,
+  type PrintObject,
   projectCommand,
   type StateTransition,
 } from './command';
@@ -30,7 +32,9 @@ export { isPrintFile, newestFirst } from './print-file';
 export {
   type DeviceStorage,
   type DeviceStorages,
+  FILE_UPLOAD_SEQUENTIAL,
   type PrinterStoragesRead,
+  takesFileStraight,
   type UploadBlock,
   uploadBlockOf,
   writableStorageOf,
@@ -39,8 +43,12 @@ export { sameTag, tagKey } from './tags';
 export {
   type HomePreference,
   type HomeShape,
+  activeOf,
+  HOME_PREFERENCES,
   homeOn,
+  homePrinterOf,
   homeShapeFor,
+  homesOffered,
 } from './home-shape';
 export {
   capabilityFor,
@@ -70,6 +78,7 @@ export {
   type PrinterState,
   printerStateOf,
   type PrinterStateTone,
+  printStateOf,
   SEVERITY_FILTER_LABEL_KEY,
   SEVERITY_FILTER_TIERS,
 } from './printer-state';
@@ -101,6 +110,7 @@ export {
   dialogOf,
   FLOW_PATH,
   JOB_DISPLAY_PATH,
+  JOB_OBJECTS_PATH,
   JOB_PATH_PATH,
   JOB_PROGRESS_PATH,
   JOB_STATE_PATH,
@@ -111,6 +121,8 @@ export {
   type PrinterDialog,
   activeHeadOf,
   activeMaterialOf,
+  activeToolOf,
+  materialOf,
   currentHeadOf,
   nozzlePath,
   nozzleTargetPath,
@@ -118,6 +130,7 @@ export {
   type ToolReading,
   toolPath,
   toolsOf,
+  reportedToolIds,
   toolArgument,
   SPEED_PATH,
   STATE_PATH,
@@ -182,3 +195,18 @@ export {
   type OrgRole,
   orgRoleOf,
 } from './printer-access';
+export {
+  type AddressInput,
+  type AddressProblem,
+  type AddressReason,
+  addressAtHost,
+  isLocalName,
+  isOwnAddress,
+  networkAddress,
+  printerAddressProblem,
+  printerTarget,
+  sameAddress,
+  type ServerAddress,
+  settledAddress,
+  staleAddress,
+} from './printer-address';

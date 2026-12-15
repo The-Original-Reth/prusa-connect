@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
@@ -9,10 +9,13 @@ import PlainSection from '../../test/plain-section.svelte';
 import PropNamesSection from '../../test/prop-names-section.svelte';
 import { readyLoader } from '../../test/fakes';
 import CameraSection from '../../test/camera-section.svelte';
+import EmptySection from '../../test/empty-section.svelte';
+import PlainJobSection from '../../test/plain-job-section.svelte';
 import ThrowingPane from '../../test/throwing-pane.svelte';
 import ThrowingSection from '../../test/throwing-section.svelte';
 import { SlotRegistry } from '../registry.svelte';
 import type { ModuleContributes } from '../types';
+import type { ModuleLoader } from '../loader.svelte';
 import SlotOutlet from './slot-outlet.svelte';
 
 const contributes: ModuleContributes = {
@@ -63,6 +66,70 @@ describe('SlotOutlet', () => {
     await expect
       .element(page.getByText('plain section for printer-1'))
       .toBeInTheDocument();
+  });
+
+  // ADR-20261124-e2e: a section of the Printer tab is a card with its title
+  // inside, as each of the core's own cards on that tab.
+  it('draws a device-info-section as a card with its title inside', async () => {
+    const registry = new SlotRegistry();
+    registry.declare('spools', {
+      device_info_section: [{ id: 'setup', title: 'Spool setup' }],
+    });
+    registry.registerSection(
+      'spools',
+      'device-info-section',
+      'setup',
+      PlainSection,
+    );
+
+    await render(SlotOutlet, {
+      props: {
+        screen: 'printer-detail',
+        name: 'device-info-section',
+        deviceId: 'printer-1',
+        registry,
+      },
+    });
+
+    const heading = page.getByRole('heading', {
+      name: 'Spool setup',
+      level: 2,
+    });
+    await expect.element(heading).toBeInTheDocument();
+    expect(heading.element().closest('[data-slot="card"]')).not.toBeNull();
+    await expect
+      .element(page.getByText('plain section for printer-1'))
+      .toBeInTheDocument();
+  });
+
+  // ADR-20261123-wfw rule 6: a print's section is a card, and a section that
+  // draws nothing hides its card, title included.
+  it('hides the card of a job section that draws nothing', async () => {
+    const registry = new SlotRegistry();
+    registry.declare('spools', {
+      job_section: [
+        { id: 'used', title: 'Filament used' },
+        { id: 'quiet', title: 'Nothing here' },
+      ],
+    });
+    registry.registerSection('spools', 'job-section', 'used', PlainJobSection);
+    registry.registerSection('spools', 'job-section', 'quiet', EmptySection);
+
+    await render(SlotOutlet, {
+      props: {
+        screen: 'job-detail',
+        name: 'job-section',
+        jobId: 'job-1',
+        registry,
+      },
+    });
+
+    await expect
+      .element(page.getByRole('heading', { name: 'Filament used', level: 2 }))
+      .toBeVisible();
+    const quiet = document.querySelector<HTMLElement>('[data-section="quiet"]');
+    expect(quiet).not.toBeNull();
+    expect(getComputedStyle(quiet!).display).toBe('none');
   });
 
   // ADR-20261106-xm4 rule 5: no heading, and no room for a camera the module
@@ -268,7 +335,10 @@ describe('SlotOutlet', () => {
     ];
     expect(lines).toHaveLength(3);
     for (const line of lines) {
-      expect(line.getBoundingClientRect().height).toBe(20); // h-5
+      expect(line.getBoundingClientRect().height).toBeCloseTo(
+        Number.parseFloat(getComputedStyle(line).lineHeight),
+        1,
+      );
       expect(line.getAttribute('aria-label')).not.toBeNull();
       expect(line.querySelector('h3')).toBeNull();
     }
@@ -505,6 +575,110 @@ describe('SlotOutlet', () => {
       await expect
         .element(page.getByTestId('plain-section'))
         .toBeInTheDocument();
+    });
+  });
+
+  // ADR-20261112-62y: device-header and device-row draw no frame and no
+  // heading of the host's, so a module that registers nothing, or draws
+  // nothing, leaves nothing that takes room.
+  describe('a slot drawn bare', () => {
+    const bare: ModuleContributes = {
+      device_header: [{ id: 'current', title: 'Set as current' }],
+      device_row: [{ id: 'current', title: 'Set as current' }],
+    };
+
+    it('draws nothing when the module registers nothing', async () => {
+      const { container } = await render(SlotOutlet, {
+        props: {
+          screen: 'printer-detail',
+          name: 'device-header',
+          deviceId: 'printer-1',
+          registry: registryFor(bare),
+        },
+      });
+
+      expect(container.querySelector('[data-slot]')).toBeNull();
+      expect(container.textContent.trim()).toBe('');
+    });
+
+    it('draws the component with no heading, in a box-less wrapper', async () => {
+      const registry = registryFor(bare);
+      registry.registerSection('spools', 'device-row', 'current', PlainSection);
+
+      const { container } = await render(SlotOutlet, {
+        props: {
+          screen: 'printers',
+          name: 'device-row',
+          deviceId: 'printer-1',
+          registry,
+        },
+      });
+
+      await expect
+        .element(page.getByText('plain section for printer-1'))
+        .toBeInTheDocument();
+      const wrapper = container.querySelector('[data-slot="device-row"]');
+      expect(wrapper).not.toBeNull();
+      expect(wrapper === null ? '' : getComputedStyle(wrapper).display).toBe(
+        'contents',
+      );
+      expect(container.querySelector('h3')).toBeNull();
+      expect(wrapper?.getAttribute('role')).toBeNull();
+    });
+  });
+
+  describe('the bundles it imports', () => {
+    const spyLoader = () => {
+      const activate = vi.fn(() => Promise.resolve());
+      const activateFor = vi.fn<(names: readonly string[]) => Promise<void>>(
+        () => Promise.resolve(),
+      );
+      const loader = {
+        ready: true,
+        activate,
+        activateFor,
+      } as unknown as ModuleLoader;
+
+      return { loader, activate, activateFor };
+    };
+
+    it('imports every bundle when it names no module', async () => {
+      const { loader, activate, activateFor } = spyLoader();
+
+      await render(SlotOutlet, {
+        props: {
+          screen: 'printer-detail',
+          name: 'device-section',
+          deviceId: 'p',
+          registry: new SlotRegistry(),
+          loader,
+        },
+      });
+
+      expect(activate).toHaveBeenCalledOnce();
+      expect(activateFor).not.toHaveBeenCalled();
+    });
+
+    it('imports only the bundle of the module it names, and the next one when the name changes', async () => {
+      const { loader, activate, activateFor } = spyLoader();
+      const screen = render(SlotOutlet, {
+        props: {
+          screen: 'printer-detail',
+          name: 'camera-section',
+          camera: 'front',
+          namespace: 'x',
+          registry: new SlotRegistry(),
+          loader,
+        },
+      });
+      await screen;
+
+      expect(activateFor).toHaveBeenCalledWith(['x']);
+      expect(activate).not.toHaveBeenCalled();
+
+      await (await screen).rerender({ namespace: 'y' });
+
+      expect(activateFor).toHaveBeenLastCalledWith(['y']);
     });
   });
 });

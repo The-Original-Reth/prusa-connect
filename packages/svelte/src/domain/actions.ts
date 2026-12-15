@@ -42,6 +42,11 @@ export interface PrintRequest {
    * `usb/bracket.bgcode`. With a storage it is where the file lands.
    */
   readonly path: string;
+  /**
+   * Without a storage, the length the printer's file must have. The core
+   * refuses a file of another length and starts nothing.
+   */
+  readonly size?: number | undefined;
   /** A storage on this server holding the file. Without one the printer already has the file. */
   readonly storage?: string;
   /** The file's path inside that storage. The core refuses a storage without it. */
@@ -51,6 +56,11 @@ export interface PrintRequest {
    * person has agreed to it after the core answered `FILE_NAME_TAKEN`.
    */
   readonly replace?: boolean | undefined;
+  /**
+   * With a storage, send under a free name beside the file the printer holds
+   * at `path`, such as `usb/bracket[1].bgcode`. The answer's path names it.
+   */
+  readonly keepBoth?: boolean | undefined;
 }
 
 /** What came back: the printer took the command, or it refused and said why. */

@@ -248,32 +248,20 @@ func (b *Binding) setupRole(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the saved node path and credentials: %w", err)
 	}
-	if joined {
-		if refused := b.checkSaved(held); refused != nil {
-			b.log.ErrorContext(ctx, "this node refused its saved grant and waits for a new one",
-				"address", b.cfg.ParentAddr, "error", refused)
-			b.uplink.State = UplinkDenied
-			b.uplink.Reason, b.uplink.Refused = refusedReason(refused), true
-		} else {
-			b.adopt(held)
-		}
-	}
 	if b.joiner != nil {
-		if refusalErr := b.loadRefusal(ctx); refusalErr != nil {
-			return refusalErr
+		if joined {
+			b.adoptSaved(ctx, held)
+		}
+		if err = b.loadRefusal(ctx); err != nil {
+			return err
 		}
 	}
-	if b.cfg.ParentAddr == "" {
-		path, pathErr := fractal.ParseNodePath(string(b.cfg.NodeID))
-		if pathErr != nil {
-			return fmt.Errorf("a root node uses its node id as its node path: %w", pathErr)
+	if b.cfg.AcceptsChildren {
+		if err = b.newParent(ctx); err != nil {
+			return err
 		}
-		b.path = path
 	}
-	if !b.cfg.AcceptsChildren {
-		return nil
-	}
-	return b.newParent(ctx)
+	return b.pathWithNoJoin(held, joined)
 }
 
 // checkSaved runs Config.CheckExtensions on the join data of the saved
@@ -562,10 +550,12 @@ const savedPathJoinWait = 5 * time.Second
 
 // joinBeforeStart joins the node above and returns what keeps the credentials
 // current after Start. A node with a saved Node Path that gets no answer
-// within savedPathJoinWait starts anyway and joins again at once.
+// within savedPathJoinWait starts anyway and joins again at once. A node
+// with Config.SameProcess waits for the answer however long it takes,
+// because the leafnode address it saved may be dead.
 func (b *Binding) joinBeforeStart(ctx context.Context) (func(context.Context) error, error) {
 	joinCtx := ctx
-	if b.Path() != "" {
+	if b.Path() != "" && !b.cfg.SameProcess {
 		var cancel context.CancelFunc
 		joinCtx, cancel = context.WithTimeout(ctx, savedPathJoinWait)
 		defer cancel()
