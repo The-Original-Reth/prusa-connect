@@ -1,13 +1,17 @@
 package resource
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"time"
 
+	"github.com/prusa3d/prusa-connect/internal/authz"
 	"github.com/prusa3d/prusa-connect/internal/kernel/condition"
 	"github.com/prusa3d/prusa-connect/internal/kernel/ref"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpapi"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpfault"
+	"github.com/prusa3d/prusa-connect/sdk/fault"
 )
 
 const (
@@ -123,6 +127,43 @@ func (s *Store) refuseSwitchingOn(current Declaration, exists bool, next Spec) e
 	}
 
 	return nil
+}
+
+// refuseUnapprovedSwitchOn refuses switching on a module nobody approved,
+// unless the caller administers the organization. An install without approval
+// leaves the module off, and switching it on runs code no administrator
+// approved, which only an administrator may decide. Whether it was approved is
+// read from the stored declaration, which the request cannot change.
+func (s *Store) refuseUnapprovedSwitchOn(
+	ctx context.Context, principal string, current Declaration, exists bool, next Spec,
+) error {
+	module := current.Spec.Module
+	if !exists || !next.Enabled || current.Spec.Enabled || module == nil || module.Asked != nil {
+		return nil
+	}
+
+	who, err := s.subject(principal)
+	if err != nil {
+		return err
+	}
+
+	org, err := authz.NewObject(authz.TypeOrg, s.org)
+	if err != nil {
+		return httpfault.Unexpected("name this server's organization")
+	}
+
+	if _, err = s.graph.Grants(ctx, who, org); err == nil {
+		return nil
+	}
+
+	if raised, isFault := errors.AsType[*fault.Fault](err); isFault && raised.Code() == authz.CodeAccessDenied() {
+		return fault.New(authz.CodeAccessDenied(),
+			"this caller holds no admin role on the organization, so it may not switch on "+
+				current.Ref.String()+", which nobody approved").With(
+			fault.StringParam("object", org.String()))
+	}
+
+	return httpfault.Unexpected("ask the authorization graph who may switch on an unapproved module")
 }
 
 // restart asks the plane to rebuild one declared instance. A held module is

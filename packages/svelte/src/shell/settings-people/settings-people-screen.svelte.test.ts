@@ -120,6 +120,64 @@ describe('SettingsPeopleScreen', () => {
       .toBeVisible();
   });
 
+  it('leaves adding, passwords and removal to the sign-in provider', async () => {
+    await render(SettingsPeopleScreen, {
+      props: {
+        people: fakePeopleSource(people),
+        subject: SUBJECT,
+        store,
+        provider: 'Google',
+      },
+    });
+
+    // The role is still this server's to change.
+    await expect
+      .element(page.getByRole('combobox', { name: `Change role for ${OTHER}` }))
+      .toBeVisible();
+    expect(page.getByRole('button', { name: 'Add person' }).query()).toBeNull();
+
+    const opened = await openMenu(OTHER);
+    expect(opened.textContent).not.toContain('Set a password');
+    expect(opened.textContent).not.toContain('Remove');
+  });
+
+  it('names the column and the table by the sign-in provider', async () => {
+    // The columns are drawn from 1280px wide, below that the rows stack.
+    await page.viewport(1280, 720);
+    const { container } = await render(SettingsPeopleScreen, {
+      props: {
+        people: fakePeopleSource(people),
+        subject: SUBJECT,
+        store,
+        provider: 'Google',
+      },
+    });
+
+    await expect
+      .element(page.getByRole('columnheader', { name: /^Email/ }))
+      .toBeVisible();
+    expect(
+      page.getByRole('columnheader', { name: /Username/ }).query(),
+    ).toBeNull();
+    expect(container.querySelector('caption')?.textContent).toContain(
+      'Everyone who has signed in with Google',
+    );
+  });
+
+  it('says people appear after their first sign-in at the provider', async () => {
+    await render(SettingsPeopleScreen, {
+      props: { people: fakePeopleSource([]), store, provider: 'Google' },
+    });
+
+    await expect
+      .element(page.getByText('Nobody has signed in yet'))
+      .toBeVisible();
+    await expect
+      .element(page.getByText(/after their first sign-in with Google/))
+      .toBeVisible();
+    expect(page.getByRole('button', { name: 'Add person' }).query()).toBeNull();
+  });
+
   it('refuses to demote or remove the reader’s own account', async () => {
     await render(SettingsPeopleScreen, {
       props: { people: fakePeopleSource(people), subject: SUBJECT, store },
@@ -129,6 +187,20 @@ describe('SettingsPeopleScreen', () => {
     expect(
       page.getByRole('combobox', { name: `Change role for ${SELF}` }).query(),
     ).toBeNull();
+
+    // The reading and the control stand at one height, so rows do not differ.
+    const height = (el: Element) => el.getBoundingClientRect().height;
+    const reading = page
+      .getByText('Administrator', { exact: true })
+      .elements()
+      .find((el) => el.tagName === 'SPAN' && el.checkVisibility());
+    const control = page
+      .getByRole('combobox', { name: `Change role for ${OTHER}` })
+      .elements()
+      .find((el) => el.checkVisibility());
+    expect(reading).toBeDefined();
+    expect(control).toBeDefined();
+    expect(height(reading as Element)).toBe(height(control as Element));
 
     const own = await openMenu(SELF);
     await expect
@@ -270,7 +342,7 @@ describe('SettingsPeopleScreen', () => {
     expect(table.checkVisibility()).toBe(true);
 
     await expect
-      .element(page.getByRole('columnheader', { name: 'Username' }))
+      .element(page.getByRole('columnheader', { name: /^Username/ }))
       .toBeVisible();
   });
 

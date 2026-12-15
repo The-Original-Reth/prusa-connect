@@ -159,7 +159,7 @@ describe('the module catalogue', () => {
     expect('database' in JSON.parse(posts[1]?.body ?? '{}')).toBe(false);
   });
 
-  it('installs a local row from the address it names', async () => {
+  it('installs a local row by module and version, naming no address', async () => {
     const stub = stubClient({
       'GET /api/v1/modules/index': json(200, { items: [] }),
       'POST /api/v1/modules': json(201, { instance: 'sink:parts' }),
@@ -171,9 +171,10 @@ describe('the module catalogue', () => {
     await store.install(local);
 
     const sent = stub.calls.find((call) => call.method === 'POST');
-    expect(JSON.parse(sent?.body ?? '{}')).toMatchObject({
-      from: '/srv/parts.tar.gz',
-    });
+    const body = JSON.parse(sent?.body ?? '{}') as Record<string, unknown>;
+    expect(body).toMatchObject({ module: local.module, version: '0.2.0' });
+    expect(body).not.toHaveProperty('from');
+    expect(body).not.toHaveProperty('sha256');
   });
 
   it('keeps a refused install for its row and starts nothing else meanwhile', async () => {
@@ -518,8 +519,6 @@ describe('what an install grants', () => {
       module: row.module,
       version: '0.2.0',
       approve: false,
-      from: '/srv/parts',
-      sha256: 'ab'.repeat(32),
     });
     expect(store.pending?.cause).toBe('unread');
     expect(store.outcome).toBeUndefined();
@@ -853,6 +852,34 @@ describe('a write to an installed module', () => {
     expect(changed).toHaveBeenCalledOnce();
   });
 
+  it('stays writing until the module is read again', async () => {
+    // The version the page holds comes from that read. A second save before
+    // it would send the old version and be refused with 412 as someone
+    // else's change.
+    let reloaded: () => void = () => undefined;
+    const changed = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          reloaded = resolve;
+        }),
+    );
+    const { client } = stubClient({
+      'PUT /api/v1/resources/asset/spools': json(200, spools),
+    });
+    const store = new ModuleCatalogue(client, changed);
+
+    const written = store.writeInstance(spools, { enabled: false });
+    await vi.waitFor(() => {
+      expect(changed).toHaveBeenCalledOnce();
+    });
+    expect(store.writing).toBe(spools.namespace);
+
+    reloaded();
+
+    expect(await written).toBe(true);
+    expect(store.writing).toBeUndefined();
+  });
+
   it('sends the spec it was shown with the change', async () => {
     const changed = vi.fn();
     const { client, calls } = stubClient({
@@ -871,10 +898,34 @@ describe('a write to an installed module', () => {
       required: false,
       config: { shelf_size: 4, token: 'xxxxx' },
       hidden_contributions: [],
+    });
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  // The server refuses on_over_memory on an instance that runs no process, so
+  // a write that carried it could not switch a bundle-only module off.
+  it('a module with a process sends its memory keys, and one without sends none', async () => {
+    const { client, calls } = stubClient({
+      'PUT /api/v1/resources/asset/spools': json(200, spools),
+    });
+    const store = new ModuleCatalogue(client, vi.fn());
+
+    await store.writeInstance(spools, { enabled: false });
+    expect(JSON.parse(put(calls)?.body ?? '{}')).not.toHaveProperty(
+      'on_over_memory',
+    );
+    expect(JSON.parse(put(calls)?.body ?? '{}')).not.toHaveProperty(
+      'memory_mib',
+    );
+
+    await store.writeInstance(
+      { ...spools, runtime: 'service' },
+      { enabled: false },
+    );
+    expect(JSON.parse(put(calls)?.body ?? '{}')).toMatchObject({
       memory_mib: 0,
       on_over_memory: 'stop',
     });
-    expect(changed).toHaveBeenCalledOnce();
   });
 
   it('a write keeps the hidden contributions unless it sets them', async () => {
@@ -911,6 +962,7 @@ describe('a write to an installed module', () => {
     await store.writeInstance(
       {
         ...spools,
+        runtime: 'service',
         memory_mib: 256,
         on_over_memory: 'warn',
         switch_off: switchOff,
@@ -932,6 +984,29 @@ describe('a write to an installed module', () => {
       'switch_off',
     );
     expect(store.writeFor).toBe('memory');
+  });
+
+  it('sends the staged limits only on a write that changes them', async () => {
+    const { client, calls } = stubClient({
+      'PUT /api/v1/resources/asset/spools': json(200, spools),
+    });
+    const store = new ModuleCatalogue(client, vi.fn());
+    const upload = { method: 'PUT', path: '/files/{name}', max_mib: 1024 };
+    const staged = { ...spools, staged_routes: [upload] };
+
+    await store.writeInstance(staged, { enabled: false });
+    expect(JSON.parse(put(calls)?.body ?? '{}')).not.toHaveProperty(
+      'staged_routes',
+    );
+
+    await store.writeInstance(staged, {
+      staged_routes: [{ ...upload, max_mib: 2048 }],
+    });
+    expect(JSON.parse(put(calls)?.body ?? '{}')).toMatchObject({
+      enabled: true,
+      staged_routes: [{ ...upload, max_mib: 2048 }],
+    });
+    expect(store.writeFor).toBe('uploads');
   });
 
   it('a write reads the memory pool again', async () => {

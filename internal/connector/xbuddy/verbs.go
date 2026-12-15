@@ -1,6 +1,7 @@
 package xbuddy
 
 import (
+	"strconv"
 	"sync"
 
 	"github.com/prusa3d/prusa-connect/sdk/connectorapi"
@@ -30,7 +31,7 @@ const (
 	VerbPausePrint           = connectorapi.Capability("core.command.pause_print")
 	VerbResumePrint          = connectorapi.Capability("core.command.resume_print")
 	VerbStopPrint            = connectorapi.Capability("core.command.stop_print")
-	VerbSetPrinterReady      = connectorapi.Capability("core.command.set_printer_ready")
+	VerbSetPrinterReady      = connectorapi.VerbSetPrinterReady
 	VerbCancelPrinterReady   = connectorapi.Capability("core.command.cancel_printer_ready")
 	VerbSetIdle              = connectorapi.Capability("core.command.set_idle")
 	VerbResetPrinter         = connectorapi.Capability("core.command.reset_printer")
@@ -51,6 +52,7 @@ const (
 	VerbSetBedTemp           = connectorapi.Capability("core.command.set_bed_temperature")
 	VerbLoadFilament         = connectorapi.Capability("core.command.load_filament")
 	VerbUnloadFilament       = connectorapi.Capability("core.command.unload_filament")
+	VerbChangeFilament       = connectorapi.Capability("core.command.change_filament")
 	VerbZPowerMove           = connectorapi.Capability("core.command.z_power_move")
 	VerbSetChamberTemp       = connectorapi.Capability("core.command.set_chamber_target_temp")
 	VerbSetChamberFan        = connectorapi.Capability("core.command.set_chamber_fan_target")
@@ -107,8 +109,12 @@ const (
 	// rule 8 as amended). The most heads a model has is eight, on an INDX
 	// (headCounts in tools.go), so the last head is 7. The shipping validator
 	// counted from 1 to 5; limits_test.go records the difference.
-	firstTool         = 0
-	lastTool          = 7
+	firstTool = 0
+	lastTool  = 7
+	// firstSlot and lastSlot bound the MMU slot of a load, counted from 0 as
+	// the firmware's P is and as /tools/0.<n> publishes it. The MMU3 has five.
+	firstSlot         = 0
+	lastSlot          = 4
 	minFiltrationTime = 60
 	maxFiltrationTime = 5400
 
@@ -181,6 +187,18 @@ type verb struct {
 	// socket before it can answer, so a connection that ends after the frame
 	// is on the wire is how a restart that worked looks.
 	restarts bool
+	// answersLate marks a verb the firmware answers only once it has taken the
+	// work the verb asks for, and not when it reads the frame. Its connection loop sends
+	// nothing while it waits, so the verb gets the start deadline and the
+	// connection is not ended for that silence. See Session.deadlineFor.
+	answersLate bool
+	// settlesOnFinish marks a G-code verb whose caller is answered by the
+	// FINISHED or FAILED that ends it, and not by the ACCEPTED that starts it.
+	// M701 and M702 run for minutes, the firmware refuses every other command
+	// until they end, and an ACCEPTED says nothing about whether the load or
+	// unload happened. Such a verb waits for the filament deadline: see
+	// Session.deadlineFor.
+	settlesOnFinish bool
 	// settlesOnWrite marks a verb the firmware carries out without answering.
 	// M997 resets the board within milliseconds of reading it and the socket
 	// is left half open, so nothing ends the wait before the printer dials
@@ -191,9 +209,15 @@ type verb struct {
 	// driver checks its stateGuards row before the frame is written. See
 	// Session.refuseInState.
 	stateChecked bool
+	// presentOnly marks a verb sent only on the connection that was up when
+	// it was asked for. It is refused at once for a printer that is away, and
+	// one whose connection went before it was written is not sent on the next
+	// one. See Session.refuseAway.
+	presentOnly bool
 }
 
-// wireTable is the whole of what this port can send.
+// wireTable is the whole of what this port can send, but for the one
+// alternative chamberOffForm gives.
 //
 // It is one table rather than a capability list beside a rewrite list, because
 // the two disagreeing is the defect earlier research records: 31 of the 57
@@ -214,10 +238,17 @@ var wireTable = map[connectorapi.Capability]verb{
 	VerbSendJobInfo: {frame: frameJSON, command: "SEND_JOB_INFO", args: map[string]connectorapi.Value{
 		"job_id": boundedInteger(0, maxUint16),
 	}},
-	VerbStartPrint: {frame: frameJSON, command: "START_PRINT", args: map[string]connectorapi.Value{
-		"path":         text(true, 0),
-		"tool_mapping": {Flag: true, Kind: connectorapi.KindOpaque},
-	}},
+	// The firmware answers START_PRINT once it has taken the start, which a
+	// Buddy printer was measured to take up to 94s for. A start goes only on
+	// the connection it was asked on, and the firmware refuses it in a state
+	// that is not ready to print.
+	VerbStartPrint: {
+		frame: frameJSON, command: "START_PRINT", answersLate: true, presentOnly: true,
+		args: map[string]connectorapi.Value{
+			"path":         text(true, 0),
+			"tool_mapping": {Flag: true, Kind: connectorapi.KindOpaque},
+		},
+	},
 	// The file verbs. Each carries the one required path the shipping command
 	// table declares, and the path reaches the wire through the same rewrite
 	// and the same traversal refusal START_PRINT already gets.
@@ -269,14 +300,15 @@ var wireTable = map[connectorapi.Capability]verb{
 	// with the value that shows it.
 	//
 	// Both leave as the G-code M997: the firmware has no FLASH or UPGRADE JSON
-	// command, and Prusa Connect sends the two the same way. See flash.go.
+	// command, and Prusa Connect sends the two the same way. The path is
+	// required: a bare M997 crashes the printer firmware. See flash.go.
 	VerbUpgrade: {
 		frame: frameGCode, gcode: gcodeFlash, settlesOnWrite: true, stateChecked: true,
-		args: map[string]connectorapi.Value{"path": text(false, 0)},
+		args: map[string]connectorapi.Value{"path": text(true, 0)},
 	},
 	VerbFlash: {
 		frame: frameGCode, gcode: gcodeFlash, settlesOnWrite: true, stateChecked: true,
-		args: map[string]connectorapi.Value{"path": text(false, 0)},
+		args: map[string]connectorapi.Value{"path": text(true, 0)},
 	},
 
 	VerbPausePrint:         {frame: frameJSON, command: "PAUSE_PRINT"},
@@ -310,11 +342,31 @@ var wireTable = map[connectorapi.Capability]verb{
 	VerbDisableSteppers: {frame: frameGCode, gcode: fixedGCode("M84")},
 	// The firmware's own single beep (sound.cpp in Prusa-Firmware-Buddy). The
 	// piezo cannot play 100 Hz, so a short M300 at that pitch is only a click.
-	VerbBeep:           {frame: frameGCode, gcode: fixedGCode("M300 S950 P800")},
-	VerbUnloadFilament: {frame: frameGCode, gcode: fixedGCode("M702 W2")},
-	VerbLoadFilament: {frame: frameGCode, gcode: gcodeLoadFilament, args: map[string]connectorapi.Value{
-		"filament": text(false, maxFilamentNameLength),
-	}},
+	VerbBeep: {frame: frameGCode, gcode: fixedGCode("M300 S950 P800")},
+	// tool is the head on a tool changer, T in the firmware. slot is the MMU
+	// slot, P: with an MMU on, the firmware loads only the slot P names and
+	// ignores an M701 without one. An unload takes no slot, because the head
+	// holds the filament of one slot at a time and M702 unloads it.
+	VerbUnloadFilament: {frame: frameGCode, gcode: gcodeUnloadFilament, settlesOnFinish: true, stateChecked: true,
+		args: map[string]connectorapi.Value{
+			"tool": optional(boundedInteger(firstTool, lastTool)),
+		}},
+	VerbLoadFilament: {frame: frameGCode, gcode: gcodeLoadFilament, settlesOnFinish: true, stateChecked: true,
+		args: map[string]connectorapi.Value{
+			"filament": text(false, maxFilamentNameLength),
+			"tool":     optional(boundedInteger(firstTool, lastTool)),
+			"slot":     optional(boundedInteger(firstSlot, lastSlot)),
+			"color":    text(false, colorLength),
+		}},
+	// This host's own verb: Prusa Connect has none. It is M1600, the printer's
+	// Change filament menu, which unloads the head and loads it in one run. It
+	// takes no slot, because M1600 has none.
+	VerbChangeFilament: {frame: frameGCode, gcode: gcodeChangeFilament, settlesOnFinish: true, stateChecked: true,
+		args: map[string]connectorapi.Value{
+			"filament": text(false, maxFilamentNameLength),
+			"tool":     optional(boundedInteger(firstTool, lastTool)),
+			"color":    text(false, colorLength),
+		}},
 	VerbMove: {frame: frameGCode, gcode: gcodeMove, args: map[string]connectorapi.Value{
 		"feedrate": in(mmPerMinute, boundedInteger(minFeedrate, maxFeedrate)),
 		"x":        {Flag: true, Kind: connectorapi.KindNumber, Unit: millimeter},
@@ -540,4 +592,23 @@ func text(required bool, limit float64) connectorapi.Value {
 		Flag: true, Kind: connectorapi.KindString, Required: required,
 		Limit: limit, HasLimit: limit > 0,
 	}
+}
+
+// chamberOffForm is the G-code form a chamber target of 0 can take, and
+// whether this command is one. A CORE One on 8.0.0, fans on auto, ignored a
+// SET_VALUE of 0 that M141 S0 as G-code obeyed. Its source treats 0 like any
+// other target, so this is an observation on one printer, not a firmware rule.
+//
+// A G frame holds the queue, and the firmware refuses every command, Stop
+// included, until the line has run. So the session sends this form only when
+// the printer is quiescent. See Session.quiescent. It carries only the table's
+// arguments, so it must need none of the table's flags.
+func chamberOffForm(capability connectorapi.Capability, form verb, values map[string]string) (verb, bool) {
+	if capability != VerbSetChamberTemp {
+		return verb{}, false
+	}
+
+	target, err := strconv.ParseFloat(values["chamber.target_temp"], 64)
+
+	return verb{frame: frameGCode, gcode: fixedGCode("M141 S0"), args: form.args}, err == nil && target == 0
 }

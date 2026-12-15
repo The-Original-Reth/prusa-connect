@@ -8,13 +8,19 @@
   themselves are a person's store and outlive the page.
 -->
 <script lang="ts">
-  import { DashboardEditor, SharedTelemetry } from '@prusa/connect-ui/data';
+  import {
+    CameraSettings,
+    DashboardEditor,
+    SharedTelemetry,
+  } from '@prusa/connect-ui/data';
+  import type { CameraFeed } from '@prusa/connect-ui/shell';
   import type * as Dashboard from '@prusa/connect-ui/dashboard';
   import { onDestroy, onMount } from 'svelte';
 
   import { client } from '../client';
   import { dashboardHref, PATHS } from '../routes';
   import type { AppContext } from '../screens';
+  import CameraWorkspace from './camera-workspace.svelte';
 
   let {
     ctx,
@@ -49,6 +55,13 @@
       : { principal: ctx.session.principal.id }),
   });
 
+  // The declared cameras, which a camera card's workspace changes.
+  const cameraSettings = new CameraSettings(client, {
+    afterWrite: async () => {
+      await ctx.cameras.load();
+    },
+  });
+
   /** Counts the visits home, so a visit to the address on screen draws it anew. */
   let homeVisits = $state(0);
 
@@ -59,6 +72,7 @@
     printers,
     telemetry,
     cameras,
+    cameraWorkspace,
     clock: new lib.Clock(lib.browserTicker),
     cards,
     navigation: {
@@ -96,6 +110,7 @@
   // The words for why a printer is not ready, which a printer card shows.
   // The store reads them once and hands every later call that one read.
   onMount(() => {
+    void cameraSettings.load();
     void ctx.deviceIssues.read();
     void ctx.deviceModels.read();
   });
@@ -105,6 +120,17 @@
     telemetry.close();
   });
 </script>
+
+{#snippet cameraWorkspace(feed: CameraFeed)}
+  <CameraWorkspace
+    {feed}
+    settings={cameraSettings}
+    pushUrlOf={(name: string) => ctx.cameras.pushUrl(name)}
+    go={(path: string) => {
+      ctx.go(path);
+    }}
+  />
+{/snippet}
 
 <!-- The home page after a delete is often the address already on screen,
      and only a new screen chooses the dashboard it shows again. -->

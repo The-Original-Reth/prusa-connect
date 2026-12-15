@@ -52,12 +52,18 @@ describe('Preferences', () => {
     );
   });
 
+  it('reads a stored my-printer as auto', () => {
+    expect(new Preferences(fakeStorage('my-printer').storage).home).toBe(
+      'auto',
+    );
+  });
+
   it('remembers nothing when it is handed no storage', () => {
     const preferences = new Preferences(null);
 
-    preferences.setHome('my-printer');
+    preferences.setHome('all-printers');
 
-    expect(preferences.home).toBe('my-printer');
+    expect(preferences.home).toBe('all-printers');
   });
 
   it('gives back the readings a reader turned on', () => {

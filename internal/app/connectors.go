@@ -753,8 +753,8 @@ func mountsFor(
 //
 // Enabled is where the app stands and not what the file says. A client
 // reading it from a build that carries no app is told the page is not here.
-// The four appearance keys are sent whatever the answer, because a deployment
-// serving its own page still reads the name and the brand this server was
+// The three appearance keys are sent whatever the answer, because a deployment
+// serving its own page still reads the name and the theme this server was
 // configured with.
 func appSettings(frontend config.Frontend, diagnostics config.Diagnostics, state string) httpapi.AppSettings {
 	return httpapi.AppSettings{
@@ -762,7 +762,6 @@ func appSettings(frontend config.Frontend, diagnostics config.Diagnostics, state
 		Title:           frontend.Title,
 		DefaultLanguage: frontend.DefaultLanguage,
 		Theme:           frontend.Theme,
-		Skin:            frontend.Skin,
 		PrinterAddress:  frontend.PrinterAddress,
 		PrinterCustomCA: frontend.PrinterCustomCA,
 		Documentation:   version.Documentation(),
@@ -791,6 +790,19 @@ func withPrinterAdmission(settings httpapi.AppSettings, tables []admissionTable)
 	return settings
 }
 
+// appMounter builds the mount that serves the core's app, and reports false
+// for a build that carries none.
+type appMounter func(httpapi.AppOptions) (httpapi.Mount, bool)
+
+// appMounter is Options.appMount, or httpapi.AppMount when it is nil.
+func (o Options) appMounter() appMounter {
+	if o.appMount != nil {
+		return o.appMount
+	}
+
+	return httpapi.AppMount
+}
+
 // withCoreApp adds the mount that serves the core's own app at the origin root,
 // for a build that carries one and a configuration that asks for it. It
 // returns the mounts and where the app stands. The readiness report and the
@@ -806,8 +818,22 @@ func withPrinterAdmission(settings httpapi.AppSettings, tables []admissionTable)
 // and then to this server's own refusal, which is also what a build carrying
 // no app answers there. A deployment that puts its own page in front of this
 // API needs that.
-func withCoreApp(mounts []httpapi.Mount, frontend config.Frontend) ([]httpapi.Mount, string) {
-	app, carried := httpapi.AppMount()
+//
+// The page may also send requests to the origin of core.diagnostics.send_url,
+// where the browser uploads a diagnostics bundle.
+//
+// isolatedTab reports whether a module's printer tab asks for a cross-origin
+// isolated page. The mount is built before the server, so it gets the lookup
+// here. serveOver passes Options.appMounter as mount.
+func withCoreApp(
+	mounts []httpapi.Mount, frontend config.Frontend, diagnostics config.Diagnostics,
+	isolatedTab func(namespace, tab string) bool, mount appMounter,
+) ([]httpapi.Mount, string) {
+	app, carried := mount(httpapi.AppOptions{
+		IsolatedTab:      isolatedTab,
+		PolicyReportOnly: frontend.ContentSecurityPolicy == config.CSPReportOnly,
+		ConnectOrigins:   diagnostics.SendOrigins(),
+	})
 	if !carried {
 		return mounts, httpapi.AppAbsent
 	}

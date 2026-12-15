@@ -8,7 +8,6 @@
     picturesOf,
     PRINTER,
     PRINTER_NAME,
-    PRINTERS,
     pushUrlOf,
   } from './cameras.fixtures';
   import PrinterCamerasPanel from './printer-cameras-panel.svelte';
@@ -36,7 +35,6 @@
     loaded
     {picturesOf}
     settings={fakeSettings()}
-    printers={PRINTERS}
     {pushUrlOf}
     {foot}
   />
@@ -50,7 +48,6 @@
     loaded
     {picturesOf}
     settings={fakeSettings(undefined, { allowed: false })}
-    printers={PRINTERS}
     {pushUrlOf}
   />
 </Story>
@@ -63,7 +60,6 @@
     loaded
     {picturesOf}
     settings={fakeSettings([])}
-    printers={PRINTERS}
     {pushUrlOf}
   />
 </Story>
@@ -76,7 +72,6 @@
     loaded={false}
     {picturesOf}
     settings={fakeSettings([], { loaded: false })}
-    printers={PRINTERS}
     {pushUrlOf}
   />
 </Story>
@@ -89,7 +84,6 @@
     loaded
     {picturesOf}
     settings={fakeSettings(undefined, { pending: 'save' })}
-    printers={PRINTERS}
     {pushUrlOf}
   />
 </Story>
@@ -105,7 +99,6 @@
       error: NOT_WRITABLE,
       failed: 'remove',
     })}
-    printers={PRINTERS}
     {pushUrlOf}
   />
 </Story>

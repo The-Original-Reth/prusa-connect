@@ -55,9 +55,29 @@ export interface paths {
         put?: never;
         /**
          * Download the catalogue
-         * @description Starts downloading the OpenPrintTag database and importing it in the background, and answers at once. A second call while one runs is refused with materials/IMPORT_RUNNING. The host takes operate_resource on the module's instance before this is called.
+         * @description Starts downloading the OpenPrintTag database and importing it in the background, and answers at once. A second call while one runs is refused with materials/IMPORT_RUNNING, and a call while the server's config names the catalogue file is refused with materials/CATALOGUE_MANAGED. The host takes operate_resource on the module's instance before this is called.
          */
         post: operations["download-catalogue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/com.github.aux.prusa3d.materials/catalogue/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload the catalogue
+         * @description Imports the OpenPrintTag catalogue ZIP sent as the request body in the background, and answers at once. The host writes the body to the module's data directory first, up to the limit the operator granted this route. A call while an import runs is refused with materials/IMPORT_RUNNING, a call while the server's config names the catalogue file is refused with materials/CATALOGUE_MANAGED, and a call to an instance whose config leaves this route out of service.staged_routes is refused with materials/UPLOAD_NOT_APPROVED. The host takes operate_resource on the module's instance before this is called.
+         */
+        post: operations["upload-catalogue"];
         delete?: never;
         options?: never;
         head?: never;
@@ -213,7 +233,7 @@ export interface paths {
         };
         /**
          * One page of materials
-         * @description The catalogue, the caller's custom materials and materials only spools still know, merged: the caller's favourites first, then their custom materials, then the rest, unless order names a key. The host takes view_resource on the module's instance before this is called.
+         * @description The catalogue, the caller's custom materials and materials only spools still know, merged: the caller's favourites first, then the materials with filament on a spool no printer holds, most filament first, then their other custom materials, then the rest, unless order names a key. The host takes view_resource on the module's instance before this is called.
          */
         get: operations["list-materials"];
         put?: never;
@@ -334,7 +354,7 @@ export interface paths {
         get?: never;
         /**
          * Assign a material or a spool
-         * @description Puts a material, or a spool and its material, on the tool in place of what was there. The rules decide whether it may: a refusal is materials/TOOL_REFUSED with params.reason and params.state. A spool on another tool is materials/SPOOL_ON_ANOTHER_TOOL, and an archived one materials/SPOOL_ARCHIVED. A printer the caller may not observe is materials/NOT_FOUND, and one they observe and may not operate is materials/NOT_OPERATOR. The host takes operate_resource on the module's instance before this is called, and the module asks the host whether the caller may operate the printer.
+         * @description Puts a material, or a spool and its material, on the tool in place of what was there. With after_load while that load runs, the module keeps the choice, answers 202, and assigns it when the load finishes, by the same rules. It is written only when the tool reported itself empty at some point of that load, so a filament change cancelled before the unload writes nothing. A choice those rules or the stock refuse then, one whose load is interrupted, or one whose tool was never empty, is discarded, and the tools route shows why. An assign answered 200 drops any choice kept for the tool. The rules decide whether it may: a refusal is materials/TOOL_REFUSED with params.reason and params.state. A spool on another tool is materials/SPOOL_ON_ANOTHER_TOOL, and an archived one materials/SPOOL_ARCHIVED. A printer the caller may not observe is materials/NOT_FOUND, and one they observe and may not operate is materials/NOT_OPERATOR. The host takes operate_resource on the module's instance before this is called, and the module asks the host whether the caller may operate the printer.
          */
         put: operations["assign-tool"];
         post?: never;
@@ -343,6 +363,26 @@ export interface paths {
          * @description Takes the person's assignment off the tool. A tool that reports a material keeps what the printer reports, set by printer, with the spool its NFC tag names. Only a tool that reports nothing is left empty. Refused with materials/TOOL_REFUSED while the printer prints or is busy. The host takes operate_resource on the module's instance before this is called, and the module asks the host whether the caller may operate the printer. A tool the printer no longer has is cleared without the rules, and still takes operate on the printer. A printer the host no longer lists is not found, and the module clears the tools of one that was removed.
          */
         delete: operations["unassign-tool"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/com.github.aux.prusa3d.materials/printers/{device}/tools/{tool}/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel a choice made during a load
+         * @description Forgets the material or spool picked for the tool during a load: one that waits is not assigned, and one that was discarded is no longer shown. Answers 204 when the tool keeps no choice. A printer the caller may not observe is materials/NOT_FOUND, and one they observe and may not operate is materials/NOT_OPERATOR.
+         */
+        delete: operations["dismiss-pending-tool"];
         options?: never;
         head?: never;
         patch?: never;
@@ -431,7 +471,7 @@ export interface paths {
         head?: never;
         /**
          * Change a spool
-         * @description Changes the fields the body carries. A spool on a printer tool takes notes and a location; a change of its weight or its archive is refused with materials/SPOOL_ASSIGNED until it is unassigned. The host takes operate_resource on the module's instance before this is called.
+         * @description Changes the fields the body carries. A spool on a printer tool takes notes, a location and its remaining weight, which the printer counts down from there; a change of its archive is refused with materials/SPOOL_ASSIGNED until it is unassigned. A weight typed for a spool with the source printer and no full_weight_g also sets its full_weight_g: the weight typed and the grams the printer counted used. The host takes operate_resource on the module's instance before this is called.
          */
         patch: operations["update-spool"];
         trace?: never;
@@ -490,7 +530,7 @@ export interface components {
              * @description The module's own code. It is outside the core's registry, so it starts with the module's short name.
              * @enum {string}
              */
-            code: "materials/ACCESS_UNKNOWN" | "materials/BUSY" | "materials/IMPORT_RUNNING" | "materials/INVALID_QUERY" | "materials/LOCATIONS_FULL" | "materials/LOCATION_INVALID" | "materials/LOCATION_TAKEN" | "materials/MATERIAL_INVALID" | "materials/MATERIAL_IN_USE" | "materials/MERGE_REFUSED" | "materials/NOT_FOUND" | "materials/NOT_OPERATOR" | "materials/NOT_REPORTED" | "materials/NO_PRINCIPAL" | "materials/SHELF_FULL" | "materials/SPOOL_ARCHIVED" | "materials/SPOOL_ASSIGNED" | "materials/SPOOL_INVALID" | "materials/SPOOL_ON_ANOTHER_TOOL" | "materials/STORE_FAILED" | "materials/TOOL_REFUSED";
+            code: "materials/ACCESS_UNKNOWN" | "materials/BUSY" | "materials/CATALOGUE_MANAGED" | "materials/IMPORT_RUNNING" | "materials/INVALID_QUERY" | "materials/LOCATIONS_FULL" | "materials/LOCATION_INVALID" | "materials/LOCATION_TAKEN" | "materials/MATERIAL_INVALID" | "materials/MATERIAL_IN_USE" | "materials/MERGE_REFUSED" | "materials/NOT_FOUND" | "materials/NOT_OPERATOR" | "materials/NOT_REPORTED" | "materials/NO_PRINCIPAL" | "materials/SHELF_FULL" | "materials/SPOOL_ARCHIVED" | "materials/SPOOL_ASSIGNED" | "materials/SPOOL_INVALID" | "materials/SPOOL_ON_ANOTHER_TOOL" | "materials/STORE_FAILED" | "materials/TOOL_REFUSED" | "materials/UPLOAD_NOT_APPROVED";
             /** @description What went wrong, in one English phrase that never varies. */
             title: string;
             /** @description What went wrong this time. */
@@ -526,6 +566,21 @@ export interface components {
             finished?: string;
             /** @description Whether the last import found the catalogue already loaded. */
             unchanged?: boolean;
+            /**
+             * @description What the import in flight is doing: download while the ZIP is fetched, read while it is read, store while the catalogue is written to the database. Absent when none runs.
+             * @enum {string}
+             */
+            step?: "download" | "read" | "store";
+            /**
+             * Format: int64
+             * @description How far the step is: bytes for download, rows for store. Absent when nothing is done yet.
+             */
+            done?: number;
+            /**
+             * Format: int64
+             * @description What done counts up to. Absent when it is unknown, such as a download whose server sent no length.
+             */
+            total?: number;
         };
         /** @description The catalogue the database holds. */
         CatalogueMeta: {
@@ -553,6 +608,10 @@ export interface components {
         Catalogue: {
             /** @description Whether any catalogue is loaded. */
             loaded: boolean;
+            /** @description Whether the server's config names the catalogue file, which turns off the download and the upload. */
+            managed: boolean;
+            /** @description Whether the instance holds the upload route. The install and every update grant it; without it POST /catalogue/upload is refused with materials/UPLOAD_NOT_APPROVED. */
+            uploads: boolean;
             meta?: components["schemas"]["CatalogueMeta"];
             import: components["schemas"]["ImportStatus"];
         };
@@ -589,6 +648,8 @@ export interface components {
             assigned_spools: number;
             /** @description The grams left on those spools. */
             remaining_g: number;
+            /** @description The part of remaining_g on spools no printer tool holds, the filament that can still be loaded. The default order ranks by it. */
+            free_g: number;
             /** @description The filament those spools held when full, their full weight less the empty spool, in grams. Left out when one of them has no full weight recorded. */
             capacity_g?: number;
         };
@@ -830,7 +891,7 @@ export interface components {
             archive_reason?: "consumed" | "defective" | "lost" | "expired" | "damaged" | "other";
             /** @description Free text about why it was archived, absent for none or a spool in stock. */
             archive_reason_note?: string;
-            /** @description The printer tool the spool is on, null for none. A spool on a tool cannot be changed or deleted until it is unassigned. */
+            /** @description The printer tool the spool is on, null for none. A spool on a tool cannot be archived or deleted until it is unassigned. */
             tool: components["schemas"]["ToolRef"] | null;
         };
         /** @description One spool as the person typed it, and how many of it to add. */
@@ -926,10 +987,10 @@ export interface components {
             gone: boolean;
         };
         /**
-         * @description Why the change is refused, empty when it is allowed: printing, busy (which also covers a state the rules do not trust, such as ATTENTION), reported-loaded, reported-empty and nfc.
+         * @description Why the change is refused, empty when it is allowed: printing, busy (which also covers a state the rules do not trust, such as ATTENTION), reported-loaded, reported-empty, nfc (the tool read the NFC tag of a spool in stock, and that spool stays on the tool) and load-interrupted. A choice made during a load can also be discarded with nfc (the printer read a spool's NFC tag during that load), not-loaded (the tool never reported itself empty during the load, such as a filament change cancelled before the unload), spool-on-another-tool, spool-archived or not-found (the material or the spool was deleted).
          * @enum {string}
          */
-        Reason: "" | "printing" | "busy" | "reported-loaded" | "reported-empty" | "nfc";
+        Reason: "" | "printing" | "busy" | "reported-loaded" | "reported-empty" | "nfc" | "load-interrupted" | "not-loaded" | "spool-on-another-tool" | "spool-archived" | "not-found";
         /** @description One printer, for the picker. */
         Printer: {
             /** @description The printer's device id. */
@@ -995,8 +1056,10 @@ export interface components {
             type: string;
             /** @description The colour as #rrggbbaa, or empty. */
             color_rgba: string;
-            /** @description The weight of the full spool in grams, absent when not reported. */
+            /** @description The weight of the full spool in grams: the tag's actual weight, else its package's nominal weight. Absent when the printer reports neither. */
             full_weight_g?: number;
+            /** @description The grams the printer counts used of the spool, absent when it reports none. */
+            consumed_weight_g?: number;
         };
         /** @description One tool, with what is on it and what the caller may do there. */
         Tool: {
@@ -1006,6 +1069,12 @@ export interface components {
             assignment: components["schemas"]["Assignment"] | null;
             /** @description What the printer reports, null for a printer that reports no material. */
             reported: components["schemas"]["Reported"] | null;
+            /** @description Identifies the busy period when the material was picked for this tool. An interruption, a missing tool or a gap in reports ends it. */
+            load_id?: string;
+            /** @description The choice picked during a load, until the next load or until a person cancels it. An assigned choice stays until the next load. */
+            pending?: components["schemas"]["PendingChoice"];
+            /** @description The printer read a tag and its stored assignment still reflects an earlier report. */
+            tag_pending?: boolean;
             /** @description Whether the printer read the spool off its NFC tag. */
             from_nfc: boolean;
             /** @description Why an assign is refused. A material the report does not match is refused with reported-loaded when it is picked. */
@@ -1039,11 +1108,34 @@ export interface components {
         AssignRequest: {
             /** @description A catalogue material, or a custom material of the caller's. */
             material_uuid?: string;
+            /** @description The load_id of the tool, from GET /printers/{device}/tools, seen when the operator picked the material. While that load runs, the choice is kept for it. Once it finished, the change needs that same load and a connected printer in standby with a tool that reports its material. */
+            after_load?: string;
             /**
              * Format: int64
              * @description A spool in stock that is on no other tool.
              */
             spool_id?: number;
+        };
+        /** @description A material or a spool picked for the tool while the printer loaded filament, and what became of it. */
+        PendingChoice: {
+            /** @description The load the choice waits for. */
+            load_id: string;
+            /** @description The material picked, absent for a spool. */
+            material_uuid?: string;
+            /**
+             * Format: int64
+             * @description The spool picked, absent for a material.
+             */
+            spool_id?: number;
+            /** @description The name of the material picked, or of the spool's material. */
+            material_name: string;
+            /**
+             * @description waiting until the load finishes, then assigned, or discarded when the rules or the stock refused it, the load was interrupted, or the tool never reported itself empty during the load. An assigned choice stays until the next load.
+             * @enum {string}
+             */
+            state: "waiting" | "assigned" | "discarded";
+            /** @description Why a discarded choice was refused. load-interrupted is a load that did not finish, such as a printer that disconnected or started printing. not-loaded is a load that finished while the tool never reported itself empty. Absent when the module failed to write the choice several times. */
+            reason?: components["schemas"]["Reason"];
         };
         /** @description The spool a printer reported that a spool added by hand is. */
         MergeRequest: {
@@ -1173,6 +1265,31 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description The import started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalogue"];
+                };
+            };
+            default: components["responses"]["Refused"];
+        };
+    };
+    "upload-catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
         responses: {
             /** @description The import started. */
             202: {
@@ -1458,7 +1575,7 @@ export interface operations {
     "list-materials": {
         parameters: {
             query?: {
-                /** @description Text the name, brand, type or abbreviation contains. */
+                /** @description Words separated by spaces. A material matches when each word is in its name, brand, type or abbreviation. Only the first 10 distinct words are matched. */
                 q?: string;
                 /** @description A brand slug from /catalogue/brands. */
                 brand?: string;
@@ -1638,6 +1755,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Printer"] & {
+                        /** @description The busy period ended in standby, STOPPED included. */
+                        load_finished?: boolean;
                         /** @description By id, without a tool the printer switched off. */
                         tools: components["schemas"]["Tool"][];
                     };
@@ -1673,6 +1792,15 @@ export interface operations {
                     "application/json": components["schemas"]["Assignment"];
                 };
             };
+            /** @description The load still runs. The module keeps the choice until it finishes. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingChoice"];
+                };
+            };
             default: components["responses"]["Refused"];
         };
     };
@@ -1691,6 +1819,30 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Unassigned. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Refused"];
+        };
+    };
+    "dismiss-pending-tool": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The printer's device id. */
+                device: string;
+                /** @description The tool's id, counted from 0, with an MMU slot after a dot, such as 0.3. */
+                tool: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tool keeps no choice. */
             204: {
                 headers: {
                     [name: string]: unknown;

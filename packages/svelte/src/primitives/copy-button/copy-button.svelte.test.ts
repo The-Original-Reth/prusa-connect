@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 import { expectNoViolations } from '../../test/axe';
+import CopyInDialogProbe from '../../test/copy-in-dialog-probe.svelte';
 import CopyButton from './copy-button.svelte';
+import { copyText } from './copy-text';
 import type { CopyStatus } from './types';
 
 const STATUS_RESET_MS = 3000;
@@ -85,6 +87,71 @@ describe('CopyButton', () => {
 
     await page.getByRole('button', { name: 'Copy' }).click();
 
+    await expect
+      .poll(announced)
+      .toBe('Copy failed, select the value and copy it manually.');
+  });
+
+  it('copies from inside a dialog, whose focus trap holds the button', async () => {
+    vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(
+      undefined as unknown as Clipboard,
+    );
+    // The selection held at the moment of the copy is what reaches the
+    // clipboard. The textarea's value is there even when nothing is selected.
+    let selected = '';
+    vi.spyOn(document, 'execCommand').mockImplementation(() => {
+      const active = document.activeElement;
+      selected =
+        active instanceof HTMLTextAreaElement
+          ? active.value.slice(active.selectionStart, active.selectionEnd)
+          : '';
+      return true;
+    });
+    await render(CopyInDialogProbe);
+    const button = page.getByRole('button', { name: 'Copy' });
+
+    await button.click();
+
+    expect(selected).toBe('pcl_test_7Hq2');
+    await expect.poll(announced).toBe('Copied to clipboard');
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it('hands focus back to the pressed control after the selection copy', async () => {
+    vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(
+      undefined as unknown as Clipboard,
+    );
+    vi.spyOn(document, 'execCommand').mockReturnValue(true);
+    // Outside a dialog, so no focus trap puts focus back on its own.
+    await render(CopyButton, { props: { value: 'SN-MK4S-0007-3312' } });
+    const button = element();
+    button.focus();
+
+    // `copyText` itself, without the press: CopyButton disables the button
+    // while the copy is pending, and some Chromium versions then blur it.
+    await copyText('SN-MK4S-0007-3312', button);
+
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('says the copy failed when something takes focus from the selection', async () => {
+    vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(
+      undefined as unknown as Clipboard,
+    );
+    const execCommand = vi.spyOn(document, 'execCommand').mockReturnValue(true);
+    // Takes focus from the textarea as soon as it gets it, as a focus trap does.
+    const thief = (event: FocusEvent) => {
+      if (event.target instanceof HTMLTextAreaElement) event.target.blur();
+    };
+    document.addEventListener('focusin', thief, true);
+    onTestFinished(() => {
+      document.removeEventListener('focusin', thief, true);
+    });
+    await render(CopyButton, { props: { value: 'SN-MK4S-0007-3312' } });
+
+    await page.getByRole('button', { name: 'Copy' }).click();
+
+    expect(execCommand).not.toHaveBeenCalled();
     await expect
       .poll(announced)
       .toBe('Copy failed, select the value and copy it manually.');

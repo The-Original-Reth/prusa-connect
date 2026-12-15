@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/prusa3d/prusa-connect/internal/app/resource"
 	"github.com/prusa3d/prusa-connect/internal/authz"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpapi"
+	"github.com/prusa3d/prusa-connect/internal/transport/http/httpfault"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
 )
 
@@ -45,7 +47,7 @@ func installManifestOverHTTP(
 
 	installer := newModuleInstaller(core, configPath, host.graph, nil, nil, host.graph, discard())
 
-	return installer.Install(t.Context(), principal, httpapi.ModuleRelease{
+	return installAt(t.Context(), installer, principal, httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0",
 		From: aRelease(t, document, true), Approve: approve,
 	})
@@ -174,6 +176,70 @@ func TestAnInstallOverHTTPWritesTheGrantAsTheCaller(t *testing.T) {
 	require.Empty(t, rows, "the refused install left a declaration behind")
 }
 
+// A module runs as this server, so a person who manages the kind its manifest
+// declares and holds nothing on the organization installs nothing, approved or
+// not. Nothing is fetched, unpacked or declared for them.
+func TestAKindManagerInstallsNoModule(t *testing.T) {
+	t.Parallel()
+
+	for _, approve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approve=%t", approve), func(t *testing.T) {
+			t.Parallel()
+
+			configPath, core := installConfig(t)
+
+			_, err := installOverHTTP(t, core, configPath, aKindAdmin(t, core), approve)
+			requireInstallDenied(t, err)
+			require.Contains(t, err.Error(), "no admin role on the organization")
+
+			require.NoDirExists(t, filepath.Join(core.Modules, "spools"))
+
+			rows, err := resource.Installed(resource.Paths{File: configPath, Overlay: core.Overlay})
+			require.NoError(t, err)
+			require.Empty(t, rows, "the refused install left a declaration behind")
+		})
+	}
+}
+
+// The admin role reaches a person through a group as it does directly, so a
+// member of a group that administers the organization installs.
+func TestAnOrganizationAdminThroughAGroupInstalls(t *testing.T) {
+	t.Parallel()
+
+	configPath, core := installConfig(t)
+
+	host, closeHost, err := openGraph(t.Context(), core, "", quiet())
+	require.NoError(t, err)
+	require.NoError(t, host.graph.Write(t.Context(),
+		tuple(t, authz.TypeGroup, "admins", authz.RelMember, "user:grouped")))
+	require.NoError(t, host.graph.Write(t.Context(),
+		tuple(t, authz.TypeOrg, bootstrapOrg, authz.RelAdmin, "group:admins#member")))
+	closeHost()
+
+	installed, err := installOverHTTP(t, core, configPath, "user:grouped", false)
+	require.NoError(t, err)
+	require.Equal(t, "sink:spools", installed.Instance)
+}
+
+// An installer that cannot ask who administers the organization installs
+// nothing, rather than letting everyone install.
+func TestAnInstallerWithNoGraphInstallsNothing(t *testing.T) {
+	t.Parallel()
+
+	configPath, core := installConfig(t)
+	installer := newModuleInstaller(core, configPath, nil, nil, nil, nil, discard())
+
+	_, err := installer.Install(t.Context(), "user:"+core.Principal, httpapi.ModuleRelease{
+		Module: theModulePath, Version: "1.0.0", From: aRelease(t, bothHalvesManifest(), true),
+	})
+	var raised *fault.Fault
+
+	require.ErrorAs(t, err, &raised)
+	require.Equal(t, httpfault.Unexpected("").Code(), raised.Code())
+	require.Contains(t, err.Error(), "who may install a module")
+	require.NoDirExists(t, filepath.Join(core.Modules, "spools"))
+}
+
 // An installer with no graph writes no grant, and its answer says so: observe
 // is withheld rather than listed as given.
 func TestAnInstallThatWroteNoGrantSaysItWithheldThePermission(t *testing.T) {
@@ -181,7 +247,7 @@ func TestAnInstallThatWroteNoGrantSaysItWithheldThePermission(t *testing.T) {
 
 	installer, _ := theInstaller(t, true)
 
-	installed, err := installer.Install(t.Context(), "user:operator", httpapi.ModuleRelease{
+	installed, err := installAt(t.Context(), installer, "user:operator", httpapi.ModuleRelease{
 		Module: theModulePath, Version: "1.0.0",
 		From: aRelease(t, bothHalvesManifest(), true), Approve: true,
 	})
@@ -259,4 +325,29 @@ func TestApprovingACeilingWithNoGrantStillNeedsTheOrganization(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// The admin check comes before the catalogue is read, so a person who holds
+// nothing on the organization learns nothing about what the catalogue lists,
+// and an address no catalogue names is refused only for an administrator.
+func TestTheAdminCheckComesBeforeTheCatalogue(t *testing.T) {
+	t.Parallel()
+
+	configPath, core := installConfig(t)
+
+	host, closeHost, err := openGraph(t.Context(), core, "", quiet())
+	require.NoError(t, err)
+
+	defer closeHost()
+
+	installer := newModuleInstaller(core, configPath, host.graph, nil, nil, host.graph, discard())
+	unlisted := httpapi.ModuleRelease{
+		Module: theModulePath, Version: "1.0.0", From: aRelease(t, bothHalvesManifest(), true),
+	}
+
+	_, err = installer.Install(t.Context(), aKindAdmin(t, core), unlisted)
+	requireInstallDenied(t, err)
+
+	_, err = installer.Install(t.Context(), "user:"+core.Principal, unlisted)
+	requireCode(t, err, httpfault.CodeModuleSourceNotListed())
 }

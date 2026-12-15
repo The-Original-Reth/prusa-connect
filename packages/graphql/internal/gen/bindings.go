@@ -98,6 +98,7 @@ var unboundGroups = []struct {
 			"get-module-why-not",
 			"get-module-state",
 			"get-principal",
+			"get-printer-address",
 			"get-resource",
 			"get-resource-log",
 			"get-resource-memory",
@@ -109,6 +110,7 @@ var unboundGroups = []struct {
 			"get-ui-settings",
 			"install-module",
 			"list-accounts",
+			"list-allowed-origins",
 			"list-connector-endpoints",
 			"list-credentials",
 			"list-declaration-acceptances",
@@ -128,6 +130,7 @@ var unboundGroups = []struct {
 			"list-subject-direct-grants",
 			"list-subject-grants",
 			"logout",
+			"open-page-session",
 			"password-login",
 			"plan-module-install",
 			"prepare-server-upgrade",
@@ -147,8 +150,10 @@ var unboundGroups = []struct {
 			"revoke-link-node",
 			"set-account-password",
 			"set-account-role",
+			"set-allowed-origins",
 			"set-discovery-visibility",
 			"set-module-marketplace",
+			"set-printer-address",
 			"set-time-server",
 			"start-beta-portal-pairing",
 			"stage-server-upgrade",
@@ -166,7 +171,7 @@ var unboundGroups = []struct {
 		"get-printer-authority", "get-storage-thumbnail", "post-storage-object",
 		"put-camera-snapshot",
 		"run-printer-gcode-preset", "send-device-file", "send-printer-gcode",
-		"stage-server-upgrade-bundle", "upload-storage-object",
+		"stage-server-upgrade-bundle", "upload-device-file", "upload-storage-object",
 	}},
 	{reasonStream, []string{
 		"get-developer-view", "get-metrics", "stream-camera", "stream-events", "watch-camera",
@@ -260,6 +265,7 @@ const (
 	absentHostDecides            = "it is what the host decided for one HTTP caller, and the wire answers no equivalent"
 	absentObjectsNotPorted       = "the objects a print can skip are read from the REST jobs route; this module does not map them yet"
 	absentOutcomeNotPorted       = "how a print ended is read from the REST jobs route; this module does not map it yet"
+	absentSizeNotPorted          = "the printed file's size is read from the REST jobs route; this module does not map it yet"
 )
 
 // objects is every schema this module serves.
@@ -311,11 +317,16 @@ var objects = []objectBinding{
 			"object_count": absentObjectsNotPorted,
 			"objects":      absentObjectsNotPorted,
 			"outcome":      absentOutcomeNotPorted,
+			"size":         absentSizeNotPorted,
 		},
 	},
 	{
 		Schema: "DeviceFile",
-		Served: []string{"path", "name", "display_name", "folder", "size", "modified", "read_only"},
+		Served: []string{
+			"path", "name", "display_name", "folder", "size", "modified", "read_only", "estimated_seconds",
+			"printer_model", "layer_height_mm", "material",
+		},
+		Absent: map[string]string{"objects": absentNotOnWire},
 	},
 	{
 		Schema: "DeviceStorages",
@@ -339,7 +350,7 @@ var objects = []objectBinding{
 	{
 		Schema: "Registration",
 		Served: []string{"code", "connector", "fingerprint", "serial", "model", "firmware", "approved"},
-		Absent: map[string]string{"device_id": absentNotOnWire},
+		Absent: map[string]string{"device_id": absentNotOnWire, "replaces": absentNotOnWire},
 	},
 	{
 		Schema: "PrinterResult",
@@ -349,6 +360,7 @@ var objects = []objectBinding{
 			"command_id": absentNotOnWire,
 			"duplicate":  "the wire carries no idempotency key, so no command is ever a repeat of one",
 			"fault_code": "a refusal leaves through the GraphQL errors list and carries the code there",
+			"pending":    absentNotOnWire,
 		},
 	},
 }

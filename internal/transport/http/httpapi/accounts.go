@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -328,7 +330,7 @@ func registerSetup(api huma.API, cfg Config) {
 			return err
 		})
 		if err != nil {
-			return nil, withRetryAfter(accountFault(err, "create the first administrator"))
+			return nil, withRetryAfter(serverFault(err, "create the first administrator"))
 		}
 
 		created.Subject = subjectOfAccount(created)
@@ -391,6 +393,7 @@ func registerPasswordLogin(api huma.API, cfg Config) {
 		}
 
 		cfg.Logins.Passed(address, in.Body.Username)
+		warnIfTheCookieWillNotStick(ctx, cfg)
 
 		out := &loginOutput{SetCookie: sessionCookie(cfg, session)}
 		out.Body.ExpiresAt = session.ExpiresAt
@@ -399,13 +402,51 @@ func registerPasswordLogin(api huma.API, cfg Config) {
 	})
 }
 
+// warnIfTheCookieWillNotStick logs a login the browser undoes: the cookie is
+// Secure and the page it came from was opened over plain http, as through a
+// proxy that ends https for this server and is itself reached over http.
+// Loopback is left out, because browsers keep a Secure cookie there.
+func warnIfTheCookieWillNotStick(ctx context.Context, cfg Config) {
+	if cfg.InsecureCookies {
+		return
+	}
+
+	request := requestFrom(ctx)
+	if request == nil {
+		return
+	}
+
+	origin, err := url.Parse(request.Header.Get("Origin"))
+	if err != nil || origin.Scheme != "http" || isLoopbackHost(origin.Hostname()) {
+		return
+	}
+
+	cfg.Logger.WarnContext(ctx, "the session cookie is Secure and this sign-in came from a page opened "+
+		"over plain http, so the browser drops it and sends the person back to the sign-in form; "+
+		"open the app over https, or serve the proxy in front of this server over https",
+		"origin", origin.Scheme+"://"+origin.Host)
+}
+
+// isLoopbackHost says whether a host name is this machine, which a browser
+// treats as a secure context even over http.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+
+	address, err := netip.ParseAddr(host)
+
+	return err == nil && address.IsLoopback()
+}
+
 func registerListAccounts(api huma.API, cfg Config) {
 	register(api, huma.Operation{
 		OperationID: "list-accounts",
 		Method:      http.MethodGet,
 		Path:        accountsPath,
-		Summary:     "List the local accounts",
-		Description: "Returns every account this server holds a password for, without the hashes. Each row " +
+		Summary:     "List the people on this server",
+		Description: "Returns every local account, without the password hashes. With an OpenID Connect issuer " +
+			"it returns everyone who has signed in there, named by what the issuer last sent. Each row " +
 			"carries the org role that account holds and every org relation behind it, so a user " +
 			"management page says what each person may do without a request per person. An account with " +
 			"no role can log in and do nothing. Change a role with set-account-role. It takes " +
@@ -421,7 +462,7 @@ func registerListAccounts(api huma.API, cfg Config) {
 
 		items, err := cfg.Accounts.List(ctx)
 		if err != nil {
-			return nil, accountFault(err, "list the accounts")
+			return nil, serverFault(err, "list the accounts")
 		}
 
 		held, err := orgRolesHeld(ctx, cfg)
@@ -475,7 +516,7 @@ func registerCreateAccount(api huma.API, cfg Config) {
 
 		created, err := cfg.Accounts.Create(ctx, newAccountOf(in.Body))
 		if err != nil {
-			return nil, accountFault(err, "create the account")
+			return nil, serverFault(err, "create the account")
 		}
 
 		created.Subject = subjectOfAccount(created)
@@ -512,7 +553,7 @@ func registerDeleteAccount(api huma.API, cfg Config) {
 		}
 
 		if err := cfg.Accounts.Delete(ctx, in.Account); err != nil {
-			return nil, accountFault(err, "delete the account")
+			return nil, serverFault(err, "delete the account")
 		}
 
 		return &deleteAccountOutput{Status: http.StatusNoContent}, nil
@@ -558,7 +599,7 @@ func registerSetAccountPassword(api huma.API, cfg Config) {
 				ctx, in.Account, in.Body.CurrentPassword, in.Body.NewPassword,
 			)
 			if changeErr != nil {
-				return nil, accountFault(changeErr, "change the password")
+				return nil, serverFault(changeErr, "change the password")
 			}
 
 			return &setPasswordOutput{Status: http.StatusNoContent, SetCookie: sessionCookie(cfg, fresh)}, nil
@@ -569,7 +610,7 @@ func registerSetAccountPassword(api huma.API, cfg Config) {
 		}
 
 		if resetErr := cfg.Accounts.ResetPassword(ctx, in.Account, in.Body.NewPassword); resetErr != nil {
-			return nil, accountFault(resetErr, "reset the password")
+			return nil, serverFault(resetErr, "reset the password")
 		}
 
 		return &setPasswordOutput{Status: http.StatusNoContent}, nil
@@ -614,7 +655,7 @@ func registerSetAccountRole(api huma.API, cfg Config) {
 		// for somebody who is not on this server.
 		account, err := cfg.Accounts.Get(ctx, in.Account)
 		if err != nil {
-			return nil, accountFault(err, "read the account")
+			return nil, serverFault(err, "read the account")
 		}
 
 		subject, err := authz.NewSubject(authz.TypeUser, account.ID)
@@ -759,18 +800,6 @@ func loginFault(err error) *fault.Fault {
 	}
 
 	return fault.AuthLoginRefused.New("the username and password name no account on this server")
-}
-
-// accountFault keeps a refusal the implementation raised and turns anything
-// else into the server's own failure. An account store that could not be
-// written is not the caller's mistake, and reporting it as one sends them
-// looking at what they typed.
-func accountFault(err error, doing string) error {
-	if raised, ok := errors.AsType[*fault.Fault](err); ok {
-		return raised
-	}
-
-	return httpfault.Unexpected(doing)
 }
 
 // subjectOfAccount renders an account's id the way a grant names it. An

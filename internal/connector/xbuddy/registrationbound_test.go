@@ -136,12 +136,9 @@ func TestTheRegistrationTableDropsWhatNoPrinterCompleted(t *testing.T) {
 		}
 	}
 
-	// The printer that completed still holds the code it was given.
-	if again, code := printers.register(t, "FP-KEEP"); again != http.StatusOK || code != kept {
-		t.Errorf("the printer that completed its handshake answered %d with code %q, want %q",
-			again, code, kept)
-	}
-
+	// The printer that completed still holds the code it was given. The poll
+	// shows it. A second registration would not: in this mode it is given a
+	// code of its own (see registeragain_test.go).
 	if polled, token := printers.poll(t, kept); polled != http.StatusOK || token == "" {
 		t.Errorf("the printer that completed its handshake polls %d with token %q", polled, token)
 	}

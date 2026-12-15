@@ -80,6 +80,27 @@ var (
 			paramNameLimit,
 		))
 
+	// uploadTooLarge is the storage upload's own refusal, apart from
+	// bodyTooLarge, because only this bound follows core.api.max_upload_size.
+	uploadTooLarge = fault.Register(
+		fault.DomainValidation(), "UPLOAD_TOO_LARGE", http.StatusRequestEntityTooLarge, fault.Document(
+			"The file is larger than this server accepts",
+			"Send a file of at most {limit_bytes}. An administrator sets the largest file with core.api.max_upload_size.",
+			fault.RetryNever,
+			fault.ShowDetail,
+			paramNameLimit,
+		))
+
+	// lengthRequired refuses an upload to a printer that states no length. A
+	// printer that takes a file in one pass makes room for it first.
+	lengthRequired = fault.Register(
+		fault.DomainValidation(), "LENGTH_REQUIRED", http.StatusLengthRequired, fault.Document(
+			"The upload does not state the file's length",
+			"Send the file with a Content-Length header. A printer that takes the file straight from the request needs its length before the first byte.",
+			fault.RetryNever,
+			fault.ShowDetail,
+		))
+
 	routeNotFound = fault.Register(
 		fault.DomainValidation(), "ROUTE_NOT_FOUND", http.StatusNotFound, fault.Document(
 			"No operation is published at that path",
@@ -87,6 +108,34 @@ var (
 			fault.RetryNever,
 			fault.ShowDetail,
 			paramNameMethod, paramNamePath,
+		))
+
+	crossOriginRefused = fault.Register(
+		fault.DomainAuth(), "CROSS_ORIGIN_REFUSED", http.StatusForbidden, fault.Document(
+			"A page on another origin sent a write",
+			"Send it from a page this server serves, or add the page's origin under Settings, allowed origins. A client that is not a browser sends no Origin header and is not refused.",
+			fault.RetryNever,
+			fault.ShowDetail,
+			paramNameMethod,
+			paramNamePath,
+		))
+
+	moduleServiceWorkerRefused = fault.Register(
+		fault.DomainAuth(), "MODULE_SERVICE_WORKER_REFUSED", http.StatusForbidden, fault.Document(
+			"A module's address does not serve a service worker",
+			"Register no service worker from a module's address. Draw the module's page in its bundle, which the app loads as a script.",
+			fault.RetryNever,
+			fault.ShowDetail,
+			paramNamePath,
+		))
+
+	hostRefused = fault.Register(
+		fault.DomainAuth(), "HOST_REFUSED", http.StatusForbidden, fault.Document(
+			"This server serves no request with no credential to a name it does not know",
+			"Open the server by its IP address, then add this name under Settings, Server, Network, such as http://printers.example:8080. It can also go under core.api.allowed_origins in the configuration file. Until then the server refuses every client sent to this name, a browser or not, because a web page could have pointed the name at it.",
+			fault.RetryNever,
+			fault.ShowDetail,
+			paramNameName,
 		))
 
 	methodNotAllowed = fault.Register(
@@ -425,6 +474,22 @@ var (
 			fault.ShowDetail,
 		))
 
+	moduleUploadsBusy = fault.Register(
+		fault.DomainInternal(), "MODULE_UPLOADS_BUSY", http.StatusServiceUnavailable, fault.Document(
+			"The module is receiving as many large bodies at once as the server allows it",
+			"Wait for the number of seconds in Retry-After and send the body again.",
+			fault.RetryAllowed,
+			fault.ShowDetail,
+		))
+
+	moduleStorageFull = fault.Register(
+		fault.DomainInternal(), "MODULE_STORAGE_FULL", http.StatusInsufficientStorage, fault.Document(
+			"The disk that holds the module's data has no room for the request body",
+			"Send a smaller body, or ask the operator to free space on the server's disk and then send it again.",
+			fault.RetryAllowed,
+			fault.ShowDetail,
+		))
+
 	unexpected = fault.Register(
 		fault.DomainInternal(), "UNEXPECTED", http.StatusInternalServerError, fault.Document(
 			"The server failed in a way it does not describe",
@@ -468,6 +533,17 @@ func BodyTooLarge(limit int64) *fault.Fault {
 	return bodyTooLarge.New("request body over the limit").With(fault.IntParam(paramNameLimit, limit))
 }
 
+// UploadTooLarge reports a file uploaded to a storage over
+// core.api.max_upload_size, naming the bound.
+func UploadTooLarge(limit int64) *fault.Fault {
+	return uploadTooLarge.New("file over the upload limit").With(fault.IntParam(paramNameLimit, limit))
+}
+
+// LengthRequired reports an upload to a printer with no Content-Length.
+func LengthRequired() *fault.Fault {
+	return lengthRequired.New("the upload states no length")
+}
+
 // RequestTimedOut reports a request that outlived the budget this server gives
 // one, naming the budget it outlived.
 //
@@ -501,6 +577,31 @@ func RouteNotFound(method, path string) *fault.Fault {
 	return routeNotFound.New("no operation at this path").With(
 		fault.StringParam(paramNameMethod, method),
 		fault.StringParam(paramNamePath, path),
+	)
+}
+
+// CrossOriginRefused reports a write a browser sent from a page on another
+// origin that is not on the allow-list.
+func CrossOriginRefused(method, path string) *fault.Fault {
+	return crossOriginRefused.New("a page on another origin sent this write").With(
+		fault.StringParam(paramNameMethod, method),
+		fault.StringParam(paramNamePath, path),
+	)
+}
+
+// ModuleServiceWorkerRefused reports a request a browser sent to fetch a
+// service worker script from a module's address.
+func ModuleServiceWorkerRefused(path string) *fault.Fault {
+	return moduleServiceWorkerRefused.New("a module's address serves no service worker").With(
+		fault.StringParam(paramNamePath, path),
+	)
+}
+
+// HostRefused reports a request served with no credential whose Host header
+// names something an attacker's DNS could answer for.
+func HostRefused(host string) *fault.Fault {
+	return hostRefused.New("this name is not one this server answers with no credential").With(
+		fault.StringParam(paramNameName, host),
 	)
 }
 
@@ -689,6 +790,24 @@ func AppFileBusy(others int) *fault.Fault {
 // CodeAppFileBusy names a client without gzip that must wait for a slot.
 func CodeAppFileBusy() fault.Code { return appFileBusy.Code() }
 
+// ModuleUploadsBusy reports a large body refused because the module already
+// receives slots of them.
+func ModuleUploadsBusy(slots int) *fault.Fault {
+	return moduleUploadsBusy.New(strconv.Itoa(slots) + " bodies are being received by this module already")
+}
+
+// CodeModuleUploadsBusy names a large body that must wait for a place.
+func CodeModuleUploadsBusy() fault.Code { return moduleUploadsBusy.Code() }
+
+// ModuleStorageFull reports a large body refused because the disk of the
+// module's data has no room for it.
+func ModuleStorageFull() *fault.Fault {
+	return moduleStorageFull.New("the server's disk has no room for the body")
+}
+
+// CodeModuleStorageFull names a large body the disk has no room for.
+func CodeModuleStorageFull() fault.Code { return moduleStorageFull.Code() }
+
 // Unexpected reports a failure with no better description, and redacts: the
 // cause reaches an operator through the log line the trace id keys, never
 // through the response.
@@ -700,8 +819,24 @@ func CodeRequestInvalid() fault.Code { return requestInvalid.Code() }
 // CodeBodyTooLarge names a body over the endpoint's bound.
 func CodeBodyTooLarge() fault.Code { return bodyTooLarge.Code() }
 
+// CodeUploadTooLarge names a file over the storage upload bound.
+func CodeUploadTooLarge() fault.Code { return uploadTooLarge.Code() }
+
+// CodeLengthRequired names an upload to a printer that states no length.
+func CodeLengthRequired() fault.Code { return lengthRequired.Code() }
+
 // CodeRouteNotFound names a path with no published operation.
 func CodeRouteNotFound() fault.Code { return routeNotFound.Code() }
+
+// CodeCrossOriginRefused names a write a page on another origin sent.
+func CodeCrossOriginRefused() fault.Code { return crossOriginRefused.Code() }
+
+// CodeModuleServiceWorkerRefused names a request for a service worker script
+// from a module's address.
+func CodeModuleServiceWorkerRefused() fault.Code { return moduleServiceWorkerRefused.Code() }
+
+// CodeHostRefused names a request with no credential sent to an unknown name.
+func CodeHostRefused() fault.Code { return hostRefused.Code() }
 
 // CodeMethodNotAllowed names a path that publishes no operation for the method.
 func CodeMethodNotAllowed() fault.Code { return methodNotAllowed.Code() }

@@ -27,6 +27,7 @@ export type Detail = components['schemas']['Detail'];
 export type MaterialFields = components['schemas']['MaterialFields'];
 
 /** One spool as the person typed it, and how many of it to add. */
+export type SpoolsAdded = components['schemas']['SpoolsAdded'];
 export type SpoolsDraft = components['schemas']['SpoolsDraft'];
 
 /** One spool of a material, as the module keeps it. */
@@ -66,6 +67,9 @@ export type Reason = components['schemas']['Reason'];
 /** A material or a spool to put on a tool, one of the two. */
 export type AssignRequest = components['schemas']['AssignRequest'];
 
+/** A material or a spool picked during a load, and what became of it. */
+export type PendingChoice = components['schemas']['PendingChoice'];
+
 /** What the person narrowed the list to. A field left out keeps every row. */
 export type ListQuery = NonNullable<
   operations['list-materials']['parameters']['query']
@@ -96,6 +100,12 @@ export interface MaterialsService {
   deleteLocation(id: number, signal?: AbortSignal): Promise<void>;
   catalogue(signal?: AbortSignal): Promise<Catalogue>;
   download(signal?: AbortSignal): Promise<Catalogue>;
+  /** Sends the catalogue ZIP, telling `onProgress` the bytes sent of the total. */
+  upload(
+    file: Blob,
+    onProgress: (sent: number, total: number) => void,
+    signal?: AbortSignal,
+  ): Promise<Catalogue>;
   material(uuid: string, signal?: AbortSignal): Promise<Detail>;
   /** Makes a custom material and answers its uuid. */
   createCustom(fields: MaterialFields, signal?: AbortSignal): Promise<string>;
@@ -121,7 +131,7 @@ export interface MaterialsService {
   ): Promise<void>;
   deleteCustom(uuid: string, signal?: AbortSignal): Promise<void>;
   /** Adds the spools and answers how many were added. */
-  addSpools(draft: SpoolsDraft, signal?: AbortSignal): Promise<number>;
+  addSpools(draft: SpoolsDraft, signal?: AbortSignal): Promise<SpoolsAdded>;
   /** The printers with these ids that the caller may observe, by name. */
   printers(
     ids: readonly string[],
@@ -138,13 +148,18 @@ export interface MaterialsService {
   ): Promise<PrinterPage>;
   /** One printer's tools. A printer the caller may not observe is NOT_FOUND. */
   tools(device: string, signal?: AbortSignal): Promise<PrinterTools>;
-  /** Puts a material or a spool on a tool. */
+  /**
+   * Puts a material or a spool on a tool. With after_load while that load
+   * runs, the module keeps the choice and answers it as pending.
+   */
   assign(
     device: string,
     tool: string,
     body: AssignRequest,
     signal?: AbortSignal,
-  ): Promise<Assignment>;
+  ): Promise<Assignment | PendingChoice>;
+  /** Cancels the choice made on a tool during a load. */
+  dismiss(device: string, tool: string, signal?: AbortSignal): Promise<void>;
   /** Takes the person's assignment off a tool. */
   unassign(device: string, tool: string, signal?: AbortSignal): Promise<void>;
   /** Adds the spool the printer read off its NFC tag, and puts it on the tool. */
@@ -159,7 +174,7 @@ export interface MaterialsService {
 
 /** The module's routes, bound onto the client the host handed this module. */
 export const materialsOn = (host: ModuleHost): MaterialsService => {
-  const routes = bind(host.client);
+  const routes = bind(host.client, host.namespace);
   // Every call also ends with the host's signal, so nothing this module asked
   // for carries on once the person who admitted it has left.
   const ended = (signal?: AbortSignal): AbortSignal =>
@@ -196,6 +211,8 @@ export const materialsOn = (host: ModuleHost): MaterialsService => {
     catalogue: async (signal) => await routes.readCatalogue({}, ended(signal)),
     download: async (signal) =>
       await routes.downloadCatalogue({}, ended(signal)),
+    upload: async (file, onProgress, signal) =>
+      await routes.uploadCatalogue({ body: file, onProgress }, ended(signal)),
     material: async (uuid, signal) =>
       await routes.getMaterial({ path: { uuid } }, ended(signal)),
     createCustom: async (fields, signal) =>
@@ -223,7 +240,7 @@ export const materialsOn = (host: ModuleHost): MaterialsService => {
       await routes.deleteSpools({ body: { ids: [...ids] } }, ended(signal));
     },
     addSpools: async (draft, signal) =>
-      (await routes.addSpools({ body: draft }, ended(signal))).added,
+      routes.addSpools({ body: draft }, ended(signal)),
     printers: async (ids, signal) =>
       (await routes.listPrinters({ query: { id: [...ids] } }, ended(signal)))
         .printers,
@@ -238,6 +255,12 @@ export const materialsOn = (host: ModuleHost): MaterialsService => {
       await routes.assignTool({ path: { device, tool }, body }, ended(signal)),
     unassign: async (device, tool, signal) => {
       await routes.unassignTool({ path: { device, tool } }, ended(signal));
+    },
+    dismiss: async (device, tool, signal) => {
+      await routes.dismissPendingTool(
+        { path: { device, tool } },
+        ended(signal),
+      );
     },
     addReported: async (device, tool, signal) =>
       await routes.addReportedSpool({ path: { device, tool } }, ended(signal)),

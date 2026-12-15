@@ -9,6 +9,7 @@ import { translateFor } from '../i18n';
 import { defineModule, type ModuleSetup } from './host';
 import type { ModuleImport } from './import-module';
 import { createModuleLoader } from './loader.svelte';
+import type { ScopedStore } from './module-store.svelte';
 import { SlotRegistry } from './registry.svelte';
 import type { ModuleUI } from './types';
 
@@ -57,6 +58,9 @@ const loaderWith = (
       set: () => undefined,
       delete: () => undefined,
       keys: () => [],
+      loaded: true,
+      error: undefined,
+      ready: () => Promise.resolve(),
     }),
   });
 
@@ -276,6 +280,8 @@ describe('ModuleLoader', () => {
         spools: defineModule((host) => {
           seen = Object.keys(host).sort();
           expect(host.principal.id).toBe('user:alice');
+          expect(host.namespace).toBe('spools');
+          expect(host.self).toBe('sink:spools');
           expect(host.fleet.loaded).toBe(false);
           host.register.page('spools', PlainPage);
         }),
@@ -288,13 +294,18 @@ describe('ModuleLoader', () => {
     expect(seen).toEqual([
       'client',
       'components',
+      'describeSetting',
       'fleet',
+      'namespace',
       'pageHref',
       'principal',
       'register',
+      'self',
+      'sendToPrinter',
       'signal',
       'store',
       't',
+      'uploadToPrinter',
     ]);
   });
 });
@@ -536,6 +547,37 @@ describe('ModuleLoader stores', () => {
 
     expect(written).toEqual(['spools/unit']);
   });
+
+  it('says why its first read failed, through the type a module sees', async () => {
+    const client = fakeLoaderClient([
+      { namespace: 'spools', ui: uiFor('spools') },
+    ]);
+    Object.assign(client, {
+      listModuleState: () => Promise.reject(new Error('the core refused')),
+    });
+    let seen: ScopedStore | undefined;
+    const loader = createModuleLoader({
+      client,
+      registry: new SlotRegistry(),
+      fleet: unreadFleet,
+      version: '0.1.0',
+      importModule: () =>
+        Promise.resolve({
+          default: defineModule((host) => {
+            seen = host.store;
+            host.register.page('spools', PlainPage);
+          }),
+        }),
+      storage: null,
+    });
+
+    await loader.activate();
+    await seen?.ready();
+
+    expect(seen?.loaded).toBe(true);
+    expect(seen?.error).toBeInstanceOf(Error);
+    expect(seen?.error?.message).toBe('the core refused');
+  });
 });
 
 describe('ModuleLoader signal', () => {
@@ -593,6 +635,9 @@ describe('ModuleLoader signal', () => {
       set: () => undefined,
       delete: () => undefined,
       keys: () => [],
+      loaded: true,
+      error: undefined,
+      ready: () => Promise.resolve(),
       close: () => {
         closed += 1;
       },
@@ -617,6 +662,67 @@ describe('ModuleLoader signal', () => {
 
     expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
     expect(closed).toBe(1);
+  });
+
+  it('imports no bundle on a reload when the run it replaces imported none', async () => {
+    const { loader, registry, imported } = loaderWith(
+      [{ namespace: 'spools', ui: uiFor('spools') }],
+      {},
+    );
+    await loader.discover();
+
+    await loader.reload();
+
+    expect(imported).toEqual([]);
+    expect(registry.refusals()).toEqual([]);
+    expect(loader.discovered).toBe(true);
+  });
+
+  it('imports the bundles again on a reload when the run it replaces imported them', async () => {
+    const { loader, imported } = loaderWith(
+      [{ namespace: 'spools', ui: uiFor('spools') }],
+      {},
+    );
+    await loader.activate();
+
+    await loader.reload();
+
+    expect(imported).toHaveLength(2);
+  });
+
+  it('imports only the named bundle again on a reload after a named run', async () => {
+    const { loader, imported } = loaderWith(
+      [
+        { namespace: 'spools', ui: uiFor('spools') },
+        { namespace: 'other', ui: uiFor('other') },
+      ],
+      {
+        spools: defineModule(() => undefined),
+        other: defineModule(() => undefined),
+      },
+    );
+    await loader.activateFor(['spools']);
+    await loader.reload();
+    expect(imported).toEqual([
+      '/api/v1/modules/spools/ui/index.js',
+      '/api/v1/modules/spools/ui/index.js',
+    ]);
+  });
+
+  it('imports the named bundle once when a reload comes before the named run reached it', async () => {
+    const { loader, imported } = loaderWith(
+      [
+        { namespace: 'spools', ui: uiFor('spools') },
+        { namespace: 'other', ui: uiFor('other') },
+      ],
+      {
+        spools: defineModule(() => undefined),
+        other: defineModule(() => undefined),
+      },
+    );
+    void loader.activateFor(['spools']);
+    await loader.reload();
+    expect(imported).toEqual(['/api/v1/modules/spools/ui/index.js']);
   });
 
   it('registers no catalogue for a run a reset ended', async () => {

@@ -1,12 +1,15 @@
 package bridge_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"strconv"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,9 +28,9 @@ func build(t *testing.T, fleet *fakeFleet, node *fakeNode, now func() time.Time)
 
 	made, err := bridge.New(bridge.Config{
 		Fleet:     fleet,
-		Node:      node,
+		Nodes:     node,
 		Mapping:   mapping(t),
-		Principal: func() string { return "node:hq" },
+		Principal: func(fractal.NodePath) string { return "node:hq" },
 		Now:       now,
 	})
 	if err != nil {
@@ -54,9 +57,9 @@ func TestABridgeRefusesWhatItCannotRunWithout(t *testing.T) {
 		cfg  bridge.Config
 		want error
 	}{
-		"no fleet":   {cfg: bridge.Config{Node: newNode(), Mapping: held}, want: bridge.ErrNoFleet},
+		"no fleet":   {cfg: bridge.Config{Nodes: newNode(), Mapping: held}, want: bridge.ErrNoFleet},
 		"no node":    {cfg: bridge.Config{Fleet: newFleet(), Mapping: held}, want: bridge.ErrNoNode},
-		"no mapping": {cfg: bridge.Config{Fleet: newFleet(), Node: newNode()}, want: bridge.ErrNoMapping},
+		"no mapping": {cfg: bridge.Config{Fleet: newFleet(), Nodes: newNode()}, want: bridge.ErrNoMapping},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -68,10 +71,10 @@ func TestABridgeRefusesWhatItCannotRunWithout(t *testing.T) {
 	}
 }
 
-// TestADeviceBecomesInterfaceInstances: for one device, the bridge registers
-// every interface of the mapping table. Each instance id comes from the
-// instance template and the device identifier.
-func TestADeviceBecomesInterfaceInstances(t *testing.T) {
+// TestAPrinterNodeHasOnePrinter: the bridge asks for the node of the printer
+// and registers every interface of the mapping table on it, one instance of
+// each, with the instance id 1.
+func TestAPrinterNodeHasOnePrinter(t *testing.T) {
 	t.Parallel()
 
 	fleet := newFleet(printer(printerOne, telemetry()))
@@ -81,39 +84,40 @@ func TestADeviceBecomesInterfaceInstances(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	want := map[fractal.InterfaceName]fractal.InstanceID{
-		"Device1":           fractal.InstanceID(printerOne),
-		"UpgradableDevice1": fractal.InstanceID(printerOne),
-		"Printer1":          fractal.InstanceID(printerOne),
-		"FDMPrinter1":       fractal.InstanceID(printerOne),
-		"FDMPrinterHead1":   fractal.InstanceID(printerOne + "_1"),
-		"PrintJob1":         fractal.InstanceID(printerOne),
-		"FDMPrintJob1":      fractal.InstanceID(printerOne),
+	type shape struct {
+		Nodes     []string
+		Instances map[fractal.InterfaceName]fractal.InstanceID
 	}
 
-	if len(node.instances) != len(want) {
-		t.Fatalf("%d interface instances are registered, want %d", len(node.instances), len(want))
-	}
+	got := shape{Nodes: node.nodes(), Instances: map[fractal.InterfaceName]fractal.InstanceID{}}
 
 	for _, inst := range node.instances {
-		expected, exposed := want[inst.Name]
-		if !exposed {
-			t.Errorf("%s is registered, and the mapping table does not have it", inst.Name)
+		got.Instances[inst.Name] = inst.Instance
 
-			continue
-		}
-
-		if inst.Instance != expected {
-			t.Errorf("the instance id of %s is %q, want %q", inst.Name, inst.Instance, expected)
+		if inst.device != printerOne {
+			t.Errorf("%s is registered on the node of %s, want %s", inst.Name, inst.device, printerOne)
 		}
 
 		if inst.Definition == nil {
 			t.Errorf("%s is registered with no definition, so the Fractal node cannot validate its messages", inst.Name)
 		}
+	}
 
-		if err := inst.Instance.Validate(); err != nil {
-			t.Errorf("%s is not a valid Interface Instance ID: %v", inst.Instance, err)
-		}
+	want := shape{
+		Nodes: []string{printerOne},
+		Instances: map[fractal.InterfaceName]fractal.InstanceID{
+			"Device1":           instanceOne,
+			"UpgradableDevice1": instanceOne,
+			"Printer1":          instanceOne,
+			"FDMPrinter1":       instanceOne,
+			"FDMPrinterHead1":   instanceOne,
+			"PrintJob1":         instanceOne,
+			"FDMPrintJob1":      instanceOne,
+		},
+	}
+
+	if !reflect.DeepEqual(got, want) || len(node.instances) != len(want.Instances) {
+		t.Fatalf("the bridge registered %+v in %d instances, want %+v", got, len(node.instances), want)
 	}
 }
 
@@ -174,9 +178,9 @@ func TestTheFirstReportCarriesTheWholeReading(t *testing.T) {
 			"uuid":         json.RawMessage(`null`),
 		},
 	} {
-		instance := fractal.InstanceID(printerOne)
+		instance := instanceOne
 		if name == "FDMPrinterHead1" {
-			instance = fractal.InstanceID(printerOne + "_1")
+			instance = instanceOne
 		}
 
 		seen := node.seenOf(name, instance)
@@ -246,7 +250,7 @@ func TestOnlyWhatMovedTravels(t *testing.T) {
 	made.Sample(t.Context(), printerOne, "/tools/0/nozzle_temp", json.RawMessage(`215.4`), at().Add(time.Second))
 	made.Flush(t.Context())
 
-	sent := node.seenOf("FDMPrinterHead1", fractal.InstanceID(printerOne+"_1"))
+	sent := node.seenOf("FDMPrinterHead1", instanceOne)
 	if len(sent) != 2 {
 		t.Fatalf("the bridge sent %d reports for the print head, want 2", len(sent))
 	}
@@ -321,45 +325,6 @@ func TestAPathNothingReadsIsDropped(t *testing.T) {
 	}
 }
 
-// TestADeviceThatGoesAwayReportsNothingKnown: after the host stops listing a
-// printer, the bridge reports its properties as null, and not as the last
-// values the printer sent.
-func TestADeviceThatGoesAwayReportsNothingKnown(t *testing.T) {
-	t.Parallel()
-
-	fleet := newFleet(printer(printerOne, telemetry()))
-	node := newNode()
-	made := build(t, fleet, node, fixed(at()))
-
-	if err := made.Sync(t.Context()); err != nil {
-		t.Fatalf("read the devices: %v", err)
-	}
-
-	made.Flush(t.Context())
-	fleet.remove(printerOne)
-
-	if err := made.Sync(t.Context()); err != nil {
-		t.Fatalf("read the devices again: %v", err)
-	}
-
-	made.Flush(t.Context())
-
-	sent := node.seenOf("FDMPrinter1", fractal.InstanceID(printerOne))
-	if len(sent) != 2 {
-		t.Fatalf("the bridge sent %d reports for the printer, want 2", len(sent))
-	}
-
-	for _, name := range []fractal.PropertyName{"axisX", "axisY", "axisZ", "tempBed", "targetBed"} {
-		if held := sent[1].props[name]; string(held) != "null" {
-			t.Errorf("%s is %s after the device went away, want null", name, held)
-		}
-	}
-
-	if present := made.Devices()[printerOne]; present {
-		t.Error("Devices still marks as present a device the host does not list")
-	}
-}
-
 // TestAWindowOfTheEventStreamReachesTheDevices: Window stores the reading of
 // each telemetry envelope. It ignores a reading at a path no property reads,
 // an envelope that is not valid JSON, and one whose subject is not a device.
@@ -394,7 +359,7 @@ func TestAWindowOfTheEventStreamReachesTheDevices(t *testing.T) {
 
 	made.Flush(t.Context())
 
-	sent := node.seenOf("Printer1", fractal.InstanceID(printerOne))
+	sent := node.seenOf("Printer1", instanceOne)
 	if len(sent) != 2 {
 		t.Fatalf("the bridge sent %d reports for Printer1, want 2", len(sent))
 	}
@@ -499,14 +464,14 @@ func TestAFullReportIsTheWholeState(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	owner := node.owner(t, "FDMPrinter1", fractal.InstanceID(printerOne))
+	owner := node.owner(t, "FDMPrinter1", instanceOne)
 
 	props, _, err := owner.Snapshot(t.Context())
 	if err != nil {
 		t.Fatalf("take a full report: %v", err)
 	}
 
-	definition := node.definition(t, "FDMPrinter1", fractal.InstanceID(printerOne))
+	definition := node.definition(t, "FDMPrinter1", instanceOne)
 	if len(props) != definition.NumProperties() {
 		t.Fatalf("the snapshot has %d properties, want all %d of the interface",
 			len(props), definition.NumProperties())
@@ -518,7 +483,7 @@ func TestAFullReportIsTheWholeState(t *testing.T) {
 
 	made.Flush(t.Context())
 
-	if sent := node.seenOf("FDMPrinter1", fractal.InstanceID(printerOne)); len(sent) != 0 {
+	if sent := node.seenOf("FDMPrinter1", instanceOne); len(sent) != 0 {
 		t.Fatalf("a flush after a snapshot sent %d reports, want 0", len(sent))
 	}
 }
@@ -540,9 +505,9 @@ func TestAFullReportDuringAFlushLeavesTheLatestValue(t *testing.T) {
 
 	made.Flush(t.Context())
 
-	instance := fractal.InstanceID(printerOne)
+	instance := instanceOne
 	owner := node.owner(t, "Printer1", instance)
-	handle := node.handles[key("Printer1", instance)]
+	handle := node.handles[key(printerOne, "Printer1", instance)]
 	answered := make(chan struct{})
 
 	// The flush has taken speed 50 and is sending it when the speed changes
@@ -620,7 +585,7 @@ func TestAFullReportLeavesItsTimeToTheNode(t *testing.T) {
 				made.Sample(t.Context(), printerOne, "/speed", json.RawMessage(`80`), at().Add(time.Second))
 			}
 
-			owner := node.owner(t, "Printer1", fractal.InstanceID(printerOne))
+			owner := node.owner(t, "Printer1", instanceOne)
 
 			_, stamp, err := owner.Snapshot(t.Context())
 			if stamp != 0 || err != nil {
@@ -653,20 +618,14 @@ func TestAFullReportOfADeviceThatIsNotHeldIsRefused(t *testing.T) {
 	}
 }
 
-// TestAPrinterWithAUUIDIsShownUnderItsHexadecimalName: the identifier this
-// server gives a printer is a UUID, and an Interface Instance ID takes no
-// hyphen. The bridge registers the interfaces under the identifier with its
-// hyphens removed, and a command from the server above reaches the printer
-// under its own identifier.
-func TestAPrinterWithAUUIDIsShownUnderItsHexadecimalName(t *testing.T) {
+// TestAPrinterWithAUUIDHasANodeUnderItsIdentifier: the identifier this server
+// gives a printer is a UUID, and a UUID is a Node ID as it is. The node of the
+// printer is named by it unchanged, and a command for that node reaches the
+// printer.
+func TestAPrinterWithAUUIDHasANodeUnderItsIdentifier(t *testing.T) {
 	t.Parallel()
 
 	const device = "0a29c74c-4984-4515-8267-d12b993a5373"
-
-	name, usable := bridge.InstanceName(device)
-	if !usable {
-		t.Fatalf("a uuid is no name on the network")
-	}
 
 	fleet := newFleet(printer(device, telemetry()))
 	node := newNode()
@@ -675,24 +634,11 @@ func TestAPrinterWithAUUIDIsShownUnderItsHexadecimalName(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	if len(node.instances) == 0 {
-		t.Fatal("no interface is registered for a printer whose identifier is a uuid")
+	if got := node.nodes(); !reflect.DeepEqual(got, []string{device}) {
+		t.Fatalf("the nodes of the printers are %v, want one named %s", got, device)
 	}
 
-	for _, inst := range node.instances {
-		if err := inst.Instance.Validate(); err != nil {
-			t.Errorf("%s is not a valid Interface Instance ID: %v", inst.Instance, err)
-		}
-
-		if !strings.HasPrefix(string(inst.Instance), name) {
-			t.Errorf("the instance id of %s is %q and the printer's name is %q",
-				inst.Name, inst.Instance, name)
-		}
-	}
-
-	// The way back: the server above names the instance, and the command
-	// reaches the printer under the identifier this server gave it.
-	owner := node.owner(t, "Printer1", fractal.InstanceID(name))
+	owner := node.ownerOf(t, device, "Printer1", instanceOne)
 
 	if _, err := owner.Invoke(t.Context(), fractalnode.Call{Method: "PauseJob", Caller: "hq"}); err != nil {
 		t.Fatalf("pause the print: %v", err)
@@ -703,111 +649,133 @@ func TestAPrinterWithAUUIDIsShownUnderItsHexadecimalName(t *testing.T) {
 	}
 }
 
-// TestTwoPrintersThatDifferOnlyByHyphensAreNotBothShown: two identifiers give
-// one name on the network. The bridge shows the first and refuses the second,
-// so two printers never report into one interface instance.
-func TestTwoPrintersThatDifferOnlyByHyphensAreNotBothShown(t *testing.T) {
+// TestOnlyAPrinterHasANode: the core holds devices that are no printers, such
+// as a camera. A node of the tree is a printer, so such a device gets none. A
+// listing and an event reach a device through the same place, and this test
+// goes through a listing.
+func TestOnlyAPrinterHasANode(t *testing.T) {
 	t.Parallel()
 
 	const (
-		first  = "0a29c74c-4984-4515-8267-d12b993a5373"
-		second = "0a29c74c49844515-8267d12b993a5373"
+		machine = "0a29c74c-4984-4515-8267-d12b993a5373"
+		camera  = "7f1d2c3b-4a5e-4f60-8a9b-0c1d2e3f4a5b"
 	)
 
-	fleet := newFleet(printer(first, telemetry()), printer(second, telemetry()))
+	watching := printer(camera, telemetry())
+	watching.Kind = "camera"
+
+	fleet := newFleet(printer(machine, telemetry()), watching)
 	node := newNode()
 
 	if err := build(t, fleet, node, fixed(at())).Sync(t.Context()); err != nil {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	shown := map[fractal.InstanceID]struct{}{}
-	for _, inst := range node.instances {
-		shown[inst.Instance] = struct{}{}
-	}
-
-	name, _ := bridge.InstanceName(first)
-	if _, held := shown[fractal.InstanceID(name)]; !held {
-		t.Fatalf("the first printer is not shown under %q", name)
-	}
-
-	// Seven interfaces for one printer and none for the other. The count is the
-	// whole claim: a second registration under the same name would raise it.
-	if len(node.instances) != 7 {
-		t.Fatalf("%d interface instances are registered, and one printer has 7",
-			len(node.instances))
+	if got := node.nodes(); !reflect.DeepEqual(got, []string{machine}) {
+		t.Fatalf("the nodes are %v, want the one of the printer %s", got, machine)
 	}
 }
 
-// TestAPrinterThatIsAwayIsBlocked: a printer that is offline, or that the
-// host no longer lists, reports BLOCKED, because Printer1.state may not be
-// null, and null for every reading that may be. A reading that arrives while
-// the printer is offline, or after the host stopped listing it, changes
-// nothing.
-func TestAPrinterThatIsAwayIsBlocked(t *testing.T) {
+// TestTwoPrintersHaveTwoNodes: each printer has a node of its own, so both
+// have a Printer1 with the instance id 1 and neither reports into the other.
+func TestTwoPrintersHaveTwoNodes(t *testing.T) {
 	t.Parallel()
 
-	ready := telemetry()
-	ready["/state"] = json.RawMessage(`"READY"`)
+	fleet := newFleet(printer(printerOne, telemetry()), printer(printerTwo, telemetry()))
+	node := newNode()
 
-	want := map[fractal.InterfaceName]fractal.Props{
-		"Printer1": {"state": json.RawMessage(`"BLOCKED"`)},
-		"FDMPrinter1": {
-			"axisX": json.RawMessage(`null`), "axisY": json.RawMessage(`null`), "axisZ": json.RawMessage(`null`),
-			"tempBed": json.RawMessage(`null`), "targetBed": json.RawMessage(`null`),
-			"activeSlot": json.RawMessage(`null`),
-		},
+	if err := build(t, fleet, node, fixed(at())).Sync(t.Context()); err != nil {
+		t.Fatalf("read the devices: %v", err)
+	}
+
+	if got, want := node.nodes(), []string{printerOne, printerTwo}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the nodes of the printers are %v, want %v", got, want)
+	}
+
+	for _, device := range []string{printerOne, printerTwo} {
+		if _, err := node.ownerOf(t, device, "Printer1", instanceOne).Invoke(
+			t.Context(), fractalnode.Call{Method: "PauseJob", Caller: "hq"},
+		); err != nil {
+			t.Fatalf("pause the print of %s: %v", device, err)
+		}
+	}
+
+	sent := []string{fleet.commands[0].device, fleet.commands[1].device}
+	if want := []string{printerOne, printerTwo}; !reflect.DeepEqual(sent, want) {
+		t.Fatalf("the commands went to %v, want %v", sent, want)
+	}
+}
+
+// TestAPrinterThatIsAwayLeavesItsNode: the bridge stops the node of a printer
+// that is offline, or that the host no longer lists, so the servers above mark
+// it stale. It sends no report for that printer, and a reading that arrives
+// late changes nothing. When the printer returns, its node starts again with
+// every interface.
+func TestAPrinterThatIsAwayLeavesItsNode(t *testing.T) {
+	t.Parallel()
+
+	offline := func(fleet *fakeFleet, made *bridge.Bridge) {
+		away := fleet.devices[printerOne]
+		away.Connected = false
+		fleet.devices[printerOne] = away
+		made.Touch(t.Context(), printerOne)
+	}
+	removed := func(fleet *fakeFleet, made *bridge.Bridge) {
+		fleet.remove(printerOne)
+		made.Touch(t.Context(), printerOne)
+	}
+	late := func(made *bridge.Bridge) {
+		made.Sample(t.Context(), printerOne, "/state", json.RawMessage(`"READY"`), at().Add(time.Second))
 	}
 
 	for name, leave := range map[string]func(*fakeFleet, *bridge.Bridge){
-		"offline": func(fleet *fakeFleet, made *bridge.Bridge) {
-			away := fleet.devices[printerOne]
-			away.Connected = false
-			fleet.devices[printerOne] = away
-			made.Touch(t.Context(), printerOne)
-		},
-		"no longer listed": func(fleet *fakeFleet, made *bridge.Bridge) {
-			fleet.remove(printerOne)
-			made.Touch(t.Context(), printerOne)
-		},
+		"offline":          offline,
+		"no longer listed": removed,
 		"a late reading while offline": func(fleet *fakeFleet, made *bridge.Bridge) {
-			away := fleet.devices[printerOne]
-			away.Connected = false
-			fleet.devices[printerOne] = away
-			made.Touch(t.Context(), printerOne)
-			made.Sample(t.Context(), printerOne, "/state", json.RawMessage(`"READY"`), at().Add(time.Second))
+			offline(fleet, made)
+			late(made)
 		},
 		"a late reading after removal": func(fleet *fakeFleet, made *bridge.Bridge) {
-			fleet.remove(printerOne)
-			made.Touch(t.Context(), printerOne)
-			made.Sample(t.Context(), printerOne, "/state", json.RawMessage(`"READY"`), at().Add(time.Second))
+			removed(fleet, made)
+			late(made)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			fleet := newFleet(printer(printerOne, ready))
-			made := build(t, fleet, newNode(), fixed(at()))
+			fleet := newFleet(printer(printerOne, telemetry()))
+			node := newNode()
+			made := build(t, fleet, node, fixed(at()))
 
 			if err := made.Sync(t.Context()); err != nil {
 				t.Fatalf("read the devices: %v", err)
 			}
 
+			made.Flush(t.Context())
+
+			before := len(node.seen())
+
 			leave(fleet, made)
+			made.Flush(t.Context())
 
-			got := map[fractal.InterfaceName]fractal.Props{}
-
-			for iface := range want {
-				props, _, err := made.Snapshot(printerOne, iface)
-				if err != nil {
-					t.Fatalf("take a full report of %s: %v", iface, err)
-				}
-
-				got[iface] = props
+			type outcome struct {
+				Nodes   []string
+				Left    []string
+				Reports int
 			}
 
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("the printer reports %s, want %s", got, want)
+			got := outcome{Nodes: node.nodes(), Left: node.left, Reports: len(node.seen()) - before}
+			if want := (outcome{Left: []string{printerOne}}); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after the printer left: %+v, want %+v", got, want)
+			}
+
+			fleet.devices[printerOne] = printer(printerOne, telemetry())
+			fleet.order = []string{printerOne}
+			made.Touch(t.Context(), printerOne)
+
+			if nodes, instances := node.nodes(), len(node.instances); len(nodes) != 1 || instances != 7 {
+				t.Fatalf("after the printer returned its node runs %v with %d instances, want one node with 7",
+					nodes, instances)
 			}
 		})
 	}
@@ -849,5 +817,113 @@ func TestADeviceUUIDIsSixteenBytesInBase64URL(t *testing.T) {
 				t.Errorf("the device reads %s, want %s", props, want)
 			}
 		})
+	}
+}
+
+// counting is a log handler that counts the records with each message.
+type counting struct {
+	mu   sync.Mutex
+	seen map[string]int
+}
+
+func (c *counting) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *counting) Handle(_ context.Context, record slog.Record) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.seen[record.Message]++
+
+	return nil
+}
+
+func (c *counting) WithAttrs([]slog.Attr) slog.Handler { return c }
+
+func (c *counting) WithGroup(string) slog.Handler { return c }
+
+// TestAPrinterWhoseNodeCannotStartIsLoggedOnce: the bridge asks for the node
+// of a printer again at every listing, so a printer that waits for a join
+// token is asked for every half minute. The log says why once, and again when
+// the reason changes.
+func TestAPrinterWhoseNodeCannotStartIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+
+	const line = "the node of a printer could not start, so the printer is not shown to the network"
+
+	log := &counting{seen: map[string]int{}}
+	node := newNode()
+	node.refuse = errors.New("no join token")
+
+	made, err := bridge.New(bridge.Config{
+		Fleet: newFleet(printer(printerOne, telemetry())), Nodes: node, Mapping: mapping(t),
+		Now: fixed(at()), Logger: slog.New(log),
+	})
+	if err != nil {
+		t.Fatalf("build the bridge: %v", err)
+	}
+
+	var got []int
+
+	for _, reason := range []string{"no join token", "no join token", "no join token", "the server does not listen"} {
+		node.mu.Lock()
+		node.refuse = errors.New(reason)
+		node.mu.Unlock()
+
+		if err = made.Sync(t.Context()); err != nil {
+			t.Fatalf("read the devices: %v", err)
+		}
+
+		log.mu.Lock()
+		got = append(got, log.seen[line])
+		log.mu.Unlock()
+	}
+
+	if want := []int{1, 1, 1, 2}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after each listing the log has %v such lines, want %v", got, want)
+	}
+}
+
+// TestAPrinterWhoseNodeWasReplacedIsRegisteredAgain: the node of a printer can
+// stop while the printer stays connected, and the bridge is then handed a new
+// node at the next listing. Nothing is registered on a new node, so the bridge
+// registers every interface again and sends the whole state.
+func TestAPrinterWhoseNodeWasReplacedIsRegisteredAgain(t *testing.T) {
+	t.Parallel()
+
+	fleet := newFleet(printer(printerOne, telemetry()))
+	node := newNode()
+	made := build(t, fleet, node, fixed(at()))
+
+	if err := made.Sync(t.Context()); err != nil {
+		t.Fatalf("read the devices: %v", err)
+	}
+
+	made.Flush(t.Context())
+
+	first := node.seenOf("Printer1", instanceOne)
+
+	node.replace(printerOne)
+
+	if err := made.Sync(t.Context()); err != nil {
+		t.Fatalf("read the devices again: %v", err)
+	}
+
+	made.Flush(t.Context())
+
+	type outcome struct {
+		Instances int
+		Reports   int
+		Resent    bool
+	}
+
+	again := node.seenOf("Printer1", instanceOne)
+	got := outcome{Instances: len(node.instances), Reports: len(again)}
+
+	if got.Reports == 2 {
+		got.Resent = reflect.DeepEqual(again[1].props, first[0].props)
+	}
+
+	if want := (outcome{Instances: 7, Reports: 2, Resent: true}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the node was replaced: %+v, want %+v", got, want)
 	}
 }

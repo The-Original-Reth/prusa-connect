@@ -1,0 +1,22 @@
+<script lang="ts">
+  import { heldHost } from './host';
+
+  interface Props {
+    /** The camera whose controls this draws, by its name. It is the only prop a camera overlay receives. */
+    camera: string;
+  }
+
+  let { camera }: Props = $props();
+
+  // Drawn over the camera's picture, and only for a camera of a type this
+  // module offers. The box lets a click through to the picture, so each
+  // control takes the pointer back with `pointer-events-auto`.
+  const host = heldHost();
+  const t = host.t;
+</script>
+
+<p
+  class="pointer-events-auto absolute start-2 top-2 rounded-sm bg-background/90 px-2 py-1 text-xs"
+>
+  {t('{{$.Name}}.cameraOverlay.body', { camera })}
+</p>

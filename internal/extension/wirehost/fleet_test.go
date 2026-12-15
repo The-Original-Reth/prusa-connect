@@ -239,6 +239,14 @@ func (f *fleetFake) Print(_ context.Context, p deviceapi.PrintParams) (deviceapi
 	return deviceapi.Started{TransferID: p.ID + ":t1"}, nil
 }
 
+func (f *fleetFake) Send(_ context.Context, p deviceapi.SendParams) (deviceapi.Sent, error) {
+	if err := f.note(deviceapi.MethodSend, p.Principal); err != nil {
+		return deviceapi.Sent{}, err
+	}
+
+	return deviceapi.Sent{TransferID: p.ID + ":t1"}, nil
+}
+
 func (f *fleetFake) Stat(
 	_ context.Context, p storageapi.StatParams,
 ) (storageapi.FileInfo, error) {
@@ -256,6 +264,10 @@ type storageFake struct{ *fleetFake }
 
 func (storageFake) List(context.Context, storageapi.ListParams) (storageapi.Listing, error) {
 	return storageapi.Listing{}, nil
+}
+
+func (storageFake) Move(context.Context, storageapi.MoveParams) (storageapi.Written, error) {
+	return storageapi.Written{}, storageapi.ErrDenied
 }
 
 func (f *fleetFake) Read(_ context.Context, p storageapi.ReadParams) (storageapi.Chunk, error) {
@@ -372,9 +384,14 @@ func serve(t *testing.T, child *wirehost.Child, principal, method, path string) 
 func serveBody(t *testing.T, child *wirehost.Child, principal, method, path string, body []byte) (int, string) {
 	t.Helper()
 
+	// A case writes its query into the path. The host sends the two apart,
+	// and the SDK does not split them again.
+	path, query, _ := strings.Cut(path, "?")
+
 	raw, err := child.Conn().Call(t.Context(), routesapi.MethodServe, routesapi.Request{
 		Method:    method,
 		Path:      path,
+		Query:     query,
 		Principal: principal,
 		Body:      body,
 	})

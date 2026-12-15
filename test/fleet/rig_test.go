@@ -145,7 +145,39 @@ func (r *rig) connect(t *testing.T) *capability.Session {
 
 	r.run()
 
-	return r.await(t)
+	session := r.await(t)
+	r.awaitAttached(t)
+
+	return session
+}
+
+// awaitAttached waits until the announced session holds its connection. The
+// driver announces a session before it attaches the socket, and a start is
+// sent only to a printer that is connected, so a scenario whose first command
+// is a print would otherwise race the attach and be told the printer is away.
+//
+// It asks the driver's session under the spy, which forwards only the
+// methods it counts and so hides the driver's presence from the wrapper.
+func (r *rig) awaitAttached(t *testing.T) {
+	t.Helper()
+
+	// A driver without Presence is connected for as long as its session is held.
+	presence, ok := capability.As[capability.Presence](r.spy.inner)
+	if !ok {
+		return
+	}
+
+	const attempts = 500
+
+	for range attempts {
+		if presence.Connected() {
+			return
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("%s: the printer was announced and its connection never attached", r.cell)
 }
 
 // approve lets through the registration the printer is polling on, which is

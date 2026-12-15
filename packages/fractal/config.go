@@ -29,6 +29,9 @@ var (
 	// ErrBadDuration means a duration is not in the format of
 	// time.ParseDuration, such as "5m" or "500ms".
 	ErrBadDuration = errors.New("the value is not a length of time")
+	// ErrEmptyJoinToken means printers.join_credentials names a printer and
+	// holds no token for it.
+	ErrEmptyJoinToken = errors.New("the token is empty")
 	// ErrNoAdvertise means the accept block has no advertise address for the
 	// servers below to connect to.
 	ErrNoAdvertise = errors.New("accept.advertise is required on a server that accepts others under it")
@@ -82,6 +85,9 @@ type Config struct {
 	// Join names the server this one joins. It is nil on a server that has no
 	// server above it.
 	Join *JoinConfig `json:"join"`
+	// Printers has the settings of the nodes of this server's own printers.
+	// It is nil when none of them needs one.
+	Printers *PrintersConfig `json:"printers"`
 	// Accept says how this server accepts other servers and printers under it.
 	// It is nil on a server that accepts none.
 	Accept *AcceptConfig `json:"accept"`
@@ -149,6 +155,27 @@ type JoinConfig struct {
 	// Credential is the token this node sends with its join request. Only a
 	// server above that checks tokens needs it.
 	Credential string `json:"credential"`
+}
+
+// PrintersConfig has the settings of the nodes this module runs for the
+// printers of this server.
+type PrintersConfig struct {
+	// JoinCredentials has, by the identifier of a printer, the token the node
+	// of that printer sends when it joins this server. Only a server whose
+	// accept.verification is "jwt" reads it. The authority that signs the
+	// tokens of the network issues each one, for the Node ID of the printer
+	// and the Node Path of this server.
+	JoinCredentials map[string]string `json:"join_credentials"`
+}
+
+// token returns the join token of one printer, and "" when the settings hold
+// none.
+func (p *PrintersConfig) token(id string) string {
+	if p == nil {
+		return ""
+	}
+
+	return p.JoinCredentials[id]
 }
 
 // AcceptConfig says how this server accepts other servers and printers under
@@ -328,6 +355,13 @@ func (f FilesConfig) checkGrant(held map[fractal.Identifier]json.RawMessage) err
 // that runs the file extension must shadow both.
 const contentStores fractal.Pattern = fractalfiles.InterfaceName
 
+// printerStates and deviceFacts select what a server needs to print a shared file on a
+// printer below: which printers are there, and whether each is ready.
+const (
+	printerStates fractal.Pattern = "Printer1"
+	deviceFacts   fractal.Pattern = "Device1"
+)
+
 // ancestorShadow is the configuration of the copy of the state above. It
 // selects nothing when the file extension is off.
 func (c Config) ancestorShadow() shadow.Config {
@@ -406,6 +440,10 @@ func ParseConfig(data []byte) (Config, error) {
 	}
 
 	if err := held.checkFiles(); err != nil {
+		return Config{}, err
+	}
+
+	if err := held.checkPrinters(); err != nil {
 		return Config{}, err
 	}
 
@@ -508,14 +546,49 @@ func missingField(key string, cause error) error {
 		With(fault.StringParam(paramField, key)).Wrap(cause)
 }
 
+// checkPrinters refuses a join token written under a name that is no Node ID,
+// and an empty token. A printer's node is named by the identifier of the
+// printer, so no node would ever send such a token.
+func (c Config) checkPrinters() error {
+	if c.Printers == nil {
+		return nil
+	}
+
+	for id, token := range c.Printers.JoinCredentials {
+		err := fractal.NodeID(id).Validate()
+		if err == nil && token == "" {
+			err = ErrEmptyJoinToken
+		}
+
+		if err != nil {
+			return ConfigValueInvalid.New(fmt.Sprintf("the join token of the printer %q: %v", id, err)).
+				With(fault.StringParam(paramField, "printers.join_credentials")).Wrap(err)
+		}
+	}
+
+	return nil
+}
+
+// ownPrintersJoinsPerSecond is the join rate of a server with no accept
+// block. The rate limit holds back strangers on the network, and such a server
+// listens on the loopback address alone. The nodes of its own printers all
+// join when it starts, and the default rate would make a hundred of them take
+// half a minute.
+const ownPrintersJoinsPerSecond = 1000
+
 // Binding converts the settings into the configuration of the transport. It
 // leaves an empty setting at zero, and the transport applies its own default.
 // The one default it sets is the verification mode "tofu".
 func (c Config) Binding() (natsbind.Config, error) {
 	cfg := natsbind.Config{
-		NodeID:          fractal.NodeID(c.NodeID),
-		DataDir:         c.DataDir,
-		AcceptsChildren: c.Accept != nil,
+		NodeID:  fractal.NodeID(c.NodeID),
+		DataDir: c.DataDir,
+		// Every server accepts nodes below it, because the nodes of its own
+		// printers join it. With no accept block it accepts them on this
+		// machine alone.
+		AcceptsChildren: true,
+		LocalOnly:       c.Accept == nil,
+		Verification:    natsbind.ModeTOFU,
 		StreamMaxBytes:  c.StreamMaxBytes,
 		MaxPayload:      c.MaxPayload,
 	}
@@ -527,6 +600,10 @@ func (c Config) Binding() (natsbind.Config, error) {
 	if c.Join != nil {
 		cfg.ParentAddr = c.Join.Address
 		cfg.JoinCredential = fractal.JoinCredential(c.Join.Credential)
+	}
+
+	if c.Accept == nil {
+		cfg.JoinsPerSecond = ownPrintersJoinsPerSecond
 	}
 
 	if c.Accept != nil {
@@ -582,9 +659,10 @@ func (c Config) Binding() (natsbind.Config, error) {
 	}
 
 	// A node that browses the stores below it selects ContentStore1 on every
-	// node below.
+	// node below. It prints a shared file on a printer below, so it also
+	// keeps which printers are there and whether each is ready.
 	if c.Files != nil {
-		selection.Patterns = append(selection.Patterns, contentStores)
+		selection.Patterns = append(selection.Patterns, contentStores, printerStates, deviceFacts)
 	}
 
 	cfg.Shadow = shadow.Config{Selection: selection}

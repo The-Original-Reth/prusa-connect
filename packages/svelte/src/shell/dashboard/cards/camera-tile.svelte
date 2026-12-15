@@ -19,12 +19,12 @@
   import { describeFault, t } from '../../../i18n';
   import { dashboardContext } from '../context';
   import { cameraSettings } from './config';
-  import CameraPicture from '../../printer-cameras/camera-picture.svelte';
+  import CameraStage from '../../printer-cameras/camera-stage.svelte';
   import type { CardProps } from '../../../slots';
 
   let { config, title }: CardProps = $props();
 
-  const { cameras, printers } = dashboardContext();
+  const { cameras, printers, cameraWorkspace } = dashboardContext();
 
   const settings = $derived(cameraSettings(config));
   const camera = $derived(
@@ -76,18 +76,41 @@
       heading={t('dashboard.camera.gone')}
       description={t('dashboard.camera.goneNote')}
     />
-  {:else if !camera.serving}
-    <EmptyState
-      size="sm"
-      icon={CameraOffIcon}
-      heading={t('dashboard.camera.silent')}
-      description={t('dashboard.camera.silentNote')}
-    />
   {:else if feed !== undefined}
-    <CameraPicture
-      {...feed}
-      alt={t('dashboard.camera.frame', { name: fallback })}
-      class="min-h-0 w-full flex-1 rounded-sm"
-    />
+    <div
+      class="dashboard-camera-viewport min-h-0 w-full flex-1 overflow-hidden"
+    >
+      {#if cameraWorkspace}
+        {@render cameraWorkspace(feed)}
+      {:else}
+        <CameraStage
+          {...feed}
+          overview
+          alt={t('dashboard.camera.frame', { name: fallback })}
+          declared={undefined}
+          deviceId={camera.device_id}
+          writable={false}
+          busy={false}
+          onSave={() => undefined}
+        />
+      {/if}
+    </div>
   {/if}
 </TilePanel>
+
+<style>
+  .dashboard-camera-viewport > :global([data-camera-overview]) {
+    block-size: 100%;
+  }
+  .dashboard-camera-viewport
+    > :global([data-camera-overview] > [data-slot='aspect-ratio']) {
+    block-size: 100%;
+    aspect-ratio: auto;
+  }
+  .dashboard-camera-viewport
+    > :global([data-camera-overview] > [data-slot='aspect-ratio'] img),
+  .dashboard-camera-viewport
+    > :global([data-camera-overview] > [data-slot='aspect-ratio'] video) {
+    object-fit: cover;
+  }
+</style>

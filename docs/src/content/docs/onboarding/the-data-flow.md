@@ -86,7 +86,7 @@ table is `internal/connector/xbuddy/inbound.go:49`. A key that table does not
 carry is not emitted, because inventing a path in a driver would put a second
 copy of the state vocabulary there. A frame the dialect cannot read at all is
 dropped and counted (`Session.refuse`,
-`internal/connector/xbuddy/inbound.go:446`) rather than hung up on.
+`internal/connector/xbuddy/inbound.go:561`) rather than hung up on.
 
 **[4]** is the one place backpressure is decided, and it decides by asking
 whether the printer will say the thing again. Telemetry is a repeating snapshot,
@@ -246,13 +246,16 @@ meaning on the wire that nothing produces.
                                       internal/connector/xbuddy/session.go:414
      |    builds the frame, puts it on the queue, waits for the event that
      |    carries its id. A command offered while the printer is away waits
-     |    for it rather than failing: the caller's context bounds the wait
+     |    for it rather than failing: the caller's context bounds the wait.
+     |    START_PRINT is the exception: it is refused at once with
+     |    SESSION_ENDED while the printer is away
      v
  [6] Session.pump -> deliver
                                       internal/connector/xbuddy/session.go:651
      |    waitLink blocks until a connection is live, then writes. A write
      |    that fails means the frame never reached the printer, so the next
-     |    connection gets it
+     |    connection gets it. A START_PRINT goes only on the connection it
+     |    was asked on, so a failed write refuses it with SESSION_ENDED
      v
  [7] encodeFrame
                                           internal/connector/xbuddy/wire.go:53
@@ -339,7 +342,7 @@ The command path assumes a printer already exists. It arrives like this.
         the socket goes under the session and the read loop starts
 ```
 
-`register` (`internal/app/devices.go:997`) matters more than it looks. The
+`register` (`internal/app/devices.go:981`) matters more than it looks. The
 graph's first grant deliberately writes nothing on any printer, so a printer is
 invisible until whatever registered it says where it belongs. Without the `org`
 tuple, a printer that dialled in successfully would be visible to nobody.

@@ -51,6 +51,52 @@
 />
 
 <Story
+  name="Waiting For The Printer"
+  args={{
+    sends: source([
+      {
+        id: 'job:2',
+        deviceId: 'mk4',
+        printerName: 'MK4 #1',
+        name: 'benchy.bgcode',
+        step: 'waiting',
+        progress: null,
+        ...mine,
+      },
+      {
+        id: 'job:1',
+        deviceId: 'mk4',
+        printerName: 'MK4 #1',
+        name: 'cube.bgcode',
+        step: 'sending',
+        progress: null,
+        ...mine,
+        canCancel: false,
+      },
+    ]),
+  }}
+/>
+
+<!-- A file whose name the printer holds, while the person is asked. -->
+<Story
+  name="Waiting For An Answer"
+  args={{
+    sends: source([
+      {
+        id: 'job:3',
+        deviceId: 'mk4',
+        printerName: 'MK4 #1',
+        name: 'benchy.bgcode',
+        step: 'asking',
+        progress: null,
+        ...mine,
+        canCancel: false,
+      },
+    ]),
+  }}
+/>
+
+<Story
   name="Several Files"
   args={{
     sends: source([
@@ -181,6 +227,25 @@
         ...theirs,
         canCancel: true,
         stopping: true,
+      },
+    ]),
+  }}
+/>
+
+<!-- A long name keeps its start and its end, and the step narrows and wraps
+     beside it when the two do not fit side by side. -->
+<Story
+  name="Long File Name"
+  args={{
+    sends: source([
+      {
+        id: 'job:5',
+        deviceId: 'xl',
+        printerName: 'XL #2',
+        name: 'Bracket_Left_Reinforced_v4_FINAL.gcode',
+        step: 'sending',
+        progress: 0.01,
+        ...mine,
       },
     ]),
   }}

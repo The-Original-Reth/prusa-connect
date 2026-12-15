@@ -15,6 +15,7 @@ const detail: Detail = {
   spools: 0,
   assigned_spools: 0,
   remaining_g: 0,
+  free_g: 0,
   packages: [
     {
       uuid: 'p1',
@@ -68,7 +69,7 @@ describe('the spool draft', () => {
     expect(draft.body()).not.toHaveProperty('condition');
   });
 
-  it('asks for what is left without a net weight, and no more than the net', () => {
+  it('asks for what is left without a net weight, and takes more than the net', () => {
     const draft = chosen();
     expect(draft.valid).toBe(false);
     draft.remainingG = 400;
@@ -76,7 +77,10 @@ describe('the spool draft', () => {
     draft.choosePackage('p1');
     expect(draft.valid).toBe(true);
     expect(draft.body().remaining_weight_g).toBe(400);
-    draft.remainingG = 1001;
+    draft.remainingG = 1026;
+    expect(draft.valid).toBe(true);
+    expect(draft.body().remaining_weight_g).toBe(1026);
+    draft.remainingG = 100_001;
     expect(draft.valid).toBe(false);
   });
 

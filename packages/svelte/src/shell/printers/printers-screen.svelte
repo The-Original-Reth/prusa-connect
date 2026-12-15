@@ -1,15 +1,12 @@
 <!-- This screen lists the printers, however many this server holds. -->
 <script lang="ts">
   import ArchiveIcon from '@lucide/svelte/icons/archive';
-  import ArrowDownWideNarrowIcon from '@lucide/svelte/icons/arrow-down-wide-narrow';
-  import ArrowUpNarrowWideIcon from '@lucide/svelte/icons/arrow-up-narrow-wide';
   import InboxIcon from '@lucide/svelte/icons/inbox';
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import { untrack } from 'svelte';
 
   import {
-    homeShapeFor,
     PRINTER_STATE_LABEL_KEY,
     printerStateOf,
     tagKey,
@@ -26,22 +23,19 @@
     type ListField,
     ListingNoMatch,
     ListingSearch,
+    ListingSort,
     ListingState,
     ListingToolbar,
     PageHeader,
     Pager,
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
     Skeleton,
     Toggle,
     viewModes,
   } from '../../primitives';
   import FleetIssueSummary from './fleet-issue-summary.svelte';
-  import { browserStore, printerRowOf } from './presentation';
+  import { browserStore, inHeldOrder, printerRowOf } from './presentation';
   import PrinterCard from './printer-card.svelte';
+  import { packCameraRows } from './camera-order';
   import PrinterFrame from './printer-frame.svelte';
   import PrintersListing from './printers-listing.svelte';
   import type {
@@ -53,23 +47,27 @@
 
   let {
     listing,
+    thumbnailFor,
     printerCount,
     tags,
     cameras,
-    preference = 'all-printers',
+    retired: retiredPort,
     onAdd,
     actions,
     store = browserStore(),
     cardLine,
+    rowEnd,
     issues,
     nearby,
   }: PrintersScreenProps = $props();
 
   type SortField = FleetListingSource['sorts'][number]['field'];
+  let frameSort = $state<{ field: string; order: 'asc' | 'desc' }>({
+    field: 'camera',
+    order: 'asc',
+  });
 
-  const GRID = 'grid auto-rows-fr grid-cols-printers gap-6';
-
-  const FRAME_GRID = 'grid auto-rows-fr grid-cols-frames gap-6';
+  const GRID = 'grid auto-rows-fr gap-6 grid-cols-printers';
 
   const SEARCH_DEBOUNCE_MS = 250;
 
@@ -80,12 +78,14 @@
     { id: 'progress', label: t('printers.progress') },
     { id: 'nozzle', label: t('printers.nozzle') },
     { id: 'bed', label: t('printers.bed') },
+    { id: 'chamber', label: t('printers.chamber') },
     { id: 'material', label: t('printers.material') },
     { id: 'issue', label: t('printers.issue') },
     { id: 'actions', label: t('printers.actions'), required: true },
   ];
 
   const SORT_LABEL_KEY: Record<SortField, string> = {
+    camera: 'printers.sort.cameraFirst',
     urgency: 'printers.sort.urgency',
     name: 'printers.sort.name',
     model: 'printers.sort.model',
@@ -93,11 +93,6 @@
     last_seen: 'printers.sort.last_seen',
     id: 'printers.sort.id',
   };
-
-  const ORDER_LABEL_KEY = {
-    asc: 'printers.sort.asc',
-    desc: 'printers.sort.desc',
-  } as const;
 
   // The strip owns severity, so it has no facet here.
   const FACET_LABEL_KEY: Partial<
@@ -118,21 +113,41 @@
       write: (key, value) => store.write(key, value),
     },
     rows: () =>
-      listing.items.map((device) =>
-        printerRowOf(
+      listing.items.map((device) => {
+        const row = printerRowOf(
           device,
           issues && ((reason: string) => issues.entryOf(reason)),
-        ),
-      ),
+        );
+        const path = device.job?.path;
+        if (
+          row.jobName !== undefined &&
+          path &&
+          device.actions?.includes('operate') !== false
+        ) {
+          row.jobThumbnailUrl = thumbnailFor?.(device.id, path);
+        }
+        return row;
+      }),
     total: () => listing.total,
-    shape: () =>
-      homeShapeFor({ printerCount, preference }) === 'fleet' ? 'fleet' : 'hero',
   });
 
   // Keyed by the filter's query parameter. The tags are the host's, so they
   // are not held here.
   let selection = $state.raw<Record<string, string[]>>({});
-  let retired = $state(false);
+
+  // The card order as it stood when a card's menu opened. The server re-sorts
+  // as printers change state, and a card moving under the pointer would hand
+  // its open menu's click to another printer. The rows stay live; only their
+  // order waits until the menu shuts. A card that leaves the page takes its
+  // menu with it and never reports it shut, so its absence lets go too.
+  let held = $state.raw<{ id: string; order: readonly string[] }>();
+  const cardRows = $derived(
+    held !== undefined && listingState.page.some((row) => row.id === held?.id)
+      ? inHeldOrder(listingState.page, held.order)
+      : listingState.page,
+  );
+  let ownRetired = $state(false);
+  const retired = $derived(retiredPort?.shown ?? ownRetired);
   let typed = $state('');
   let search = $state('');
   let typing: ReturnType<typeof setTimeout> | undefined;
@@ -147,7 +162,10 @@
   // Before the first answer nothing is advertised and the listing checks the
   // field itself; after it, a remembered field the server dropped is not sent.
   const sort = $derived.by(() => {
-    const held = listingState.sort;
+    const held =
+      listingState.view.value === 'frames' && cameras !== undefined
+        ? frameSort
+        : listingState.sort;
     if (held === undefined) return undefined;
     const offered =
       listing.sorts.length === 0 ||
@@ -211,9 +229,8 @@
       listingState.facets.some((facet) => facet.selected.length > 0),
   );
 
-  // The host holds the chosen tags, and the hero shape draws no tag facet,
-  // so the tags are let go once here and never through a facet. The held
-  // selection also covers the severity strip and facets of another shape.
+  // The host holds the chosen tags, so they are let go once here and never
+  // through a facet. The held selection also covers the severity strip.
   const clearFilters = (): void => {
     selection = {};
     clearFacets(listingState.facets.filter((facet) => facet.id !== 'tag'));
@@ -226,7 +243,9 @@
   };
 
   const sortBy = (field: string, order: 'asc' | 'desc'): void => {
-    listingState.setSort(field, order);
+    if (listingState.view.value === 'frames' && cameras !== undefined)
+      frameSort = { field, order };
+    else listingState.setSort(field, order);
     listingState.setPage(0);
   };
 
@@ -280,6 +299,50 @@
   // picks one.
   const shownField = $derived(sort?.field ?? listing.sort);
   const shownOrder = $derived(sort?.order ?? listing.order ?? 'asc');
+  let frameColumns = $state(1);
+  // CSS dense placement changes visual order only; DOM order must match keyboard order.
+  const measureFrameColumns = (node: HTMLElement): (() => void) => {
+    const measure = (): void => {
+      frameColumns = Math.max(
+        1,
+        getComputedStyle(node).gridTemplateColumns.split(/\s+/).length,
+      );
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  };
+  const frameRows = $derived(
+    shownField === 'camera' && shownOrder === 'asc'
+      ? packCameraRows(
+          listingState.page,
+          frameColumns,
+          (row) =>
+            cameras?.feedsFor?.(row.id).length ??
+            (cameras?.feedFor(row.id) ? 1 : 0),
+        )
+      : listingState.page,
+  );
+
+  const sortChoices = $derived(
+    listing.sorts
+      .filter(
+        ({ field }) =>
+          field !== 'camera' || listingState.view.value === 'frames',
+      )
+      .map(({ field, default_order }) => ({
+        field,
+        label: t(SORT_LABEL_KEY[field]),
+        order: default_order,
+        ...(field === 'camera' && {
+          directionLabels: {
+            asc: t('printers.sort.cameraFirst'),
+            desc: t('printers.sort.cameraLast'),
+          },
+        }),
+      })),
+  );
 
   const shows = (field: PrinterFieldId): boolean =>
     listingState.fields.visible.includes(field);
@@ -289,9 +352,9 @@
   );
 </script>
 
-{#snippet addButton()}
+{#snippet addButton(compact = false)}
   <Button
-    size="md"
+    size={compact ? 'md' : 'lg'}
     onclick={() => {
       onAdd();
     }}
@@ -305,7 +368,8 @@
   <Toggle
     pressed={retired}
     onPressedChange={(next: boolean) => {
-      retired = next;
+      if (retiredPort === undefined) ownRetired = next;
+      else retiredPort.onChange(next);
       listingState.setPage(0);
     }}
   >
@@ -319,18 +383,24 @@
   <!-- Hidden rather than left out, so the toggle stays under the pointer
        that pressed it, and a second press cannot land on add instead. -->
   <div class={retired ? 'invisible' : undefined}>
-    {@render addButton()}
+    {@render addButton(true)}
   </div>
 {/snippet}
 
 {#snippet cards(layout: string)}
   <div class={layout}>
-    {#each listingState.page as row (row.id)}
+    {#each cardRows as row (row.id)}
       <PrinterCard
         {row}
         {shows}
+        onMenuOpenChange={(open: boolean) => {
+          held = open
+            ? { id: row.id, order: cardRows.map((one) => one.id) }
+            : undefined;
+        }}
         {...actions === undefined ? {} : { actions }}
         {...cardLine === undefined ? {} : { line: cardLine }}
+        {rowEnd}
       />
     {/each}
   </div>
@@ -359,167 +429,189 @@
 {#snippet beforeControls()}
   {@render issueStrip()}
 
-  {#if listing.sorts.length > 0}
-    <div class="flex items-center gap-1">
-      <Select
-        value={shownField ?? ''}
-        onValueChange={(field: string) => {
-          const offered = listing.sorts.find((one) => one.field === field);
-          if (offered !== undefined) sortBy(field, offered.default_order);
-        }}
-        items={listing.sorts.map((one) => ({
-          value: one.field,
-          label: t(SORT_LABEL_KEY[one.field]),
-        }))}
-      >
-        <SelectTrigger
-          size="sm"
-          aria-label={t('printers.sort.label')}
-          class="w-fit"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent aria-label={t('printers.sort.label')}>
-          {#each listing.sorts as one (one.field)}
-            <SelectItem value={one.field}>
-              {t(SORT_LABEL_KEY[one.field])}
-            </SelectItem>
-          {/each}
-        </SelectContent>
-      </Select>
-
-      {#if shownField !== undefined}
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={t(ORDER_LABEL_KEY[shownOrder])}
-          onclick={() => {
-            sortBy(shownField, shownOrder === 'asc' ? 'desc' : 'asc');
-          }}
-        >
-          {#if shownOrder === 'asc'}
-            <ArrowUpNarrowWideIcon aria-hidden="true" />
-          {:else}
-            <ArrowDownWideNarrowIcon aria-hidden="true" />
-          {/if}
-        </Button>
-      {/if}
-    </div>
+  {#if sortChoices.length > 0 && listingState.view.value !== 'table'}
+    <ListingSort
+      choices={sortChoices}
+      field={shownField}
+      order={shownOrder}
+      onSort={sortBy}
+    />
   {/if}
 {/snippet}
 
-<div class="flex flex-col gap-4">
+<div class="flex flex-col gap-6">
   <!-- An empty fleet offers the add act in its empty state, but the retired
        printers stay reachable. The retired list offers no add, because a
        printer added there would land in the other list, and its heading says
-       which list is on screen: the cards of both look alike. The header keeps
-       the height of the large add button, so the page does not move when the
-       fleet arrives. -->
+       which list is on screen: the cards of both look alike. -->
   <PageHeader
-    class="min-h-11"
     title={retired ? t('printers.retired.only') : t('printers.title')}
     actions={fleetIsEmpty ? retiredToggle : headerActions}
   />
 
-  {#if listing.loading && !listing.loaded}
-    <div role="status" aria-label={t('printers.loading')} class={GRID}>
-      {#each { length: 6 }, card (card)}
-        <Card>
-          <CardHeader>
-            <Skeleton class="h-4 w-40" />
-            <Skeleton class="h-3 w-20" />
-          </CardHeader>
-          <CardContent class="flex flex-col gap-4">
-            <Skeleton class="h-10 w-full" />
-            <Skeleton class="h-8 w-full" />
-          </CardContent>
-        </Card>
-      {/each}
-    </div>
-  {:else if listing.error !== undefined}
-    <Card>
-      <CardContent>
-        <EmptyState
-          icon={TriangleAlertIcon}
-          heading={t('printers.unreadable.heading')}
-          headingLevel="h2"
-          description={t('printers.unreadable.note')}
-        />
-      </CardContent>
-    </Card>
-  {:else if fleetIsEmpty}
-    <Card>
-      <CardContent>
-        <EmptyState
-          icon={InboxIcon}
-          heading={t('printers.empty.heading')}
-          headingLevel="h2"
-          description={t('printers.empty.note')}
-          action={addButton}
-        />
-      </CardContent>
-    </Card>
-  {:else}
-    {#if listingState.shape !== 'fleet'}
-      {@render issueStrip()}
-      {#if filtersActive}
+  <Card density="flush" radius="md">
+    <div
+      class="flex min-w-0 flex-col gap-section-inline p-panel-padding-mobile @lg/card:p-panel-padding @lg/card:pt-section-block"
+    >
+      {#if listing.loaded && listing.error === undefined && !fleetIsEmpty}
         <ListingToolbar
-          facets={[]}
+          search={searchFilter === undefined ? undefined : searchBox}
+          {beforeControls}
+          facets={listingState.facets}
+          fields={FIELDS}
+          fieldState={listingState.fields}
+          view={listingState.view}
           {filtersActive}
           onClearFilters={clearFilters}
         />
       {/if}
-    {:else}
-      <ListingToolbar
-        search={searchFilter === undefined ? undefined : searchBox}
-        {beforeControls}
-        facets={listingState.facets}
-        fields={FIELDS}
-        fieldState={listingState.fields}
-        view={listingState.view}
-        {filtersActive}
-        onClearFilters={clearFilters}
-      />
-    {/if}
-
-    {#if listing.total === 0}
-      <Card>
-        <CardContent>
-          {#if retired}
+      {#if listing.loading && !listing.loaded}
+        <div role="status" aria-label={t('printers.loading')} class={GRID}>
+          {#each { length: 6 }, card (card)}
+            <Card>
+              <CardHeader>
+                <Skeleton class="h-4 w-40" />
+                <Skeleton class="h-3 w-20" />
+              </CardHeader>
+              <CardContent class="flex flex-col gap-4">
+                <Skeleton class="h-10 w-full" />
+                <Skeleton class="h-8 w-full" />
+              </CardContent>
+            </Card>
+          {/each}
+        </div>
+      {:else if listing.error !== undefined}
+        <Card>
+          <CardContent>
+            <EmptyState
+              icon={TriangleAlertIcon}
+              heading={t('printers.unreadable.heading')}
+              headingLevel="h2"
+              description={t('printers.unreadable.note')}
+            />
+          </CardContent>
+        </Card>
+      {:else if fleetIsEmpty}
+        <Card>
+          <CardContent>
             <EmptyState
               icon={InboxIcon}
-              heading={t('printers.retired.empty.heading')}
+              heading={t('printers.empty.heading')}
               headingLevel="h2"
-              description={t('printers.retired.empty.note')}
+              description={t('printers.empty.note')}
+              action={addButton}
             />
-          {:else}
-            <ListingNoMatch
-              heading={t('printers.filtered.heading')}
-              headingLevel="h2"
-              description={t('printers.filtered.note')}
-              onClear={clearSearchAndFilters}
-            />
-          {/if}
-        </CardContent>
-      </Card>
-    {:else if listingState.shape === 'hero'}
-      {@render cards('flex flex-col gap-6')}
-    {:else if listingState.view.value === 'table'}
-      <PrintersListing rows={listingState.page} {shows} />
-    {:else if listingState.view.value === 'frames'}
-      <div class={FRAME_GRID}>
-        {#each listingState.page as row (row.id)}
-          <PrinterFrame {row} camera={cameras?.feedFor(row.id)} />
-        {/each}
-      </div>
-    {:else}
-      {@render cards(GRID)}
-    {/if}
+          </CardContent>
+        </Card>
+      {:else}
+        {#if listing.total === 0}
+          <Card>
+            <CardContent>
+              {#if retired}
+                <EmptyState
+                  icon={InboxIcon}
+                  heading={t('printers.retired.empty.heading')}
+                  headingLevel="h2"
+                  description={t('printers.retired.empty.note')}
+                />
+              {:else}
+                <ListingNoMatch
+                  heading={t('printers.filtered.heading')}
+                  headingLevel="h2"
+                  description={t('printers.filtered.note')}
+                  onClear={clearSearchAndFilters}
+                />
+              {/if}
+            </CardContent>
+          </Card>
+        {:else if listingState.view.value === 'table'}
+          <PrintersListing
+            rows={listingState.page}
+            {shows}
+            {rowEnd}
+            sortField={shownField}
+            sortOrder={shownOrder}
+            onSort={{
+              name: listing.sorts.some(({ field }) => field === 'name')
+                ? (order: 'asc' | 'desc') => sortBy('name', order)
+                : undefined,
+              state: listing.sorts.some(({ field }) => field === 'state')
+                ? (order: 'asc' | 'desc') => sortBy('state', order)
+                : undefined,
+            }}
+          />
+        {:else if listingState.view.value === 'frames'}
+          <div class="@container/frames">
+            <div
+              class="frame-grid grid grid-cols-frames gap-6"
+              {@attach measureFrameColumns}
+            >
+              {#each frameRows as row (row.id)}
+                {@const feeds = cameras?.feedsFor?.(row.id)}
+                <div
+                  class="frame-group grid min-w-0 grid-cols-subgrid"
+                  style:--camera-count={Math.max(1, feeds?.length ?? 1)}
+                >
+                  <PrinterFrame
+                    {row}
+                    cameras={feeds}
+                    workspace={cameras?.workspace}
+                    camera={feeds === undefined
+                      ? cameras?.feedFor(row.id)
+                      : undefined}
+                    {rowEnd}
+                  />
+                </div>
+              {/each}
+            </div>
+          </div>
+        {:else}
+          {@render cards(GRID)}
+        {/if}
 
-    {#if listingState.pager}
-      <Pager {...listingState.pager} total={listing.total} />
-    {/if}
-  {/if}
+        {#if listingState.pager}
+          <Pager {...listingState.pager} total={listing.total} />
+        {/if}
+      {/if}
+    </div>
+  </Card>
 
   {@render nearby?.()}
 </div>
+
+<style>
+  .frame-group :global([data-slot='printer-frame']) {
+    container-type: normal;
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-template-rows: 1fr auto auto;
+    column-gap: inherit;
+  }
+  .frame-group :global([data-slot='printer-frame'] > *) {
+    grid-column: 1 / -1;
+  }
+  .frame-group :global([data-slot='printer-frame-pictures']) {
+    grid-template-columns: subgrid;
+    gap: var(--spacing);
+  }
+  .frame-group
+    :global([data-slot='printer-frame-pictures'][data-camera-group]) {
+    gap: calc(var(--spacing) * 3);
+  }
+  .frame-group {
+    grid-column: span
+      min(
+        var(--camera-count),
+        max(
+          1,
+          round(
+            down,
+            (100cqi + var(--spacing) * 6) /
+              (var(--container-camera-frame) + var(--spacing) * 6),
+            1
+          )
+        )
+      );
+  }
+</style>

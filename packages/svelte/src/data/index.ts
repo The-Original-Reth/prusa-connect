@@ -50,6 +50,8 @@ export {
 } from './device-detail.svelte';
 export { DiscoveryVisibility } from './discovery-visibility.svelte';
 export { TimeServerSwitch } from './time-server.svelte';
+export { PrinterAddressStore } from './printer-address.svelte';
+export { AllowedOrigins } from './allowed-origins.svelte';
 export { DeviceFacts, FACTS_PAGE_LIMIT } from './device-facts.svelte';
 export {
   DeviceHistory,
@@ -114,6 +116,7 @@ export {
   MissingOperation,
   NETWORK_FAULT,
   OPERATION_MISSING_FAULT,
+  TOO_LARGE_FAULT,
   UNKNOWN_FAULT,
 } from './fault';
 export {
@@ -138,6 +141,7 @@ export {
   PORTAL_UNAVAILABLE_FAULT,
   REVOCATION_INCOMPLETE_FAULT,
   PortalPairing,
+  servedByPortal,
   VERIFY_MS,
   type PortalPairingAction,
   type PortalPairingOptions,
@@ -251,6 +255,14 @@ export {
   readSubjectGrants,
 } from './services/grants';
 export {
+  type AllowedOrigin,
+  type AllowedOriginsClient,
+} from './services/origins';
+export {
+  type PrinterAddressClient,
+  type PrinterAddressState,
+} from './services/printer-address';
+export {
   type DiscoveryClient,
   type NearbyPrinter,
   type TimeServerClient,
@@ -283,6 +295,7 @@ export {
 export {
   type Camera,
   type CameraPage,
+  type CameraRotation,
   type CamerasClient,
   declaredIntervalMs,
   type UrlBuilder,
@@ -358,11 +371,14 @@ export {
   type ServerStorage,
   type StorageClient,
   type StorageEntry,
+  STORAGE_FILE_NAME_TAKEN,
+  STORAGE_FOLDER_NAME_TAKEN,
   type StorageListing,
   type StoragePage,
   type StoredFile,
   thumbnailUrlOf,
   UPLOAD_LIMIT_BYTES,
+  UPLOAD_TOO_LARGE,
 } from './services/storage';
 export {
   type TelemetryClient,
@@ -375,6 +391,7 @@ export {
   type RunningTransferPage,
   type RunningTransfersClient,
   type SentFile,
+  fromStoredFile,
   TRANSFER_EVENTS,
   TRANSFER_DONE,
   TRANSFER_RUNNING,
@@ -414,6 +431,7 @@ export {
   createStorage,
   type FileDescription,
   type MoveResult,
+  type RemoveOutcome,
   Storage,
   type StorageMove,
   type TemporaryUpload,
@@ -430,9 +448,14 @@ export {
 export {
   createTransfers,
   Transfers,
+  type BrowserUpload,
   type LandedListener,
+  type SendHow,
   type PrintEnd,
+  type TakenName,
   type TransfersOptions,
+  type UploadEnd,
+  type UploadHow,
 } from './transfers.svelte';
 export {
   DashboardEditor,

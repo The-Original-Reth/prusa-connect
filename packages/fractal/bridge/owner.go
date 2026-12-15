@@ -64,7 +64,7 @@ func (o *owner) Desire(ctx context.Context, props fractal.Props) (fractal.Props,
 			return nil, err
 		}
 
-		result, err := o.bridge.command(ctx, o.device, mapped.Write.Verb, args)
+		result, err := o.bridge.command(ctx, "", o.device, mapped.Write.Verb, args)
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +185,7 @@ func (o *owner) Invoke(ctx context.Context, call fractalnode.Call) (json.RawMess
 		return nil, nil
 	}
 
-	result, err := o.bridge.command(ctx, o.device, mapped.Verb, args)
+	result, err := o.bridge.command(ctx, call.Caller, o.device, mapped.Verb, args)
 	if err != nil {
 		return nil, err
 	}
@@ -356,17 +356,18 @@ func letters(arg ArgMap, params []json.RawMessage) (text string, ok bool) {
 	return string(built), true
 }
 
-// command sends one command to one device through the host. When the host
-// refuses, it logs the host's error and returns a fractal.Error.
+// command sends one command to one device through the host, as the principal
+// of the node that sent the call. When the host refuses, it logs the host's
+// error and returns a fractal.Error.
 func (b *Bridge) command(
-	ctx context.Context, id, verb string, args map[string]string,
+	ctx context.Context, caller fractal.NodePath, id, verb string, args map[string]string,
 ) (deviceapi.Result, error) {
 	if _, held := b.device(id); !held {
 		return deviceapi.Result{}, answerWith(CodeDeviceGone)
 	}
 
 	result, err := b.fleet.Command(ctx, deviceapi.CommandParams{
-		Principal: b.principal(),
+		Principal: b.principal(caller),
 		ID:        id,
 		Verb:      verb,
 		Args:      args,

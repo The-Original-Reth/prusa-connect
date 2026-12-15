@@ -42,16 +42,19 @@
 </script>
 
 <div class="flex flex-col gap-3" data-part="visibility">
-  <p class="text-sm text-muted-foreground">
-    {t('app.settings.extensions.visibility.note')}
-  </p>
+  <!-- The note is about pages, so it shows only beside one. -->
+  {#if contributions.some((one) => one.kind === 'page')}
+    <p class="text-sm text-muted-foreground">
+      {t('app.settings.extensions.visibility.note')}
+    </p>
+  {/if}
   {#if locked !== undefined}
     <p class="text-sm" data-part="visibility-locked">{locked}</p>
   {/if}
   <ul class="flex flex-col gap-2">
     {#each contributions as one (one.key)}
       <li class="flex items-center justify-between gap-3">
-        <span class="flex flex-col">
+        <span class="flex min-w-0 flex-col break-all">
           <span class="text-sm">{one.title}</span>
           <span class="text-xs text-muted-foreground">
             {t(`app.settings.extensions.visibility.kind.${one.kind}`)}

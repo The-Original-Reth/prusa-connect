@@ -31,19 +31,19 @@ Every key has a working default, so a file with no `core:` block starts a server
 | key | type | default | required | what it does |
 |---|---|---|---|---|
 | <a id="key-core-diagnostics-enabled"></a>`core.diagnostics.enabled` | true or false | - | no | Serve the diagnostics bundle an org admin downloads from Settings. Off, `make build` leaves it out. The minimal build never carries it. With no sign-in, off unless true. |
-| <a id="key-core-diagnostics-send-url"></a>`core.diagnostics.send_url` | text | `https://beta.prusa3d.com` | no | The portal Settings sends the diagnostics bundle to. The browser uploads it, never the server. Empty hides Send to Prusa. |
+| <a id="key-core-diagnostics-send-url"></a>`core.diagnostics.send_url` | text | `https://beta.prusa3d.com` | no | The portal the browser sends the diagnostics bundle to. Empty hides Send to Prusa. The host is letters, digits, hyphens and dots, in punycode if not ASCII, compared in lowercase. |
 | <a id="key-core-overlay"></a>`core.overlay` | text | `config.d/resources.json` beside your file | no | The file where the resource API saves the resources it declares. The server never changes your configuration file. |
 | <a id="key-core-site"></a>`core.site` | text | `local` | no | This node's name in every event this server publishes. Give each node of a federation its own. |
 | <a id="key-core-memory-limit"></a>`core.memory_limit` | number | - | no | The soft memory limit of the Go runtime, in bytes. When it is not set, Go reads GOMEMLIMIT. The server logs the limit at start when it sets one. |
 | <a id="key-core-shutdown-timeout"></a>`core.shutdown_timeout` | duration | `15s` | no | How long a shutdown waits for open requests to end, and then how long it waits for the resources to stop. |
 | <a id="key-core-upgrade-enabled"></a>`core.upgrade.enabled` | true or false | `true` | no | Whether this server prepares upgrades, keeps backups and pairs with the Beta Portal. Keep it true under Docker and Kubernetes. |
-| <a id="key-core-upgrade-server"></a>`core.upgrade.server` | text | `https://beta.prusa3d.com` | no | The Beta Portal base URL used for device pairing, online release discovery and downloads. |
+| <a id="key-core-upgrade-server"></a>`core.upgrade.server` | text | `https://beta.prusa3d.com` | no | The Beta Portal base URL used for device pairing, and for release discovery and downloads while paired. |
 | <a id="key-core-upgrade-allow-unsigned"></a>`core.upgrade.allow_unsigned` | true or false | `false` | no | Whether an uploaded core release may omit its Ed25519 signature. Keep false outside local development. |
 | <a id="key-core-upgrade-trusted-keys"></a>`core.upgrade.trusted_keys` | list of text | empty | no | Additional Ed25519 public keys accepted for operator-built releases, each with an id and base64 key. |
 | <a id="key-core-upgrade-backup-retention"></a>`core.upgrade.backup_retention` | number | `5` | no | How many completed core backups remain after a new backup is published. |
 | <a id="key-core-upgrade-postgres-backup"></a>`core.upgrade.postgres_backup` | text | `external` | no | How PostgreSQL is protected before an upgrade: pg_dump, external or none. |
 | <a id="key-core-upgrade-rehearsal-dsn"></a>`core.upgrade.rehearsal_dsn` | text | - | no | An optional PostgreSQL clone used for migration rehearsal instead of rolling back a transaction on the live server. |
 | <a id="key-core-upgrade-trial-timeout"></a>`core.upgrade.trial_timeout` | duration | `1m` | no | How long the upgraded child process may take to satisfy its readiness gate. |
-| <a id="key-core-upgrade-release-repository"></a>`core.upgrade.release_repository` | text | - | no | A legacy GitHub owner and repository used instead of core.upgrade.server when explicitly configured. |
+| <a id="key-core-upgrade-release-repository"></a>`core.upgrade.release_repository` | text | - | no | A GitHub owner and repository this server takes releases from, even while paired with the Beta Portal. Empty: a paired server reads core.upgrade.server and any other server reads prusa3d/prusa-connect. |
 
 <!-- end generated -->

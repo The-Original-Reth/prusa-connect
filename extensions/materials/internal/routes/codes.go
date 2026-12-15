@@ -102,11 +102,30 @@ var (
 		Title:  "the module already holds as many spools as it may",
 	}
 
-	// ImportRunning reports a download asked for while one is running.
+	// ImportRunning reports a download or an upload asked for while an import runs.
 	ImportRunning = Code{
 		Name:   "materials/IMPORT_RUNNING",
 		Status: http.StatusConflict,
-		Title:  "the catalogue is already being downloaded",
+		Title:  "a catalogue import is already running",
+	}
+
+	// CatalogueManaged reports a download or an upload while the operator's
+	// config names the catalogue file. The module imports that file at each
+	// start, so a catalogue loaded another way would be replaced unseen.
+	CatalogueManaged = Code{
+		Name:   "materials/CATALOGUE_MANAGED",
+		Status: http.StatusConflict,
+		Title:  "the catalogue is set by the server's config",
+	}
+
+	// UploadNotApproved reports an upload to an instance whose config leaves
+	// the staged upload route out of service.staged_routes. The host then
+	// sends the body inline, capped at 1 MiB, so no catalogue arrives as the
+	// file the import reads.
+	UploadNotApproved = Code{
+		Name:   "materials/UPLOAD_NOT_APPROVED",
+		Status: http.StatusConflict,
+		Title:  "the server's config does not grant catalogue uploads",
 	}
 
 	// Busy reports a write SQLite refused because another write, such as a
@@ -205,10 +224,29 @@ var (
 // a line there fails the build.
 func Codes() []Code {
 	held := []Code{
-		InvalidQuery, NotFound, MaterialInvalid, MaterialInUse, SpoolInvalid, ShelfFull, LocationInvalid, LocationTaken,
+		InvalidQuery,
+		NotFound,
+		MaterialInvalid,
+		MaterialInUse,
+		SpoolInvalid,
+		ShelfFull,
+		LocationInvalid,
+		LocationTaken,
 		LocationsFull,
-		ImportRunning, Busy, NoPrincipal, StoreFailed, NotOperator, AccessUnknown, ToolRefused, SpoolOnAnotherTool,
-		SpoolAssigned, SpoolArchived, NotReported, MergeRefused,
+		ImportRunning,
+		CatalogueManaged,
+		UploadNotApproved,
+		Busy,
+		NoPrincipal,
+		StoreFailed,
+		NotOperator,
+		AccessUnknown,
+		ToolRefused,
+		SpoolOnAnotherTool,
+		SpoolAssigned,
+		SpoolArchived,
+		NotReported,
+		MergeRefused,
 	}
 
 	sort.Slice(held, func(a, b int) bool { return held[a].Name < held[b].Name })

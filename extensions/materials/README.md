@@ -28,9 +28,21 @@ own (SQLite or Postgres, the operator's choice at install).
   one on a tool cannot be archived. Unticking Archived brings it back and
   clears the reason and note. A printer that reads its NFC tag brings it back
   too.
-- **Upload ZIP** (loading the catalogue from a file) comes with a later Core.
-  A module request body is capped at 1 MiB today, and a catalogue ZIP does not
-  fit. Until then the module downloads it itself.
+- **Upload ZIP.** On a server with no internet, a person downloads the
+  catalogue ZIP on a computer that has internet. They upload it from the
+  Catalogue tab, or send it as the body of `POST /catalogue/upload`.
+  The host writes the body to the data directory, up to the limit the
+  operator approved for the route (64 MiB asked), and the module imports it
+  from there. The install and every update grant the route. An instance
+  whose config leaves it out of `service.staged_routes` refuses an upload
+  with `materials/UPLOAD_NOT_APPROVED`.
+- **A catalogue file in the config.** `catalogue_path` names a catalogue ZIP
+  on the server's disk. The module imports it each time it starts, and a
+  catalogue that has not changed is skipped. To update, replace the file and
+  restart the module. While `catalogue_path` is set, the download and the
+  upload are refused with `materials/CATALOGUE_MANAGED`, because the next
+  start would replace what they loaded. In Kubernetes, a ConfigMap holds at
+  most 1 MiB and the ZIP is larger, so use the upload or a mounted volume.
 
 Its namespace is `com.github.aux.prusa3d.materials`, derived by the host from the repository
 address `github.com/prusa3d/materials`. You never write the namespace: every address the module
@@ -123,6 +135,7 @@ arrives. A key the manifest does not name is refused before the process starts.
 | `max_spools` | int | `2000` | How many spools the module holds before it refuses to add another. |
 | `catalogue_url` | string | `https://github.com/OpenPrintTag/openprinttag-database/archive/refs/heads/main.zip` | The https address the OpenPrintTag catalogue ZIP is downloaded from. |
 | `catalogue_ca` | string | `` | A PEM file the catalogue download trusts beside the system roots. |
+| `catalogue_path` | string | `` | A catalogue ZIP on this server's disk, imported each time the module starts. |
 
 ```yaml
 resources:
@@ -142,7 +155,11 @@ of its own, so the run needs no network.
 - Search folds case for ASCII letters only on SQLite, whose `lower()` knows no
   more. `Prusament PLA` matches `prusament pla`, and `Šedá` matches `Šedá`,
   but `Ž` does not match `ž`. Postgres folds the whole alphabet.
-- Every request and response body is at most 1 MiB, and a list answers at most
+- A search matches its first 10 distinct words. A word past the tenth is left
+  out without an error, and a word said again counts once.
+- Every request and response body is at most 1 MiB. The exception is the
+  body of `POST /catalogue/upload`, which the host writes to disk up to the
+  limit the operator approved. A list answers at most
   100 rows, as does a material's spools. Adding spools answers their ids, not
   the spools. A text a person writes is at most 200 bytes, notes 2000, with
   no control character but a tab or a line break.
@@ -181,17 +198,16 @@ printers inside the limit. A permission taken away therefore takes up to 30 seco
 
 ## Materials on printers
 
-Each printer's page has a Tools tab. A printer with one tool gets the Extruder
-view. It shows the material's circle, name and brand, the spool with what is
-left of it, the Tool settings the printer reports (read-only) and the
-material's details. A printer with several tools gets a tile per tool, and an
-MMU a group of slot tiles under one header. The module follows the printers
-through the host, so the tab shows what a printer reports and what a person
-assigned.
+Each printer's page has a Tools tab. It has a tile per tool, and an MMU's slots
+as tiles under one header. A tile shows the nozzle, the material's colour
+circle, name and brand, and the spool with what is left of it. The module
+follows the printers through the host, so the tab shows what a printer reports
+and what a person assigned.
 
-A person who may operate the printer assigns a material or a spool to a tool,
-or changes it. On a connected printer a print head offers Unload, which sends
-the printer the same command as the Controls tab. The printer unloads its
+A person who may operate the printer assigns or changes the material or spool of
+a tool in one picker. The header chip and the Tools table open the same one. On a
+connected printer a print head offers Unload, which sends the printer the same
+command as the Controls tab. The printer unloads its
 active tool, so only that tool's tile offers it. An MMU has one Unload
 filament for its head. A slot, and any tool of a printer that is not
 connected, offers Unassign instead. The module applies these rules:
@@ -201,28 +217,99 @@ connected, offers Unassign instead. The module applies these rules:
   tool that does not report its material accepts the change.
 - A printer in a state the rules do not trust, such as ATTENTION, refuses it.
 - A tool that reports a loaded material accepts only a material that matches.
+  A name that is no known type, such as a custom filament name, accepts any
+  material, and the material stays when the printer reports the name again.
+  Another custom name puts the printer's material on the tool, because the
+  filament changed while the module did not see the tool empty.
 - A tool that reports itself empty refuses an assignment.
-- A tool whose spool the printer read off an NFC tag refuses an assignment.
-  A person may still unassign it.
-- An offline printer accepts a change, because its report may be old.
+- A tool that read an NFC tag that no spool in stock carries accepts a
+  material or a spool by the rule above, as cloud Connect does. It stays on
+  the tool while the printer reports the same tag with the same values.
+- A tool that read the NFC tag of a spool in stock refuses any other spool
+  or material with `nfc`, because the tag names that spool. A person may
+  still unassign it.
+- An offline printer accepts a change, because its report may be old. A
+  tool whose last report named the tag of a spool in stock still refuses
+  with `nfc`, and the next report would put that spool back anyway.
 
 `GET /printers/{device}/tools` says why a change would be refused, and the
 tab shows that reason behind an info mark beside the disabled buttons.
+
+Materials follows each load from its start on hosts that send
+`device.state.changed` events. If the tool reports its material, the
+operator can pick a material or spool while the printer is busy. The picker
+sends it to `PUT /printers/{device}/tools/{tool}` with `after_load`, the
+`load_id` of the tool. Materials keeps the choice in memory and answers 202.
+When the printer returns to standby, STOPPED included, Materials assigns the
+choice by the rules above, as the person who picked it. Their right to operate
+the printer was checked when they picked it, and is not checked again then.
+
+- The tool must have reported itself empty at some point of the load. A
+  load into an empty tool starts empty, and a filament change empties the
+  tool after the unload. A change cancelled before the unload ends with the
+  old filament in, so it discards the choice with `not-loaded`. An MMU slot
+  is exempt, since a load to the nozzle does not change the slot's filament.
+  `not-loaded` means Materials did not see the tool empty. That can also
+  happen when Materials misses a short empty report, because it reads only
+  the newest telemetry of each event window.
+- A choice the rules refuse then is discarded with their reason, such as
+  `reported-loaded` for a tool that reports another material.
+- A spool that went on another tool, was archived, or a material or spool
+  that was deleted meanwhile, discards the choice with
+  `spool-on-another-tool`, `spool-archived` or `not-found`.
+- A tool whose spool the printer read off an NFC tag keeps that spool. The
+  choice counts as assigned when it names that spool or its material.
+- A load that ends any other way than in standby discards the choice with
+  `load-interrupted`. The printer disconnected, started to print, started
+  another load, or stopped reporting the tool.
+- A write that fails for another reason is tried again in the next few
+  event windows, then discarded with no reason, and the failure is logged.
+- An assign a person makes on the tool after the load, before Materials
+  writes the choice, replaces the choice.
+- A `PUT` with `after_load` for a load that already finished is checked at
+  once, by the same rules, `not-loaded` included. The picker and the
+  material page send a pick made after the load finished as a normal
+  assign, without `after_load`.
+
+`GET /printers/{device}/tools` shows the choice as `pending`, with its
+`state`: `waiting`, `assigned` or `discarded`, and the `reason` of a
+discarded one. An assigned choice stays until the next load. So the picker
+can close and the page can reload while the printer loads, and the tool's
+tile shows the choice too. `DELETE /printers/{device}/tools/{tool}/pending`
+cancels a choice that waits, and clears one that was discarded. A cancel
+sent in the moment the load ends can come too late for the write. It still
+answers 204, and the tool then shows the spool as assigned. A restart of
+the module, or a gap in the event stream, forgets every choice.
 
 A spool the printer read off an NFC tag shows an NFC mark. Its tile has Add to
 Materials, which creates a spool with the tag's UUID and the source `printer`.
 A tag that a spool already carries adds nothing. A manual spool of the same
 material can be merged into it. The printer's spool keeps its UUID and takes
 the location and the notes of the other spool where it has none. A spool on a
-tool cannot be deleted or ticked until it is unassigned. Its notes and its
-location still change, but not its weight or its archive: the printer counts
-its weight down.
+tool cannot be deleted, archived or ticked until it is unassigned. Its notes,
+its location and its weight still change. The printer counts its weight down
+from the weight a person types.
+
+The spool's full weight comes from the tag: its actual weight, else the nominal
+weight of its package. A core reports the nominal weight from the release after
+0.1.0. A tag that carries neither takes the nominal weight of the catalogue
+package the tag names. With none of these, the weight is unknown, and the
+tile, the spool's row and the spool picker say so instead of 0 g. A person
+types the weight left, and the spool's full weight is then that weight and the
+grams the printer counted used. A spool added at 0 g before its printer
+reported a weight takes that weight when the printer next reports its tag.
 
 A printer can leave the host, or lose a tool, while the module is not following
 it. Its spools then stay on a tool that is gone, and so does a deleted
 printer's assignment. The row of a spool on a tool that is gone also has
 Unassign. For a printer the host no longer lists, write access to Materials is
 enough. A printer the host still lists needs a person who may operate it.
+
+The row of a spool on a tool that is still there offers what the Tools tab
+offers on that tool, by the same rules. Unload is on the print head a connected
+printer would unload. Unassign is on a slot, or on any tool of a printer that
+is not connected. A refused one is disabled, with the reason behind an info
+mark, such as while the printer prints or is paused.
 
 The Tools tab and a material's page follow the module's own `tool`
 and `spool` events on the host's event stream. A spool's weight drops as it
@@ -244,6 +331,7 @@ per tool is not counted.
 | `PUT /printers/{device}/tools/{tool}` | assign a material or a spool to a tool |
 | `DELETE /printers/{device}/tools/{tool}` | unassign a tool |
 | `POST /printers/{device}/tools/{tool}/spool` | add the spool the printer read off its NFC tag |
+| `DELETE /printers/{device}/tools/{tool}/pending` | cancel a material or spool picked during a load |
 | `POST /spools/{id}/merge` | merge a manual spool into the spool a printer read |
 
 ## For other extensions
@@ -363,7 +451,7 @@ prusa-connect-generate-client-sdk -module \
 ```
 
 The bundle imports `bind` from that package and calls
-`bind(host.client).listMaterials()`. There is no `fetch` and no token in a
+`bind(host.client, host.namespace).listMaterials()`. There is no `fetch` and no token in a
 module's browser half: the credential is the session the person already has.
 
 ## Troubleshooting

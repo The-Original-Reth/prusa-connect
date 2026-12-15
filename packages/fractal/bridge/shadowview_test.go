@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/prusa3d/fractal-link/bridge"
@@ -96,5 +97,45 @@ func TestACopyThatIsNotThereReadsAsEmpty(t *testing.T) {
 
 	if counted := view.Count(); counted.Interfaces != 0 {
 		t.Errorf("a ShadowView with a nil store counts %+v, want zero", counted)
+	}
+}
+
+// TestAServerOnTheWayIsListedWithItsPrinters: a printer is a node under its
+// server, and a server reports no interface of a printer. The list of nodes
+// still names each server between this one and a printer, because the reports
+// of the printer came through it. Such a server is connected while a node
+// under it is.
+func TestAServerOnTheWayIsListedWithItsPrinters(t *testing.T) {
+	t.Parallel()
+
+	store, err := shadow.New(shadow.Config{Selection: shadow.Selection{Patterns: []fractal.Pattern{"*"}}})
+	if err != nil {
+		t.Fatalf("build the shadow: %v", err)
+	}
+
+	for _, node := range []fractal.NodePath{"hq/brno/workshop/p1", "hq/brno/p2", "hq/garage/p3"} {
+		result := store.ApplyREP(fractal.REP{
+			Version: fractal.Version, Sender: node, Interface: "Printer1", Instance: "1",
+			Timestamp: fractal.TimestampOf(at()), Props: fractal.Props{"state": json.RawMessage(`"READY"`)},
+		})
+		if result.Outcome != shadow.OutcomeApplied {
+			t.Fatalf("the shadow did not apply the report of %s: %s", node, result.Outcome)
+		}
+	}
+
+	store.MarkStale("hq/garage")
+
+	got := bridge.NewShadowView(store).Nodes("hq")
+	want := []bridge.ShadowNode{
+		{Path: "hq/brno", Connected: true},
+		{Path: "hq/brno/p2", Connected: true, Interfaces: 1},
+		{Path: "hq/brno/workshop", Connected: true},
+		{Path: "hq/brno/workshop/p1", Connected: true, Interfaces: 1},
+		{Path: "hq/garage"},
+		{Path: "hq/garage/p3", Interfaces: 1, Stale: 1},
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the nodes below hq are\n%+v\nwant\n%+v", got, want)
 	}
 }

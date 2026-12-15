@@ -57,6 +57,17 @@ describe('Tooltip', () => {
     );
   });
 
+  // floating-ui places the wrapper with a transform, which opens a stacking
+  // context of its own. The surface's z-index counts only inside it, so the
+  // wrapper is what an open popover (z-index 50 on its wrapper) is compared to.
+  it('draws above an open popover', async () => {
+    await render(TooltipProbe, { props: { open: true } });
+
+    await expect.poll(surface).not.toBe(null);
+    const wrapper = surface()!.parentElement!;
+    expect(Number(getComputedStyle(wrapper).zIndex)).toBeGreaterThan(50);
+  });
+
   it('scales the surface from the corner the anchor put it on', async () => {
     await render(TooltipProbe, { props: { open: true } });
 

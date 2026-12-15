@@ -163,6 +163,8 @@ export {
   ZAxisIcon,
 } from './control-icon';
 export {
+  CONTROL_FILL,
+  CONTROL_RING,
   CONTROL_SIZES,
   CONTROL_TRIGGER,
   type ControlSize,
@@ -324,6 +326,11 @@ export {
   ListingSearchSummary,
   type ListingSearchSummaryProps,
 } from './listing-search';
+export {
+  ListingSort,
+  type ListingSortChoice,
+  type ListingSortProps,
+} from './listing-sort';
 export { ListingSkeleton, type ListingSkeletonProps } from './listing-skeleton';
 export {
   type FacetDimension,
@@ -337,6 +344,12 @@ export {
   type ListingToolbarProps,
 } from './listing-toolbar';
 export { Logo, type LogoLines, type LogoProps, type LogoSize } from './logo';
+export {
+  ConnectLogo,
+  type ConnectLogoProps,
+  type ConnectLogoShape,
+  type ConnectLogoSize,
+} from './connect-logo';
 export {
   MaterialSwatch,
   type MaterialSwatchProps,
@@ -484,7 +497,7 @@ export {
   type SheetTriggerProps,
 } from './sheet';
 export { Skeleton, type SkeletonProps } from './skeleton';
-export { Slider, type SliderProps } from './slider';
+export { Slider, type SliderProps, type SliderTone } from './slider';
 export { SliderField, type SliderFieldProps } from './slider-field';
 export { toast, Toaster, type ToasterProps } from './sonner';
 export {
@@ -520,6 +533,7 @@ export {
 } from './swatch-picker';
 export { Switch, type SwitchProps, type SwitchSize } from './switch';
 export {
+  SORT_DIRECTION,
   SortableTableHead,
   type SortableTableHeadProps,
   Table,
@@ -572,6 +586,7 @@ export {
   Toggle,
   type ToggleProps,
   type ToggleSize,
+  type ToggleTone,
   type ToggleVariant,
 } from './toggle';
 export {
@@ -615,3 +630,5 @@ export {
   viewPreferences,
   type ViewPreferencesOptions,
 } from './view-preferences';
+
+export { PasswordInput, type PasswordInputProps } from './password-input';

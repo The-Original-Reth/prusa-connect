@@ -19,8 +19,14 @@ lists the underlying files.
 
 ## Online updates and the Beta Portal
 
-Online updates come from the Beta Portal, Prusa's beta programme for new
-features and experimental builds. The server pairs with it first. On Settings →
+Online updates come from the public releases of
+[prusa3d/prusa-connect](https://github.com/prusa3d/prusa-connect/releases) on
+GitHub. A server on a stable version is offered stable releases only. A server
+on a prerelease, such as `1.2.0-beta.3`, is offered every newer release.
+
+A server paired with the Beta Portal takes its updates from the portal
+instead. The Beta Portal is Prusa's beta programme for new features and
+experimental builds. On Settings →
 Server → **Updates**, start the pairing and open the portal with the code.
 Confirm the code with your tester account, and the pairing finishes. The server
 then holds a token bound to its own key, and the browser never sees either. Both
@@ -36,8 +42,9 @@ all use the same file.
 While the page is open, the server asks the portal once a minute whether the
 pairing still works. A pairing removed in the portal shows as revoked, and
 you pair again. When the team suspends your access to the product, the
-pairing stays and the page says so. Updates work again once the team
-restores the access.
+pairing stays and the page says so. Until the team restores the access, the
+server takes its updates from the public GitHub releases, as a server that
+is not paired does.
 
 | what | a folder install | the systemd service |
 |---|---|---|
@@ -91,7 +98,9 @@ The manual download-and-replace procedure below remains the recovery path when
 the web application is unavailable:
 
 1. Stop the server with Ctrl+C.
-2. Run `prusa-connect backup create`.
+2. Run `prusa-connect backup create`. If the server keeps its data in
+   PostgreSQL, read
+   [Back up a PostgreSQL database](#back-up-a-postgresql-database) first.
 3. Download and verify the new binary as
    [Install from a release](./install-from-a-release.md#check-the-download)
    shows.
@@ -106,6 +115,30 @@ prusa-connect 0.1.0
 
 `--version` prints the version of the file you put there. The first line of
 the log and `GET /api/v1/health` name the same version once the server runs.
+
+## Back up a PostgreSQL database
+
+`prusa-connect backup create` reads `core.upgrade.postgres_backup` to decide
+what to do with a PostgreSQL database, the same way `backup restore` and the
+upgrade from the web application do:
+
+- `pg_dump` puts a dump of the database in the backup. The `pg_dump` and
+  `psql` programs must be on the `PATH` of the command.
+- `external` is the default. It means that you back up the database yourself,
+  so the backup holds no copy of it.
+- `none` means that the database has no backup at all.
+
+With `external` or `none`, the command stops with the error `PostgreSQL backup
+responsibility is not acknowledged`. Dump the database with your own tools
+first, then confirm it with `-acknowledge-external-postgres`:
+
+```text
+$ prusa-connect backup create -acknowledge-external-postgres
+```
+
+The `-postgres` flag sets the mode for one run and wins over the
+configuration file. `prusa-connect backup create -postgres pg_dump` puts a
+dump in the backup while the file still says `external`.
 
 ## Carry an update offline
 

@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -296,6 +298,10 @@ type process struct {
 	addr   string
 	cancel context.CancelFunc
 	done   chan error
+	// origin is the scheme the API is served over, http:// when empty, and
+	// client the client that trusts it, http.DefaultClient when nil.
+	origin string
+	client *http.Client
 	once   sync.Once
 	err    error
 }
@@ -304,6 +310,7 @@ type process struct {
 type answer struct {
 	status int
 	body   string
+	header http.Header
 }
 
 func start(t *testing.T, dir, content string) *process {
@@ -359,6 +366,12 @@ func launchWith(t *testing.T, dir string, stderr io.Writer) *process {
 // test is about a start that finds the port held.
 func launchOptions(t *testing.T, options Options) *process {
 	t.Helper()
+
+	// A test reads its samples back within settle, so they are written on every
+	// flush, as the facts are, and not after the long delay a deployment uses.
+	if options.historySampleDelay == 0 {
+		options.historySampleDelay = time.Nanosecond
+	}
 
 	addr := options.APIAddr
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
@@ -506,6 +519,32 @@ func (p *process) instanceState(t *testing.T, path string) string {
 	return instance.Status.State
 }
 
+// instanceStarted reads which construction of an instance has started: the
+// generation its Started condition was written from. A restart builds the
+// instance again, so the number grows. The state alone cannot tell the two
+// constructions apart, because the restart route answers before the
+// supervision loop takes the signal, and the construction about to stop still
+// reads ready until then.
+func (p *process) instanceStarted(t *testing.T, path string) int64 {
+	t.Helper()
+
+	read := p.get(t, "/api/v1/resources/"+path)
+	if read.status != http.StatusOK {
+		return 0
+	}
+
+	var instance httpapi.ResourceInstance
+	require.NoError(t, json.Unmarshal([]byte(read.body), &instance))
+
+	for _, held := range instance.Status.Conditions {
+		if held.Type == condition.TypeStarted.String() && held.Status == condition.StatusTrue.String() {
+			return held.ObservedGeneration
+		}
+	}
+
+	return 0
+}
+
 func (p *process) call(t *testing.T, method, path, body string) answer {
 	t.Helper()
 
@@ -523,7 +562,7 @@ func (p *process) try(t *testing.T, method, path, body string) *answer {
 		reader = strings.NewReader(body)
 	}
 
-	request, err := http.NewRequestWithContext(t.Context(), method, "http://"+p.addr+path, reader)
+	request, err := http.NewRequestWithContext(t.Context(), method, p.url(path), reader)
 	require.NoError(t, err)
 
 	if body != "" {
@@ -531,7 +570,7 @@ func (p *process) try(t *testing.T, method, path, body string) *answer {
 		request.Header.Set("If-None-Match", "*")
 	}
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := p.do(request)
 	if err != nil {
 		return nil
 	}
@@ -541,7 +580,27 @@ func (p *process) try(t *testing.T, method, path, body string) *answer {
 	read, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 
-	return &answer{status: response.StatusCode, body: string(read)}
+	return &answer{status: response.StatusCode, body: string(read), header: response.Header}
+}
+
+// url is path on the core, over the scheme the API is served over.
+func (p *process) url(path string) string {
+	origin := p.origin
+	if origin == "" {
+		origin = "http://"
+	}
+
+	return origin + p.addr + path
+}
+
+// do sends request with the client that trusts the core.
+func (p *process) do(request *http.Request) (*http.Response, error) {
+	client := p.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+
+	return client.Do(request) //nolint:wrapcheck // the client's own error is what the test reads.
 }
 
 // handedOut holds every address freeAddr has returned in this process. The
@@ -599,4 +658,25 @@ func yes(value bool) string {
 	}
 
 	return "false"
+}
+
+// The admin commands tell a person to pass -config the path the starting line
+// logs as config=. A relative path there is useless from another folder, so the
+// line names the absolute one whatever -config the server was given.
+func TestTheStartingLineNamesTheConfigurationByItsAbsolutePath(t *testing.T) {
+	t.Parallel()
+
+	var recorded bytes.Buffer
+
+	logger := slog.New(slog.NewJSONHandler(&recorded, nil))
+	logStarting(t.Context(), logger, "", filepath.Join("config", "config.yaml"), "")
+
+	var line struct {
+		Config string `json:"config"`
+	}
+	require.NoError(t, json.Unmarshal(recorded.Bytes(), &line))
+
+	folder, err := os.Getwd()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(folder, "config", "config.yaml"), line.Config)
 }

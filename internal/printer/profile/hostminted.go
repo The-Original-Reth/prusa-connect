@@ -22,6 +22,39 @@ const (
 const nozzleTemperatureVerb connectorapi.Capability = "core.command.set_nozzle_temperature"
 const toolArgument = "tool"
 
+// The filament verbs' head and slot. The shipping matrix declares load with a
+// name alone and unload with nothing, so a tool changer could load only its
+// active head and an MMU nothing at all: with an MMU on, the firmware ignores
+// an M701 that names no slot.
+const (
+	loadFilamentVerb   connectorapi.Capability = "core.command.load_filament"
+	unloadFilamentVerb connectorapi.Capability = "core.command.unload_filament"
+	slotArgument                               = "slot"
+)
+
+// The filament change and the colour a load or a change gives the filament.
+// The shipping matrix has neither: Prusa Connect has no change verb and sends
+// no colour. Every firmware this host supports reads both (M1600, and O on
+// M701 and M1600). The change takes the filament name a load takes.
+//
+// A change is on every model, an MMU model too: an MMU is switched on and off
+// at the printer, and an MK4S without one changes filament like any other.
+// While the MMU is on the driver refuses the change, because M1600 has no
+// slot, and the web app offers the slot's load and unload instead.
+const changeFilamentVerb connectorapi.Capability = "core.command.change_filament"
+
+const (
+	filamentArgument = "filament"
+	colorArgument    = "color"
+)
+
+// mmuModels are the models whose firmware drives an MMU, the builds with
+// HAS_MMU2 in ProjectOptions.cmake of Prusa-Firmware-Buddy: the MK4 build,
+// which the MK3.9 shares, the MK3.5 build, and the CORE One and CORE One L.
+//
+//nolint:gochecknoglobals // a fixed list, read-only.
+var mmuModels = []string{"CoreOne", "CoreOneL", "MK3.5", "MK3.5S", "MK3.9", "MK3.9S", "MK4", "MK4S"}
+
 // fileUploadFeature is the generic capability a host asks about when it wants to
 // know whether a printer can be sent a file. The shipping matrix has no row for
 // it: it names each dialect's own transfer commands instead, and this is the key
@@ -30,7 +63,8 @@ const fileUploadFeature = connectorapi.VerbFileUpload
 
 // HostMinted is the descriptor keys the generated profile of model carries that
 // the shipping firmware matrix has no row for. Most are on every model; the
-// nozzle's tool argument is only on a model whose slots are toolheads.
+// tool argument of the nozzle and filament verbs is only on a model whose
+// slots are toolheads, and the load's slot only on a model that drives an MMU.
 //
 // The matrix describes named firmware commands and knows nothing about raw
 // gcode. Without this list the profile tier would subtract a verb this
@@ -58,8 +92,32 @@ func HostMinted(model string) connectorapi.Set {
 	// declare about how it is called.
 	set[fileUploadFeature] = connectorapi.Value{Flag: true}
 
+	set[changeFilamentVerb] = connectorapi.Value{Flag: true}
+	set[connectorapi.ArgumentKey(changeFilamentVerb, filamentArgument)] = connectorapi.Value{
+		Flag: true,
+		Kind: connectorapi.KindString,
+	}
+
+	for _, verb := range []connectorapi.Capability{loadFilamentVerb, changeFilamentVerb} {
+		set[connectorapi.ArgumentKey(verb, colorArgument)] = connectorapi.Value{
+			Flag: true,
+			Kind: connectorapi.KindString,
+		}
+	}
+
 	if slices.ContainsFunc(modelDocs, func(doc ModelDoc) bool { return doc.Model == model && doc.ToolChanger }) {
-		set[connectorapi.ArgumentKey(nozzleTemperatureVerb, toolArgument)] = connectorapi.Value{
+		for _, verb := range []connectorapi.Capability{
+			nozzleTemperatureVerb, loadFilamentVerb, unloadFilamentVerb, changeFilamentVerb,
+		} {
+			set[connectorapi.ArgumentKey(verb, toolArgument)] = connectorapi.Value{
+				Flag: true,
+				Kind: connectorapi.KindInteger,
+			}
+		}
+	}
+
+	if slices.Contains(mmuModels, model) {
+		set[connectorapi.ArgumentKey(loadFilamentVerb, slotArgument)] = connectorapi.Value{
 			Flag: true,
 			Kind: connectorapi.KindInteger,
 		}

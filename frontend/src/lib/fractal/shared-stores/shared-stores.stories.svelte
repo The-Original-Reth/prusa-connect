@@ -2,6 +2,7 @@
   import { defineMeta } from '@storybook/addon-svelte-csf';
   import { ApiError } from '@prusa/connect';
 
+  import { FractalPrinters } from '../../stores/fractal-printers.svelte';
   import {
     FractalStores,
     type FractalStoresClient,
@@ -106,6 +107,23 @@
       storeOf('hq', 'gdrive'),
       storeOf('hq/brno/zabovresky', 'local'),
     ])}
+  />
+</Story>
+
+<!-- With the printers handed in, a print file has a button that prints it. -->
+<Story name="A File To Print" asChild>
+  <SharedStores
+    stores={shared([storeOf('hq', 'local')])}
+    printers={new FractalPrinters({
+      listFractalInterfaces: ({ path }) =>
+        Promise.resolve({
+          node: path.path,
+          items: [],
+          total: 0,
+          truncated: false,
+        }),
+      callFractalMethod: ({ path }) => Promise.resolve({ node: path.path }),
+    })}
   />
 </Story>
 

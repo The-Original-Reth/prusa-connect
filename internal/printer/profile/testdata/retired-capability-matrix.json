@@ -1,5 +1,5 @@
 {
-  "provenance": "The firmware capability matrix of the retired connector's command builder, extracted by asking that builder for every model and every probed firmware version. internal/printer/profile/profiles.json is generated from this file and divergence_test.go fails when the two disagree.",
+  "provenance": "The firmware capability matrix of the retired connector's command builder, extracted by asking that builder for every model and every probed firmware version. internal/printer/profile/profiles.json is generated from this file and divergence_test.go fails when the two disagree. The path argument of FLASH and UPGRADE is required here, unlike in the retired builder, because a flash with no path is a bare M997 and the printer firmware crashes on it.",
   "models": [
     {
       "model": "CoreOne",
@@ -103,7 +103,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -558,7 +558,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -670,7 +670,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -1125,7 +1125,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -1237,7 +1237,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -1692,7 +1692,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -1804,7 +1804,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -2259,7 +2259,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -2358,7 +2358,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -2760,7 +2760,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -2870,7 +2870,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -3261,7 +3261,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -3371,7 +3371,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -3773,7 +3773,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -3883,7 +3883,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -4285,7 +4285,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -4395,7 +4395,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -4797,7 +4797,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -4907,7 +4907,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -5309,7 +5309,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -5419,7 +5419,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -5821,7 +5821,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -5931,7 +5931,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -6333,7 +6333,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -6444,7 +6444,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [
@@ -6913,7 +6913,7 @@
             {
               "name": "path",
               "type": "string",
-              "required": false
+              "required": true
             }
           ],
           "requires_features": [

@@ -135,3 +135,15 @@ func TestAModeNamesItself(t *testing.T) {
 		t.Error("a word that is not a mode is one")
 	}
 }
+
+// TestANodeForThisMachineAloneNeedsNoAdvertisedAddress checks that Validate
+// accepts a node that accepts others on this machine alone with no advertised
+// address. It learns its leafnode address only when it listens.
+func TestANodeForThisMachineAloneNeedsNoAdvertisedAddress(t *testing.T) {
+	t.Parallel()
+	cfg := validConfig()
+	cfg.AcceptsChildren, cfg.LocalOnly = true, true
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate refused a node that accepts others on this machine alone: %v", err)
+	}
+}

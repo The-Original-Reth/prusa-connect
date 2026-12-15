@@ -21,10 +21,59 @@ const (
 	digestLength = 64
 )
 
-// reserved reports whether a caller-supplied name is inside metaDir. Such a
-// name is refused.
+// tempSuffixLength is the exact number of base32 characters after tempMarker.
+// The exact length keeps a user's file such as ".photo.part-SUMMERHOLIDAYS..."
+// that merely ends in a long upper-case word from being taken for a leftover.
+const tempSuffixLength = 26
+
+// ownerLength is the number of leading suffix characters that tag the process
+// that created a temporary file.
+const ownerLength = 8
+
+// reserved reports whether a caller-supplied name is inside metaDir or has a
+// path segment that names an upload's temporary file, so neither the file nor
+// anything under a directory of that shape is addressable. Such a name is
+// refused.
 func reserved(clean string) bool {
-	return clean == metaDir || strings.HasPrefix(clean, metaDir+"/")
+	if clean == metaDir || strings.HasPrefix(clean, metaDir+"/") {
+		return true
+	}
+
+	for segment := range strings.SplitSeq(clean, "/") {
+		if isTemp(segment) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isTemp reports whether base has the shape createTemp gives a temporary file:
+// a dot, a non-empty name, tempMarker and exactly tempSuffixLength characters
+// of upper-case base32. The shape is strict so that a user's file which only
+// contains tempMarker stays visible.
+func isTemp(base string) bool {
+	if !strings.HasPrefix(base, ".") {
+		return false
+	}
+
+	at := strings.LastIndex(base, tempMarker)
+	if at <= 1 {
+		return false
+	}
+
+	suffix := base[at+len(tempMarker):]
+	if len(suffix) != tempSuffixLength {
+		return false
+	}
+
+	for _, c := range suffix {
+		if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+
+	return true
 }
 
 // sidecarOf is where the digest of the object at target is kept.
@@ -92,22 +141,52 @@ func removeSidecar(root *os.Root, target string) {
 	_ = root.RemoveAll(mirrorOf(target))
 }
 
-// moveSidecar moves an object's digest to its new name. A failure is ignored:
-// the rename of the object already succeeded.
-func moveSidecar(root *os.Root, source, destination string) {
-	move(root, sidecarOf(source), sidecarOf(destination))
-	move(root, mirrorOf(source), mirrorOf(destination))
-}
+// moveSidecar follows an object to its new name, for the same reason and with
+// the same tolerance as removeSidecar: a digest that does not arrive costs a
+// later Stat its SHA256, and refusing a move that already happened would leave
+// the caller with an error for an operation that succeeded.
+//
+// A file takes only its digest and a directory only its mirrored subtree. The
+// mirror of "x.gcode.sha256" is the digest of "x.gcode", so a file moved to
+// that name and clearing a mirror would delete a sibling's digest.
+func moveSidecar(root *os.Root, source, destination string, dir bool) {
+	if dir {
+		move(root, mirrorOf(source), mirrorOf(destination))
 
-func move(root *os.Root, from, to string) {
-	if _, err := root.Lstat(from); err != nil {
 		return
 	}
 
-	if err := root.MkdirAll(filepath.Dir(to), dirMode); err != nil {
+	move(root, sidecarOf(source), sidecarOf(destination))
+}
+
+// move puts the bookkeeping at from under to. A source with none still clears
+// to, because the object there was just replaced and its digest is of other
+// bytes. On a disk that ignores case, from and to can be one file, which a
+// remove before the rename would delete.
+func move(root *os.Root, from, to string) {
+	source, err := root.Lstat(from)
+	if err != nil {
+		_ = root.RemoveAll(to)
+
+		return
+	}
+
+	if target, statErr := root.Lstat(to); statErr == nil && os.SameFile(source, target) {
+		_ = root.Rename(from, to)
+
+		return
+	}
+
+	if root.MkdirAll(filepath.Dir(to), dirMode) != nil {
 		return
 	}
 
 	_ = root.RemoveAll(to)
 	_ = root.Rename(from, to)
+}
+
+// ownTemp reports whether base is a temporary file of this process: it has the
+// temporary shape and its suffix starts with owner.
+func ownTemp(base string) bool {
+	return isTemp(base) && strings.HasPrefix(base[strings.LastIndex(base, tempMarker)+len(tempMarker):], owner)
 }

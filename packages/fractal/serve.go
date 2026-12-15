@@ -27,7 +27,7 @@ const reportBudget = 5 * time.Second
 
 // runners is the most goroutines parts.start starts. It is the size of
 // the error channel, so no goroutine blocks when it reports a failure.
-const runners = 7
+const runners = 8
 
 // ErrRelocated means the server above gave this node another Node Path. The
 // streams and records are named by the path, so the process stops and the
@@ -141,9 +141,12 @@ type session struct {
 type parts struct {
 	binding *natsbind.Binding
 	node    *fractalnode.Node
-	bridge  *bridge.Bridge
-	shadow  *bridge.ShadowView
-	stream  busapi.Opener
+	// printers runs the node of each printer of this server.
+	printers *printerNodes
+	bridge   *bridge.Bridge
+	log      *slog.Logger
+	shadow   *bridge.ShadowView
+	stream   busapi.Opener
 
 	// publisher and stores publish the shared folders. Both are nil when the
 	// file extension is off.
@@ -254,7 +257,7 @@ func build(
 		holder.cache.Store(part.cache)
 	}
 
-	built, err := assemble(cfg, bindingCfg.Shadow, binding, holder, mapping, host, log, count, part)
+	built, err := assemble(ctx, cfg, bindingCfg.Shadow, binding, holder, mapping, host, log, count, part)
 	if err == nil && cfg.Files != nil {
 		err = built.publish(publisher, cfg.Files.Rescan, log)
 	}
@@ -275,6 +278,8 @@ func build(
 	}
 
 	state.serve(binding, count)
+	// The guard is in place before the routes can send a call.
+	below.guarding(host.access, built.printers.Known, log)
 	below.serving(built.shadow, built.node, binding.Path)
 
 	return built, nil
@@ -312,8 +317,11 @@ func bindingConfig(
 }
 
 // assemble builds the shadow, the node and the bridge on one transport, and
-// stores the node in the engine so the transport's messages reach it.
+// stores the node in the engine so the transport's messages reach it. The
+// bridge registers no printer on this node: each printer has a node of its
+// own, which printerNodes runs until ctx ends.
 func assemble(
+	ctx context.Context,
 	cfg Config,
 	shadowCfg shadow.Config,
 	binding *natsbind.Binding,
@@ -361,11 +369,13 @@ func assemble(
 		return nil, err
 	}
 
+	printers := newPrinterNodes(ctx, cfg, binding, log)
+
 	made, err := bridge.New(bridge.Config{
 		Fleet:     host.fleet,
-		Node:      registrar{node: node},
+		Nodes:     printers,
 		Mapping:   mapping,
-		Principal: principalOf(cfg, binding),
+		Principal: principalOf(cfg, binding.Path),
 		Flush:     flush,
 		Resync:    resync,
 		Logger:    log,
@@ -379,12 +389,14 @@ func assemble(
 	}
 
 	return &parts{
-		binding: binding,
-		node:    node,
-		bridge:  made,
-		shadow:  bridge.NewShadowView(store),
-		stream:  host.stream,
-		files:   part,
+		binding:  binding,
+		node:     node,
+		printers: printers,
+		bridge:   made,
+		log:      log,
+		shadow:   bridge.NewShadowView(store),
+		stream:   host.stream,
+		files:    part,
 	}, nil
 }
 
@@ -425,17 +437,24 @@ const (
 	PrincipalSelf = "self"
 )
 
-// principalOf returns the function that names who a command from above runs
-// as. PrincipalNode gives "node:<Node ID of the server above>", and "" on a
-// server with none above. PrincipalSelf gives "", so the host checks the
-// permissions of this module.
-func principalOf(cfg Config, binding *natsbind.Binding) func() string {
+// principalOf returns the function the bridge asks for the principal of a
+// command, with the node that sent the call. A call from above runs as
+// "node:<Node ID of the server directly above this one>". A call this server
+// sent itself runs as this module, the empty principal: the route checked the
+// person before it sent the call. For PrincipalSelf every call runs as this
+// module.
+func principalOf(cfg Config, here func() fractal.NodePath) func(caller fractal.NodePath) string {
 	if cfg.CommandPrincipal == PrincipalSelf {
-		return func() string { return "" }
+		return func(fractal.NodePath) string { return "" }
 	}
 
-	return func() string {
-		above, ok := binding.Path().Parent()
+	return func(caller fractal.NodePath) string {
+		own := here()
+		if caller == own {
+			return ""
+		}
+
+		above, ok := own.Parent()
 		if !ok {
 			return ""
 		}
@@ -481,6 +500,10 @@ func run(ctx context.Context, built *parts, log *slog.Logger) error {
 	cancel()
 	group.Wait()
 
+	// The parts have ended. The nodes of the printers stop next, then the node
+	// of this server and its transport.
+	built.printers.Close()
+
 	_ = built.node.Close()
 	_ = built.binding.Close()
 
@@ -502,6 +525,8 @@ func (p *parts) start(ctx context.Context, group *sync.WaitGroup, failed chan<- 
 		},
 	}
 
+	work["the printers of a server that listens"] = p.syncOnceListening
+
 	if p.publisher != nil {
 		work["the publisher"] = func(inner context.Context) error { return p.publisher.Run(inner, p.rescan) }
 		work["the content stores"] = p.stores.Run
@@ -521,6 +546,31 @@ func (p *parts) start(ctx context.Context, group *sync.WaitGroup, failed chan<- 
 			}
 		})
 	}
+}
+
+// syncOnceListening lists the printers once more when the node of this server
+// listens. The first listing of the bridge may run before that, when a server
+// with no accept block has no address for the nodes of its printers yet, and
+// the next one is a whole resync interval away.
+func (p *parts) syncOnceListening(ctx context.Context) error {
+	ticker := time.NewTicker(approvePoll)
+	defer ticker.Stop()
+
+	for p.binding.JoinAddress() == "" {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+
+	// The next resync lists them again, so one failed listing stops nothing.
+	if err := p.bridge.Sync(ctx); err != nil && ctx.Err() == nil {
+		p.log.WarnContext(ctx, "the printers could not be listed when this server began to listen",
+			"error", err.Error())
+	}
+
+	return nil
 }
 
 // watch passes every window of the host's event stream to the bridge. It

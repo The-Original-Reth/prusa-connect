@@ -20,6 +20,7 @@ import (
 	"github.com/prusa3d/prusa-connect/internal/app/resourcehost"
 	"github.com/prusa3d/prusa-connect/internal/authz"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpapi"
+	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
 	"github.com/prusa3d/prusa-connect/sdk/storageapi"
 )
@@ -32,16 +33,30 @@ import (
 // moduleStanding states. Either way the storage plane decides read_storage on
 // the storage kind, so nothing here is a second door onto a file.
 type moduleStorage struct {
-	stores   httpapi.Storages
+	stores   moduleStores
 	standing moduleStanding
 	log      *refusalLog
 	// raw is the storages behind the permission check, read only through a
 	// handle the host made for this instance.
 	raw     stores
 	handles *fileHandles
+	// data is the instance's data directory, and empty when the operator
+	// granted none. Move reads its print folder and no other.
+	data string
 }
 
 var _ storageapi.Files = moduleStorage{}
+
+// moduleStores is the storage plane as a module reaches it: what the routes
+// call, and a write that replaces and reads no content, because the SDK
+// contract says a module's write and move replace (ADR-20261113-4ds rule 4).
+type moduleStores interface {
+	httpapi.Storages
+
+	saveForModule(
+		ctx context.Context, principal string, storage string, path string, body io.Reader,
+	) (httpapi.SaveResult, error)
+}
 
 // moduleStorages binds an instance to the storages it may read.
 //
@@ -51,14 +66,14 @@ var _ storageapi.Files = moduleStorage{}
 // plane run with no storages, which the tests do, reads CodeMethodNotFound
 // rather than a nil.
 type moduleStorages struct {
-	stores  httpapi.Storages
+	stores  moduleStores
 	log     *refusalLog
 	raw     stores
 	handles *fileHandles
 }
 
 // bind fills the holder. It runs once, before any module starts.
-func (m *moduleStorages) bind(stores httpapi.Storages) { m.stores = stores }
+func (m *moduleStorages) bind(stores moduleStores) { m.stores = stores }
 
 // bindHandles hands the holder the storages a read handle reads, and the
 // handles the host makes. It runs once, beside bind.
@@ -75,6 +90,7 @@ func (m *moduleStorages) forModule(module resourcehost.Module) storageapi.Files 
 
 	return moduleStorage{
 		stores: m.stores, standing: standingOf(module), log: m.log, raw: m.raw, handles: m.handles,
+		data: module.Data,
 	}
 }
 
@@ -105,7 +121,7 @@ func (m moduleStorage) Write(
 		return storageapi.Written{}, err
 	}
 
-	saved, err := m.stores.Save(ctx, who, params.Storage, params.Path, body)
+	saved, err := m.stores.saveForModule(ctx, who, params.Storage, params.Path, body)
 	if err != nil {
 		// A body the module cut short is the module's own failure, and it
 		// reads as one rather than as a storage that cannot be written.
@@ -114,6 +130,49 @@ func (m moduleStorage) Write(
 		}
 
 		return storageapi.Written{}, m.refusal(ctx, err)
+	}
+
+	return storageapi.Written{Path: saved.Path, Size: saved.Size, SHA256: saved.SHA256}, nil
+}
+
+// Move publishes a file of the module's print folder through the storage
+// plane, under the permission and the confinement Write takes, and then
+// deletes it from the folder. The host reads the file from the disk, so no
+// byte of it crosses the wire. A move that fails leaves the source.
+//
+// shortcut: the storage plane copies the file and the source is deleted after
+// it, so a large file is on the disk twice while it is copied. A rename when the
+// storage shares the disk needs an optional interface on the storage provider.
+func (m moduleStorage) Move(
+	ctx context.Context, params storageapi.MoveParams,
+) (storageapi.Written, error) {
+	who, err := m.asFor(params.Principal, authz.ActionWriteStorage)
+	if err != nil {
+		return storageapi.Written{}, err
+	}
+
+	if m.data == "" {
+		return storageapi.Written{}, fmt.Errorf("%w: %s was granted no data directory, so it has no print folder",
+			storageapi.ErrDenied, m.standing.principal)
+	}
+
+	file, err := printFolderFiles(m.data).OpenLocal(ctx, params.Source)
+	if err != nil {
+		return storageapi.Written{}, m.refusal(ctx,
+			stagingFault(deviceapi.ModuleDataStorage, params.Source, "open", err))
+	}
+
+	saved, err := m.stores.saveForModule(ctx, who, params.Storage, params.Path, file)
+	_ = file.Close() // a read-only handle; the error of the save is the one to report
+
+	if err != nil {
+		return storageapi.Written{}, m.refusal(ctx, err)
+	}
+
+	// The file is published. A source that stays is the module's to delete,
+	// and the move still answers what landed.
+	if removed := removeFromPrintFolder(m.data, params.Source); removed != nil {
+		m.logs().refused(ctx, "a moved file stayed in a module's print folder", m.standing.principal, removed)
 	}
 
 	return storageapi.Written{Path: saved.Path, Size: saved.Size, SHA256: saved.SHA256}, nil

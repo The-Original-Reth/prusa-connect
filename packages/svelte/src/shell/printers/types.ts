@@ -1,11 +1,7 @@
 import type { Component, Snippet } from 'svelte';
 
 import type { DeviceIssues, FleetListing } from '../../data';
-import type {
-  HomePreference,
-  PrinterSeverityTier,
-  PrinterState,
-} from '../../domain';
+import type { PrinterSeverityTier, PrinterState } from '../../domain';
 import type { ListingStore, PrinterModel } from '../../primitives';
 import type { CameraFeed } from '../printer-cameras/types';
 
@@ -17,6 +13,7 @@ export type PrinterFieldId =
   | 'progress'
   | 'nozzle'
   | 'bed'
+  | 'chamber'
   | 'material'
   | 'issue'
   | 'actions';
@@ -39,12 +36,19 @@ export interface PrinterRow {
   tier: PrinterSeverityTier;
   /** Absent when the machine has never printed. */
   jobName: string | undefined;
+  jobThumbnailUrl?: string | undefined;
+  jobRunning?: boolean | undefined;
+  remaining?: number | undefined;
+  filamentTool?: string | undefined;
   /** Whole percent, or `null` when the machine reports none. */
   progress: number | null;
   nozzle: number | undefined;
   nozzleTarget: number | undefined;
   bed: number | undefined;
   bedTarget: number | undefined;
+  /** The air inside an enclosed printer. Absent on a printer with no chamber. */
+  chamber: number | undefined;
+  chamberTarget: number | undefined;
   material: string | undefined;
   /** What is wrong: the vocabulary's sentence, else the machine's own words. */
   statusNote: string | undefined;
@@ -74,12 +78,20 @@ export interface PrinterCardProps {
   picture?: Component;
   /** The device-card slot's outlet, drawn under the status when given. */
   line?: Snippet<[deviceId: string]>;
+  /** Told each time the card's actions menu opens or shuts. */
+  onMenuOpenChange?: ((open: boolean) => void) | undefined;
+  /** The device-row slot's outlet, drawn beside the state, above the card's link. */
+  rowEnd?: Snippet<[deviceId: string]> | undefined;
 }
 
 export interface PrinterFrameProps {
   row: PrinterRow;
   /** This printer's camera with its live view, or `undefined` for a printer with no camera. */
   camera?: CameraFeed | undefined;
+  /** The device-row slot's outlet, drawn beside the state, above the frame's link. */
+  rowEnd?: Snippet<[deviceId: string]> | undefined;
+  cameras?: readonly CameraFeed[] | undefined;
+  workspace?: Snippet<[CameraFeed]> | undefined;
 }
 
 /**
@@ -112,7 +124,9 @@ export type FleetListingSource = Pick<
  * box that would read as a frame still loading.
  */
 export interface CameraSource {
+  workspace?: Snippet<[CameraFeed]>;
   feedFor(deviceId: string): CameraFeed | undefined;
+  feedsFor?(deviceId: string): readonly CameraFeed[];
 }
 
 /**
@@ -126,19 +140,29 @@ export interface TagFilter {
   onChange: (next: string[]) => void;
 }
 
+export interface RetiredFilter {
+  /** Whether the list of retired printers is on screen. */
+  shown: boolean;
+  /** Called with the list the reader chose instead. */
+  onChange: (next: boolean) => void;
+}
+
 export interface PrintersScreenProps {
   listing: FleetListingSource;
-  /** How many printers the whole fleet holds; decides the hero shape and the empty fleet. */
+  /** Address of the preview for a file on the printer's storage. */
+  thumbnailFor?:
+    ((deviceId: string, path: string) => string | undefined) | undefined;
+  /** How many printers the whole fleet holds; decides the empty fleet. */
   printerCount: number;
   /** Without it, the screen offers no tag filter. */
   tags?: TagFilter | undefined;
+  /** Without it, the screen keeps the choice itself. */
+  retired?: RetiredFilter | undefined;
   /**
    * Where the frames view reads a still frame. A host that passes none draws
    * the artwork on every tile, which is what a server with no camera shows.
    */
   cameras?: CameraSource;
-  /** `all-printers` by default, so one printer still gets the full listing. */
-  preference?: HomePreference;
   onAdd: () => void;
   /** What a reader may do to each printer from its card. */
   actions?: DeviceActions | undefined;
@@ -147,6 +171,11 @@ export interface PrintersScreenProps {
   store?: ListingStore;
   /** The device-card slot's outlet, drawn on each card in the cards view. */
   cardLine?: Snippet<[deviceId: string]>;
+  /**
+   * The device-row slot's outlet, drawn on every printer in every view: the
+   * cards, the frames, the rows and the table (ADR-20261112-62y).
+   */
+  rowEnd?: Snippet<[deviceId: string]>;
   /**
    * Drawn under the listing, and under the empty fleet too: the printers on
    * the network that are not on this server yet.

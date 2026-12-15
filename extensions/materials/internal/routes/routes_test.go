@@ -38,13 +38,15 @@ import (
 
 type harness struct {
 	handler http.Handler
-	db      *sql.DB
-	store   *stock.Store
-	imp     *importer.Importer
-	live    *settings.Live
-	fleet   fleet
-	access  *access
-	seen    *seen
+	// data is the module's data directory, where the host stages an upload.
+	data   string
+	db     *sql.DB
+	store  *stock.Store
+	imp    *importer.Importer
+	live   *settings.Live
+	fleet  fleet
+	access *access
+	seen   *seen
 }
 
 // fleet is the printers as the follower last read them, by id.
@@ -58,6 +60,21 @@ func (f fleet) Printer(id string) (printers.Printer, bool) {
 
 // Listed is true: the test's fleet is listed whole from the start.
 func (fleet) Listed() bool { return true }
+
+func (f fleet) Choose(id string, tool connectorapi.ToolID, c printers.Pending) bool {
+	p := f[id]
+	load, kept := p.Choose(tool, c)
+	p.Load = load
+	f[id] = p
+
+	return kept
+}
+
+func (f fleet) Dismiss(id string, tool connectorapi.ToolID) {
+	p := f[id]
+	p.Load = p.Load.Without(tool)
+	f[id] = p
+}
 
 // Printers leaves the tools out, as the follower does.
 func (f fleet) Printers() []printers.Printer {
@@ -156,7 +173,9 @@ func newHarness(t *testing.T, fetch importer.Fetch) harness {
 	t.Helper()
 
 	if fetch == nil {
-		fetch = func(context.Context) (io.ReaderAt, int64, error) { return nil, 0, errors.New("no network in tests") }
+		fetch = func(context.Context, importer.Report) (io.ReaderAt, int64, error) {
+			return nil, 0, errors.New("no network in tests")
+		}
 	}
 
 	db, grant := dbtest.SQLite(t)
@@ -167,11 +186,26 @@ func newHarness(t *testing.T, fetch importer.Fetch) harness {
 	asks := &access{roles: map[string]string{"user:alice": "operate"}}
 
 	listing := &seen{fleet: printers, access: asks}
+	data := t.TempDir()
 
 	return harness{
-		handler: routes.New(store, imp, fetch, live, printers, listing, asks),
-		seen:    listing,
-		db:      db, store: store, imp: imp, live: live, fleet: printers, access: asks,
+		handler: routes.New(
+			store,
+			imp,
+			routes.Sources{Download: fetch, DataDir: data, Uploads: true},
+			live,
+			printers,
+			listing,
+			asks,
+		),
+		data:   data,
+		seen:   listing,
+		db:     db,
+		store:  store,
+		imp:    imp,
+		live:   live,
+		fleet:  printers,
+		access: asks,
 	}
 }
 
@@ -235,7 +269,7 @@ func (h harness) seed(t *testing.T, packages int) {
 		})
 	}
 
-	if _, _, err := h.store.ReplaceCatalogue(context.Background(), snap, time.Now()); err != nil {
+	if _, _, err := h.store.ReplaceCatalogue(context.Background(), snap, time.Now(), nil); err != nil {
 		t.Fatalf("seed the catalogue: %v", err)
 	}
 }
@@ -574,14 +608,14 @@ func TestDownloadAnswers202AndThen409(t *testing.T) {
 	t.Parallel()
 
 	release := make(chan struct{})
-	h := newHarness(t, func(context.Context) (io.ReaderAt, int64, error) {
+	h := newHarness(t, func(context.Context, importer.Report) (io.ReaderAt, int64, error) {
 		<-release
 
 		return nil, 0, errors.New("the test let it go")
 	})
 
 	status, answer := h.send(t, "user:alice", http.MethodPost, "/catalogue/download", "")
-	if status != http.StatusAccepted || answer["loaded"] != false ||
+	if status != http.StatusAccepted || answer["loaded"] != false || answer["managed"] != false ||
 		answer["import"].(map[string]any)["phase"] != "running" {
 		t.Fatalf("the first download answered %d %v", status, answer)
 	}
@@ -790,6 +824,193 @@ func TestAssignRefusedWhilePrinting(t *testing.T) {
 	}
 }
 
+func TestAssignmentConfirmedAfterLoading(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	h.seed(t, 0)
+	const body = `{"material_uuid":"m-1","after_load":"first"}`
+
+	next := printer("d1", "READY", new("Custom"))
+	next.Load = printers.Load{ID: "second", Finished: true}
+	h.fleet["d1"] = next
+	_, tools := h.send(t, "user:alice", http.MethodGet, "/printers/d1/tools", "")
+	if tool := tools["tools"].([]any)[0].(map[string]any); tool["load_id"] != "second" ||
+		tools["load_finished"] != true {
+		t.Fatalf("the tool did not report its completed load: %v", tools)
+	}
+	staleStatus, stale := h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0", body)
+	if staleStatus != http.StatusConflict || stale["params"].(map[string]any)["reason"] != "load-interrupted" {
+		t.Fatalf("a confirmation for an earlier load answered %d %v", staleStatus, stale)
+	}
+
+	for _, tc := range []struct {
+		state     string
+		connected bool
+		material  *string
+		want      int
+		reason    string
+	}{
+		{"IDLE", false, new("Custom"), http.StatusConflict, "load-interrupted"},
+		{"BUSY", true, new("Custom"), http.StatusConflict, "busy"},
+		{"PRINTING", true, new("Custom"), http.StatusConflict, "printing"},
+		{"IDLE", true, nil, http.StatusConflict, "load-interrupted"},
+		{"IDLE", true, new(""), http.StatusConflict, "reported-empty"},
+		{"IDLE", true, new("PETG"), http.StatusConflict, "reported-loaded"},
+		// A load after a stopped print ends in STOPPED again.
+		{"STOPPED", true, new("Custom"), http.StatusOK, ""},
+		{"READY", true, new("Custom"), http.StatusOK, ""},
+	} {
+		p := printer("d1", tc.state, tc.material)
+		p.Load = printers.Load{ID: "first", Finished: true}.WithEmptied("0")
+		p.Connected = tc.connected
+		h.fleet["d1"] = p
+		status, answer := h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0", body)
+		if status != tc.want {
+			t.Errorf("%s connected=%t: got %d %v, want %d", tc.state, tc.connected, status, answer, tc.want)
+		}
+		if params, _ := answer["params"].(map[string]any); tc.reason != "" && params["reason"] != tc.reason {
+			t.Errorf("%s connected=%t: got %v, want reason %s", tc.state, tc.connected, answer, tc.reason)
+		}
+		if tc.want == http.StatusConflict && len(h.mustAssignments(t, "d1")) != 0 {
+			t.Fatal("a refused load changed the assignment")
+		}
+	}
+
+	// A load that never showed the tool empty, such as a filament change
+	// cancelled before the unload, refuses the choice even after it finished.
+	p := printer("d1", "READY", new("Custom"))
+	p.Load = printers.Load{ID: "first", Finished: true}
+	h.fleet["d1"] = p
+	status, answer := h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0", body)
+	if params, _ := answer["params"].(map[string]any); status != http.StatusConflict ||
+		params["reason"] != "not-loaded" {
+		t.Errorf("a finished load that never emptied the tool answered %d %v", status, answer)
+	}
+}
+
+func TestAChoiceDuringALoadWaitsForItsEnd(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	h.seed(t, 0)
+
+	p := printer("d1", "BUSY", new("PLA"))
+	p.Load = printers.Load{ID: "first"}
+	h.fleet["d1"] = p
+
+	status, answer := h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0",
+		`{"material_uuid":"m-1","after_load":"first"}`)
+	if status != http.StatusAccepted || answer["state"] != "waiting" || answer["load_id"] != "first" ||
+		answer["material_uuid"] != "m-1" || answer["material_name"] != "PLA" {
+		t.Fatalf("a choice during the load answered %d %v", status, answer)
+	}
+
+	if len(h.mustAssignments(t, "d1")) != 0 {
+		t.Fatal("a choice during the load was written")
+	}
+
+	kept, ok := h.fleet["d1"].Load.Pending("0")
+	if !ok || kept.By != "user:alice" {
+		t.Fatalf("the fleet keeps %+v", kept)
+	}
+
+	_, tools := h.send(t, "user:alice", http.MethodGet, "/printers/d1/tools", "")
+	if pending := tools["tools"].([]any)[0].(map[string]any)["pending"]; pending == nil ||
+		pending.(map[string]any)["state"] != "waiting" {
+		t.Fatalf("the tools show %v", tools)
+	}
+
+	if status, _ = h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0",
+		`{"material_uuid":"m-1","after_load":"second"}`); status != http.StatusConflict {
+		t.Errorf("a choice for another load answered %d", status)
+	}
+
+	h.access.grant("user:bob", "observe")
+
+	const cancel = "/printers/d1/tools/0/pending"
+	if status, _ = h.send(t, "user:bob", http.MethodDelete, cancel, ""); status != http.StatusForbidden {
+		t.Errorf("a cancel by an observer answered %d", status)
+	}
+
+	if status, _ = h.send(t, "user:alice", http.MethodDelete, cancel, ""); status != http.StatusNoContent {
+		t.Fatalf("the cancel answered %d", status)
+	}
+
+	_, tools = h.send(t, "user:alice", http.MethodGet, "/printers/d1/tools", "")
+	if pending := tools["tools"].([]any)[0].(map[string]any)["pending"]; pending != nil {
+		t.Fatalf("the cancelled choice is still shown: %v", tools)
+	}
+}
+
+// The follower writes a choice once the load finished, a moment after. An
+// assign a person makes in that moment drops the older choice, so the
+// follower does not write it over the newer one.
+func TestAnAssignAfterTheLoadDropsTheOlderChoice(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{
+		`{"material_uuid":"m-1","after_load":"first"}`,
+		`{"material_uuid":"m-1"}`,
+	} {
+		h := newHarness(t, nil)
+		h.seed(t, 0)
+
+		p := printer("d1", "IDLE", new("Custom"))
+		p.Load = printers.Load{ID: "first", Finished: true}.WithEmptied("0").With("0", printers.Pending{
+			MaterialUUID: "m-older", Name: "Older", By: "user:alice", LoadID: "first", State: printers.Waiting,
+		})
+		h.fleet["d1"] = p
+
+		status, answer := h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0", body)
+		if status != http.StatusOK {
+			t.Fatalf("%s answered %d %v", body, status, answer)
+		}
+
+		if kept, ok := h.fleet["d1"].Load.Pending("0"); ok {
+			t.Errorf("%s left the older choice %+v", body, kept)
+		}
+	}
+}
+
+type disconnectOnCheck struct {
+	*access
+
+	fleet fleet
+}
+
+func (d disconnectOnCheck) Check(ctx context.Context, p accessapi.CheckParams) (accessapi.Decision, error) {
+	printer := d.fleet["d1"]
+	printer.Connected = false
+	d.fleet["d1"] = printer
+
+	return d.access.Check(ctx, p)
+}
+
+func TestLoadInterruptedDuringAccessCheck(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	h.seed(t, 0)
+	p := printer("d1", "READY", new("Custom"))
+	p.Load = printers.Load{ID: "first", Finished: true}
+	h.fleet["d1"] = p
+	h.handler = routes.New(
+		h.store,
+		h.imp,
+		routes.Sources{DataDir: h.data, Uploads: true},
+		h.live,
+		h.fleet,
+		h.seen,
+		disconnectOnCheck{h.access, h.fleet},
+	)
+	status, _ := h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0",
+		`{"material_uuid":"m-1","after_load":"first"}`)
+	if status != http.StatusConflict || len(h.mustAssignments(t, "d1")) != 0 {
+		t.Fatalf("a printer that disconnected before confirmation answered %d", status)
+	}
+}
+
 func TestAssignAnswersRetryableWhenAccessFails(t *testing.T) {
 	t.Parallel()
 
@@ -896,8 +1117,13 @@ func TestEditingAnAssignedSpoolIsRefused(t *testing.T) {
 		t.Errorf("the spool put on a second tool answered %d %v", status, answer)
 	}
 
+	// A person may correct its weight on the tool.
+	if status, answer = h.send(t, "user:alice", http.MethodPatch, "/spools/1", `{"remaining_weight_g":100}`); status !=
+		http.StatusOK || answer["remaining_weight_g"] != 100.0 {
+		t.Errorf("the weight of an assigned spool answered %d %v", status, answer)
+	}
+
 	for _, step := range []struct{ method, path, body string }{
-		{http.MethodPatch, "/spools/1", `{"remaining_weight_g":100}`},
 		{http.MethodPatch, "/spools/1", `{"archived":true}`},
 		{http.MethodDelete, "/spools/1", ""},
 		{http.MethodPost, "/spools/delete", `{"ids":[1]}`},
@@ -1039,6 +1265,60 @@ func TestMergeKeepsTheNFCIdentity(t *testing.T) {
 	}
 }
 
+// A tool whose spool the printer read off an NFC tag takes a spool a person
+// added when its material matches, as cloud Connect does. Before, the
+// tool refused it with nfc.
+func TestAHandMadeSpoolGoesOnATaggedTool(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	h.fleet["d1"] = tagged("d1", "PLA", connectorapi.ReportedMaterial{InstanceUUID: "tag-new"})
+	h.fleet["d2"] = tagged("d2", "PETG", connectorapi.ReportedMaterial{InstanceUUID: "tag-other"})
+
+	m, err := h.store.CreateCustom(context.Background(), "user:alice", stock.MaterialFields{
+		Name: "Matte Black", Class: "FFF", Type: "PLA", Abbreviation: "PLA",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, added := h.send(t, "user:alice", http.MethodPost, "/spools",
+		fmt.Sprintf(`{"material_uuid":%q,"quantity":2}`, m.UUID))
+	ids := added["ids"].([]any)
+
+	status, answer := h.send(t, "user:alice", http.MethodPut, "/printers/d1/tools/0",
+		fmt.Sprintf(`{"spool_id":%v}`, ids[0]))
+	if status != http.StatusOK {
+		t.Fatalf("assigning a spool of the tag's material answered %d %v", status, answer)
+	}
+
+	if stored := h.mustAssignments(t, "d1"); len(stored) != 1 || stored[0].By != stock.ByPerson ||
+		stored[0].SpoolID == nil || float64(*stored[0].SpoolID) != ids[0] {
+		t.Errorf("the tool holds %+v, want the hand-made spool", stored)
+	}
+
+	// A tag a spool in stock carries keeps that spool on the tool.
+	h.fleet["d3"] = tagged("d3", "PLA", connectorapi.ReportedMaterial{InstanceUUID: "tag-known"})
+	if status, answer = h.send(t, "user:alice", http.MethodPost, "/printers/d3/tools/0/spool", ""); status !=
+		http.StatusOK {
+		t.Fatalf("adding the tagged spool answered %d %v", status, answer)
+	}
+
+	status, answer = h.send(t, "user:alice", http.MethodPut, "/printers/d3/tools/0",
+		fmt.Sprintf(`{"spool_id":%v}`, ids[1]))
+	if params, _ := answer["params"].(map[string]any); status != http.StatusConflict || params["reason"] != "nfc" {
+		t.Errorf("assigning another spool over a known tag answered %d %v", status, answer)
+	}
+
+	// A material the tag does not report is still refused.
+	status, answer = h.send(t, "user:alice", http.MethodPut, "/printers/d2/tools/0",
+		fmt.Sprintf(`{"spool_id":%v}`, ids[1]))
+	if params, _ := answer["params"].(map[string]any); status != http.StatusConflict ||
+		params["reason"] != "reported-loaded" {
+		t.Errorf("assigning a spool of another material answered %d %v", status, answer)
+	}
+}
+
 // mustAssignments answers what is on each tool of one printer.
 func (h harness) mustAssignments(t *testing.T, device string) []stock.Assignment {
 	t.Helper()
@@ -1142,6 +1422,25 @@ func TestAnMMUOffersItsSlotsAndNotItsHead(t *testing.T) {
 
 	if stored := h.mustAssignments(t, "m1"); len(stored) != 1 || stored[0].ToolID != "0.2" {
 		t.Errorf("the MMU printer holds %+v, want slot 3 only", stored)
+	}
+}
+
+// An MMU slot never reports itself empty on a load to the nozzle, so a
+// choice for a finished load goes on the slot.
+func TestAChoiceOnAnMMUSlotAfterTheLoad(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	h.seed(t, 0)
+
+	p := mmu("m1")
+	p.Tools.Tools["0.2"].Material = new("Custom")
+	p.Load = printers.Load{ID: "first", Finished: true}
+	h.fleet["m1"] = p
+
+	if status, answer := h.send(t, "user:alice", http.MethodPut, "/printers/m1/tools/0.2",
+		`{"material_uuid":"m-1","after_load":"first"}`); status != http.StatusOK {
+		t.Errorf("a choice on slot 3 after the load answered %d %v", status, answer)
 	}
 }
 
@@ -1266,6 +1565,36 @@ func TestAddReportedSpoolTakesOffWhatTheToolUsed(t *testing.T) {
 	}
 }
 
+// A tag with no actual weight, or one of 0 g, is weighed by its package's
+// nominal weight, and an actual weight wins over it. The tools show the same.
+func TestAddReportedSpoolTakesTheNominalWeight(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	h.seed(t, 0)
+
+	for tag, actual := range map[string]*float64{"tag-1": nil, "tag-2": new(800.0), "tag-3": new(0.0)} {
+		p := tagged("p-"+tag, "PLA", connectorapi.ReportedMaterial{
+			InstanceUUID: tag, FullWeight: actual, NominalFullWeight: new(1000.0),
+		})
+		p.Tools.Tools["0"].ConsumedWeight = new(595.0)
+		h.fleet[p.ID] = p
+	}
+
+	for device, full := range map[string]float64{"p-tag-1": 1000, "p-tag-2": 800, "p-tag-3": 1000} {
+		_, view := h.send(t, "user:alice", http.MethodGet, "/printers/"+device+"/tools", "")
+		if got := view["tools"].([]any)[0].(map[string]any)["reported"].(map[string]any); got["full_weight_g"] != full ||
+			got["consumed_weight_g"] != 595.0 {
+			t.Errorf("the tools of %s report %v, want %v g full and 595 g used", device, got, full)
+		}
+
+		status, answer := h.send(t, "user:alice", http.MethodPost, "/printers/"+device+"/tools/0/spool", "")
+		if status != http.StatusOK || answer["full_weight_g"] != full || answer["remaining_weight_g"] != full-595 {
+			t.Errorf("adding the spool on %s answered %d %v, want %v g full", device, status, answer, full)
+		}
+	}
+}
+
 func TestEverySpoolInStockIsOneRead(t *testing.T) {
 	t.Parallel()
 
@@ -1378,6 +1707,10 @@ type unlisted struct{}
 func (unlisted) Printer(string) (printers.Printer, bool) { return printers.Printer{}, false }
 func (unlisted) Listed() bool                            { return false }
 func (unlisted) Printers() []printers.Printer            { return nil }
+func (unlisted) Choose(string, connectorapi.ToolID, printers.Pending) bool {
+	return false
+}
+func (unlisted) Dismiss(string, connectorapi.ToolID) {}
 
 // Before the printers are listed, a spool's printer is named only to a caller
 // the host says may observe it.
@@ -1400,7 +1733,8 @@ func TestASpoolsPrinterIsHiddenBeforeThePrintersAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.handler = routes.New(h.store, h.imp, nil, h.live, unlisted{}, &seen{access: h.access}, h.access)
+	h.handler = routes.New(h.store, h.imp, routes.Sources{DataDir: h.data}, h.live, unlisted{},
+		&seen{access: h.access}, h.access)
 
 	tool := func(who string) map[string]any {
 		_, page := h.send(t, who, http.MethodGet, "/spools", "")

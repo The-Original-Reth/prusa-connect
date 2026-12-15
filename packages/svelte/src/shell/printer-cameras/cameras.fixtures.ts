@@ -5,20 +5,11 @@ import type {
   CameraDraft,
   DataFault,
 } from '../../data';
-import type {
-  CameraPictures,
-  CameraPrinterChoice,
-  CameraSettingsSource,
-} from './types';
+import type { CameraPictures, CameraSettingsSource } from './types';
 
 export const PRINTER = 'pmk4s0000000000000000001';
 
 export const PRINTER_NAME = 'MK4S Left';
-
-export const PRINTERS: readonly CameraPrinterChoice[] = [
-  { id: PRINTER, label: 'MK4S Left' },
-  { id: 'pcore0000000000000000002', label: 'CORE One' },
-];
 
 export const declaration = (
   name: string,

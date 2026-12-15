@@ -13,6 +13,404 @@ How an entry is written and what earns one: `.agents/rules/changelog-discipline.
 News that no release has shipped yet waits in [`docs/changes/`](changes/README.md), one
 file per change, and the release files it here under its own version.
 
+## 0.1.0-beta.4 - 2026-12-14
+
+### Security
+- POST /api/v1/modules installs only a release this server's catalogue names: a row of `index.json` in the modules directory, `core.modules_local` or the marketplace. A `from` or `sha256` that differs from the row is refused with `MODULE_SOURCE_NOT_LISTED`, so an address or digest no longer comes from the request. To install a release that was installed by address before, list it in `index.json` with its `sha256`, or run `prusa-connect module add -from`, which is unchanged.
+- A storage is refused when its directory overlaps a folder this server keeps its own files in, such as `core.modules` or the folder of `core.overlay`. PUT /api/v1/resources/storage/{name} answers `REQUEST_INVALID` and a declared storage stays `failed`; move its files to a folder of its own and set `root` or `path` to it.
+- The web app's page is sent with a Content-Security-Policy that limits a module's scripts, images, fonts, frames and requests to the server's own origin. The policy is defence in depth, because a module can still send data by opening another site in the window. `core.frontend.content_security_policy: report-only` reports what the policy would block without blocking it.
+- The API reference page at `/docs` no longer lets a file of the server run as a worker or a service worker. Its renderer still starts the worker it builds in the page.
+- The grant routes refuse manager and owner on a device, manager on a resource kind, and any dangerous verb, for a module instance (`sink:<name>` or `history:<name>`), with 422 `MODULE_GRANT_TOO_WIDE`. A sink without `manager` cannot read command audit records, and a `manager` grant written earlier stays until withdrawn.
+- Answers from a module's routes and files from its bundle are served as inert documents. Each one carries nosniff and a policy that runs no script, whatever the module sent.
+- [sdk] An HTML or SVG page a module route answers with no longer runs script, and a worker started from a module's script cannot fetch. Draw the page in the module's `ui.entry` bundle and fetch from there.
+- A module address refuses a service worker script: a request with the `Service-Worker` header is answered 403 `MODULE_SERVICE_WORKER_REFUSED`. `Service-Worker-Allowed` stays dropped from every module answer, as before.
+
+### Changed
+- An upload or a move onto a name that a file already holds no longer replaces that file. Before, `PUT`/`POST /api/v1/storages/{storage}/content` and `POST /api/v1/storages/{storage}/moves` replaced it without a word. Now they answer 409 `core.storage/FILE_NAME_TAKEN` and the old file stays. A client that means to replace the file adds `?replace=true` to the upload, or `"replace": true` to the body of the move.
+- A file named `.gcode`, `.bgcode`, `.gco` or `.g` that does not start like G-code is refused with 400 `core.storage/NOT_A_PRINT_FILE`. This includes an empty file and text with no G-code line, such as a README or an HTML page.
+- A stored file sent or printed to a printer under a name ending `.gcode`, `.bgcode`, `.gco` or `.g` may lack that ending in the storage. Such a file is refused with 400 `core.storage/NOT_A_PRINT_FILE` if it does not start like G-code. The printer is not asked anything.
+- `PUT`/`POST /api/v1/storages/{storage}/content` and `POST /api/v1/storages/{storage}/moves` refuse a name a folder holds with 409 `core.storage/FOLDER_NAME_TAKEN`, whether or not the request sets `replace`. A move of a folder onto a file is refused with the same code.
+- Uploading a file whose name is already taken in the Files tab shows "Name taken" on the file with a Replace button before any of it is sent. Moving files onto names that are already there asks once before replacing them. A name a folder holds shows "A folder of that name is already there" and offers no Replace.
+- A file dropped on a printer's page with "Save to storage" on may land on a name that a file already holds in that folder. The page then asks whether to replace that file before it sends anything.
+- POST /api/v1/modules refuses a release older than the installed one with `MODULE_DOWNGRADE_REFUSED` unless the body sets `allow_downgrade`.
+- A row of `index.json` must carry `sha256` when it names a URL. A row that names a local `.tar.gz` may carry one and the archive is checked against it, and a row that names a directory may not.
+- POST /api/v1/modules now fails while `index.json` in the modules directory cannot be read, as the module index already does. Fix or remove the file.
+- The Extensions list imports no extension bundle, and an extension's page imports only its own. A refusal the listing decides, such as a library range no release satisfies, still shows in the list, and an import or setup failure shows on the extension's page.
+- The server refuses to start when `core.diagnostics.send_url` has a host with a character other than letters, digits, hyphens and dots, such as an IPv6 address in brackets or an underscore. Use a DNS name instead, in punycode when it is not ASCII.
+- A module's code in the web app can no longer start a Web Worker, a shared worker or a service worker, because the page's policy carries `worker-src 'none'`.
+- Every answer the server's handlers send without a Content-Security-Policy of their own now carries `default-src 'none'; sandbox`. An API answer, a web app file or a module file opened in a frame, a pop-up or a tab runs no script and loads nothing. A module's own HTML file no longer works as a framed page.
+- Signing out, an expired session and another person signing in each load a new page. The app clears the browser storage it does not keep and deletes its IndexedDB databases, caches and service workers. A logout sent by PrusaSlicer or another app does the same. A sign-in on a browser another person used last clears it first. The clear also runs when no person is recorded yet, so after this ships each existing user's first sign-in removes the raw `localStorage` keys that modules kept.
+- [sdk] A module can no longer be granted `admit_device`, so `device.approve` with no principal answers `ErrDenied`, and the module receives no registration frames as itself. An approval for a person the module is serving is not changed. A `configure` verb sent as the module itself is refused for the same reason.
+- [sdk] A file sent straight to a printer is a transfer with no storage and no source, in `GET /api/v1/devices/{device_id}/transfers`, in the `com.prusa.connect.device.transfer.started` event and in `event.TransferStarted`. A reader that took both as always set sees them empty.
+- [sdk] On a file sent straight to a printer, a module's `device-upload-action` entry runs once the file has landed, and not when the send fails.
+- Settings panels have a border and a fixed minimum header height, with small action buttons.
+- [sdk] Go 1.27.5 now builds the server and every container image. Building the server from source, or a module against the sdk, needs Go 1.27.5
+- The history now holds printer measurements for 30 seconds before it writes them, which cut its disk writes to about a quarter with three printers. A power cut loses up to the last 30 seconds of measurements, and a chart opened during a print can show a straight line over those 30 seconds.
+- Delete now stays in the menu of a file or folder on a printer when it cannot be used, greyed out with the reason under it. The selection bar keeps its Delete too and says why none of the ticked items can go.
+- [sdk] `ScopedStore`, the type of `host.store`, now requires `loaded`, `error` and `ready()`. A module can tell when its records have loaded and why a read or a write was refused. Before, the type had only `get`, `set`, `delete` and `keys`. A `ScopedStore` that you define yourself, such as a test double, no longer type-checks until it adds `loaded: true`, `error: undefined` and `ready: () => Promise.resolve()`.
+
+### Added
+- [sdk] `fault.StorageFileNameTaken`, code `core.storage/FILE_NAME_TAKEN`, is the 409 the storage REST API answers an upload or a move onto a name a file holds without `replace`. A client asks the person whether to replace the file, then sends the same request again with `replace` set to true. A module's own `storage.write` replaces and never gets it.
+- [sdk] `fault.StorageFolderNameTaken`, code `core.storage/FOLDER_NAME_TAKEN`, refuses with 409, `replace` or not, a REST upload or move onto a folder's name and a folder moved onto a file. A client offers no replace for it and asks for another name.
+- [sdk] `fault.StorageNotAPrintFile`, code `core.storage/NOT_A_PRINT_FILE`, is the 400 the storage REST API answers to a file that does not start like G-code. It answers an upload, a move or a send to a printer that gives a file a name ending `.gcode`, `.bgcode`, `.gco` or `.g`. A module's own `storage.write` is not checked.
+- [sdk] `manifest.ParseUI` reads only the `ui` block of a `module.yaml`, for a host that serves a bundle it already installed
+- [sdk] `connectorapi.VerbFileUploadSequential` is the key `core.feature.file_upload_sequential`, which a driver declares when it reads a file once, from its first byte, after making room for it. A second open of such a file fails the transfer, and `connectorapitest.SequentialContent` counts the opens in a driver's tests.
+- `PUT /api/v1/devices/{device_id}/files/content` sends the request body straight to a printer whose driver declares `core.feature.file_upload_sequential`, and stores no copy on the server. It takes `operate` on the printer and `write_storage` on the storage kind, and a request without a `Content-Length` is refused with `core.validation/LENGTH_REQUIRED`.
+- In `make demo`, the `echo` printer lists a storage held in memory and takes a file straight from the browser, with no copy on the server. A device on the `echo` connector reports its files to the connector's `/files` route and fetches a file it is sent from `/content`, once and from its first byte.
+- With "keep" off, the printer page sends a file straight to a printer whose driver reads it once. It checks the name on the printer before the first byte goes.
+- The jobs routes report `size`, the printed file's length in bytes. `POST /api/v1/devices/{device_id}/print` takes `size` and refuses a printer file of another length with `core.storage/FILE_NOT_FOUND`, and `GET /api/v1/devices/{device_id}/files/thumbnail` no longer serves a file whose length differs from its `size`.
+- [sdk] A driver may report the printed file's length at `/job/size`, beside `/job/path`.
+- [sdk] `connectorapi.ErrNothingAtPath`: a driver wraps it beside `ErrListingRefused` when the device says the path it was asked about holds nothing.
+- A camera's settings turn its picture by 0, 90, 180 or 270 degrees, for a camera mounted on its side or upside down. GET /api/v1/cameras answers the `rotation` config key, and the browser turns the picture and live view, while stored and downloaded pictures stay as the camera took them.
+- A module's own control turns a camera's picture with `rotate` on the `CameraSettings` store of `@prusa/connect-ui/data`, which keeps the camera's other settings
+- GET and PUT /api/v1/printer-address report and store the address printers dial, and GET /api/v1/ui shows a stored address without a restart. `GET /api/v1/printer-address` also reports where the address comes from and this machine's addresses, best first, each with its interface name and a kind of network, virtual or tunnel. `PUT /api/v1/printer-address` stores it, and an empty address makes it follow the server. The stored address wins over the one the setup wizard wrote and loses to `core.frontend.printer_address` in `config.yaml`, which the API refuses to change. A build older than this one refuses to start while `config.d/resources.json` holds `printer_address`; remove that member to start it.
+- `GET /api/v1/setup/configuration` carries `contained`, true when the server runs in a container whose addresses are its own.
+- Settings, Server, Network has an Address for printers section where an administrator chooses Automatic, one of the server's addresses, or another address. Automatic follows the server, and an address is stored as a fixed one. The section is read-only while `core.frontend.printer_address` in the configuration file sets the address.
+- The setup wizard warns that the history wears out an SD card, and suggests a USB SSD or a high-endurance SD card on a Raspberry Pi
+- [sdk] `connectorapitest.NewFailingSequentialContent` gives a driver's tests a content that opens once and fails after its first bytes. A driver that reads a file once can check with it that a failed read leaves no part of the file on its device.
+
+### Fixed
+- The file page shows the slicer details of the file as it is now, after an upload or a move replaced it.
+- A Moonraker printer whose Klipper has shut down, for example after M112, or stopped with an error, now shows ERROR. Before, it showed IDLE when no print was running.
+- A backup did not include the print history the first-run wizard creates, or any other SQLite store declared with `type: core/sqlite`. Backups now include them.
+- The setup wizard can now set sign-in and HTTPS on a server started with the shipped `config.yaml`. The file no longer writes out those keys with their default values, and shows them in comments instead.
+- A head of a CORE One INDX that sits in its dock shows Parked while another head prints, instead of -1 °C. The printer reads only the head on the carriage and sends -1 for the others, which the xBuddy connector now treats as no reading.
+- A camera added while the dashboard was open now shows in a card's settings without visiting the Printers page or reloading
+- Choosing Keep both for a file whose name the printer already holds now says it checks the printer and no longer says it deletes the file. The row reads "Checking the printer" while the file is sent, because nothing is deleted.
+- An installed extension keeps starting after a server update adds a manifest rule for new releases, such as the required `license`
+- The Extensions page shows why an extension failed to start, such as a data folder another extension left, where it showed only "Stopped: start-error"
+- [sdk] A module driver whose file the host cannot open or read now gets an error from `driver.content` at once. Before, its read waited until the transfer's deadline.
+- A storage upload or an offline update bundle that the server refuses before it reads the body no longer keeps the connection open when the client stops sending. The server now closes such a connection after one minute with no byte.
+- `POST /api/v1/devices/{device_id}/files`, `PUT /api/v1/devices/{device_id}/files/content` and `POST /api/v1/devices/{device_id}/print` with a `storage` refuse a `path` that starts or ends in white space, ends in a slash or a dot, or holds a control character. Such a request gets `core.validation/REQUEST_INVALID`, since a printer could store the file under a different name from the one the transfer and the answer reported.
+- The printer page asks before it closes while a firmware file that it will flash is still on its way to the printer. Before, it closed without asking, and the file landed but was never flashed.
+- The printer page now says why a dropped file was not sent when the server refused it, for example a file that is not a print file.
+- A print start on a Buddy printer no longer ends as unanswered when the printer takes more than 60 seconds to begin the print. The start now waits up to `start_print_deadline`, two minutes by default, and the connection stays open, though `POST /api/v1/devices/{device_id}/commands` still answers at `core.api.request_timeout`.
+- In the dark theme, printer cards on the dashboard use the page background, as cards on the Printers page do.
+- A file that keeps both of its names now shows one row under its new name while it is sent. The row of the name that was dropped no longer stays beside it for a second.
+- A file deleted on the printer, for example through PrusaLink, now leaves the printer's file list. A file uploaded through PrusaLink or sent from this server stayed listed after such a delete until its folder was read again.
+- A file the printer finished receiving can now be deleted from the printer's file list without restarting the server. The list kept it read-only, with no Delete, after the printer had moved it into place.
+- A Buddy printer that answers a command with a frame the server cannot read no longer holds its other commands for 60 seconds. The command fails at once with `core.printer/COMMAND_UNANSWERED`, so storage refreshes, file listings, thumbnails and uploads go on. The title of that code now reads "The printer gave no usable answer to the command", because the printer may still be connected. Some firmware sends such a frame for a G-code file whose metadata comments have a quote before the `=`.
+- A file on a Buddy printer whose metadata the server cannot read is now listed with its name, size and time, without the metadata. Files whose metadata comments have a quote before the `=`, as Cura writes them, give such metadata.
+- The nozzle, bed and chamber temperatures on the dashboard tiles and the Printers screen now follow the printer without a page reload. A printer's issue note now comes and goes with the issue.
+- After a USB stick swap, a print on Jobs or the printer page no longer shows another file's picture, and Print again no longer starts another file. An xBuddy print is now named by its file's long name, such as `/usb/spacer.bgcode`, everywhere except in prints recorded before this version and paths over 103 bytes.
+- A print whose file on the printer now has another size shows no picture on Jobs and on its own page, and Print again does not start it. Prints recorded before this version, and prints on a printer that reports no size, work as before.
+- The update screen now says that updating pauses the prints that are running, and that you resume them yourself afterwards. Before, it only asked whether to allow a restart while printers were working.
+- A camera whose live view plays no longer shows a red problem icon because its snapshot address does not answer. The icon comes back when the live view stops, if the snapshot still fails.
+- The Live label on a camera's picture now sits in the corner and no longer covers the middle of the picture.
+- Dropping print files and a firmware image together on a printer now asks once, offers to print, flash or copy, and sends every file. Flashing copies the other files first and then installs the firmware. Before, the question listed only the print files and the firmware image was never sent.
+- In some browsers, Safari among them, a click on a row of the Jobs, Storage or People list, or on a folder in a printer's files, now opens that row. It opened the last row of the list instead.
+- The release notes of an update on Settings, Updates now show their headings, lists, code and links formatted. Before, they showed the markdown signs as typed.
+- On a printer's Printer tab, the temperature and the parked label of each head in the Tools table follow the printer, as the header does, without a page reload.
+- A new print on a Buddy printer no longer shows the time left of the print before. It stayed until the printer sent its own, which can take 20 seconds, and was stored on the new print.
+- The setup wizard, the first-run banner and the suggested certificate names now list the server's addresses in the order a printer is most likely to reach them. The address the default route sends from first, then ordinary adapters, then WSL, Hyper-V, Docker and VM adapters, then VPN tunnels. On Windows a WSL address no longer comes before the Ethernet one.
+- The setup wizard no longer writes the address it detected, so the address printers get follows the server when its address changes. A page opened at localhost or a `.local` name offers the server's network address, a container offers none, and a hint says a printer may not resolve a `.local` name. An address with a port, a typed host, a printer listener of its own or printer encryption is still written.
+- The add-printer page says where the printer address comes from, warns about a .local name, and offers to replace a stored address the server no longer has. The offer sends the address the page is open at to the server and keeps the saved scheme and port. It is left out when `core.frontend.printer_address` in the configuration file sets the address, which the note then names.
+- `core.frontend.printer_address` and the address stored for printers are refused with a port outside 1 to 65535, and an IPv6 host counts its brackets against the 20 bytes a printer keeps.
+- On an encrypted install the add-printer page and the Automatic address give printers the scheme and port of their own listener instead of the web app's. A page opened at a VPN tunnel, Docker or VM address offers the server's network address, and only a network address is offered to replace a stale one.
+- A refused sign-in says to ask an administrator for a new password when the password is forgotten, in plain words. It used to say that an administrator sets a new password for an account whose password nobody has.
+- A camera that has no still picture yet, such as one that only streams, no longer shows "Camera image could not be loaded".
+- A folder made from this server no longer stays in the printer's file list once it is deleted on the printer, such as through PrusaLink. It stayed listed, also after a refresh, until its parent folder was read again.
+- A request that a reverse proxy refuses with a 413 and no error code, such as an upload over its body limit, now names the proxy setting to raise. It used to show `HTTP 413`.
+- The question a file dropped on a printer page asks no longer shows "Send 0 files" and "Copy to printer" while it closes.
+- Switching to another tab or printer while a camera's live view plays no longer replaces the page with an error, and the live view is stopped.
+- A file list's selection bar wraps onto a second row when the page is too narrow, so Delete is no longer hidden past the edge.
+- [sdk] A module's typed client sent every request to the namespace it was generated for. A module installed under another namespace, such as a fork or a local build, reached the wrong mount. `bind(client, namespace)` and `bindOperations(transport, namespace)` in a client written by `generate-client-sdk -module` now take the namespace the module runs under, and a page passes `host.namespace`. With no namespace, a request is sent to the generated one, as before. Regenerate a client to get the argument, and add it to `src/index.ts` yourself, because the generator writes that file only once.
+- Load filament and Unload filament on a Prusa printer now report done only when the printer has finished, and a command sent meanwhile waits instead of being refused. `POST /api/v1/devices/{id}/commands` answers them once the printer has started, with `"pending": true` and the `command_id`. `GET /api/v1/commands/{command_id}` says how they ended.
+- Load filament now takes the MMU slot to load, as the argument `slot`. On an XL or a CORE One INDX, Load filament and Unload filament take the head, as `tool`. The web app offers both. On a printer with an MMU a load did nothing, and a tool changer could load only its active head.
+- The filament menu of a printer's page now offers Let the printer pick, a load that names no filament type. A printer with a tag reader then loads the data of the spool's OpenPrintTag. A type picked from the menu loads that type and leaves the tag out, as the printer's firmware does.
+- Load filament on a Prusa printer whose MMU is on is refused with `core.validation/ARGUMENT_MISSING` when it names no `slot`. The printer accepted such a load and loaded nothing.
+- Load filament and Unload filament on a Prusa printer are refused with `core.printer/VERB_NOT_ALLOWED_IN_STATE` unless the printer is IDLE, READY, PAUSED, STOPPED or FINISHED, as Prusa Connect does. A load sent to a busy printer ran as soon as the printer was free.
+- The material chip of a printer's page says Loading filament or Unloading filament while the printer runs one. It adds that the printer may be waiting for a person at its screen. It opens on the MMU slot the printer feeds from, and forgets a slot or head picked on another printer.
+- The setup wizard's encryption step now shows the web app's certificate and key from the configuration file as fixed. One note under the web encryption switch says so, whether the switch is on or off.
+- The setup wizard now waits until the browser reaches the new HTTPS address, and says how to trust the certificate or turn HTTPS off. When HTTPS fails to start and the server returns to its earlier address, it shows the server's message.
+- The setup wizard's summary now warns before a confirm that moves the web app to HTTPS with a certificate the server made. The encryption page explains how to trust the root certificate and how to turn HTTPS off.
+- In Safari, a file's picture in the printer Files and Storage lists showed only part of the plate, enlarged to fill its box. The picture now fits the box, as it does in other browsers.
+- A file that is still being uploaded into a disk storage no longer appears in its file list. Temporary files left by a server that was stopped during an upload are removed when the server next builds that storage.
+- Inside PrusaSlicer 3, the account menu of the web app no longer offers Sign out, which ended only the page's session. The slicer stayed signed in and the page waited for it.
+
+## 0.1.0-beta.3 - 2026-12-04
+
+### Security
+- The Fractal module lists a printer of a server only to a person who may observe that printer, in `GET <mount>/nodes` and `GET <mount>/nodes/{path}`. Before, every person who may view the link read the serial number and the state of every printer the server keeps a copy of.
+- `PUT /api/v1/connector-endpoints/{name}` refuses an address that holds a user name or password, or any "@", with a 422. The escaped "%40" is refused the same way. An endpoint already stored with either is no longer listed by `GET /api/v1/connector-endpoints` or dialled. It is reported as a configuration failure by its name alone.
+- A write that a browser sends from an origin off the allowed-origins list is refused with 403 `CROSS_ORIGIN_REFUSED`, so a malicious page can no longer install a module. A reverse proxy that rewrites `Host` over plain HTTP needs its public origin under `core.api.allowed_origins`.
+- In open mode, a name off the allowed-origins list gets 403 `HOST_REFUSED`, so a page cannot point a name it owns at the server. An address, a name of one label and a local-network name such as `printers.local` are always answered. Any other name is refused for every client, the CLI and PrusaSlicer included. To keep using one, open the server by its IP address and add the name under Settings, Server, Network, or under `core.api.allowed_origins`. The web page on such a name shows this refusal and what to do, not a sign-in form.
+- In printer connector mode `token` and `both`, a printer that already has a token and registers again gets a new code, which an operator approves. Before, a caller that knew a printer's fingerprint, shown as `unit_uid` by `GET /api/v1/devices`, could collect that printer's token from `/p/register`. A printer that was factory reset no longer gets its token back by itself, so approve its new code in the list of new printers.
+- A printer connector in mode `none` or `fingerprint` writes a warning to the log at start, because a caller that knows a printer's fingerprint can connect as that printer there. The first-run wizard says the same beside the choice that admits every printer.
+
+### Changed
+- A server with the Fractal module and no `accept` block now listens on `127.0.0.1` for the nodes of its own printers, on two ports the system chooses. Its link status says it accepts nodes, and a program on the same machine can join it.
+- The Fractal module shows each printer of a server as a node of its own, at `<server path>/<printer identifier>`. Its interfaces have the instance `1`, or the number of a head or slot, so a call names the node of the printer and not the server.
+- A printer that is offline is marked stale on the servers above, and no longer reads `BLOCKED` with empty readings.
+- `GET <mount>/nodes` of the Fractal module lists a server that reports no interface of its own, with `interfaces: 0`. It is connected while a node under it is.
+- A call a person sends through the Fractal module to a printer of the same server needs that person's `operate` permission on the printer. Without it the answer is `CALL_DENIED`. The call runs as the module, so `sink:fractal` needs the operator role on that printer.
+- A server whose `accept.verification` is `jwt` needs a join token for each of its own printers, in the new setting `printers.join_credentials`. A printer with no token there is not shown to the network.
+- A server prints a shared file on its own printer with `PrintFile` and a `fractal` URL on the node of that printer. A file the server shares itself prints from its storage with no copy, and a file from a server above is fetched once.
+- [sdk] A server that ran with no server above it and has a printer, or any node below it, no longer joins another server when it gets a `join` block. Its link shows `GRANT_REFUSED`, it stays at the top of its own tree with its printers, and it joins after its data directory is deleted. A server that joined another one and has a printer keeps its place when its `join` block is removed. `join.Decide` and `Joiner.Join` of `sdk/fractal/join` refuse with `ErrHasChildren`.
+- The default of `stream_max_bytes` of the Fractal module is 32 MiB, down from 256 MiB. A server sets that much free disk aside for each server and each printer below it, and refuses the one that no longer fits.
+- The `starting` log line names the configuration file by its absolute path in `config=`, so the path to pass to `-config` can be copied from it.
+- A flash or an upgrade now always names a firmware file, so the server never sends the printer a bare `M997`, which the printer firmware crashes on. The `path` argument of `core.command.flash` and `core.command.upgrade` was optional, and a request without it was sent as `M997` with no file. It is now required, and a request without it is refused with `core.validation/ARGUMENT_MISSING`. A path the printer cannot flash, such as an empty one, is refused too, and nothing is sent. Callers must send the firmware file's `path`.
+- An upload to a storage over the size limit is refused before its body is sent, with
+  `core.validation/UPLOAD_TOO_LARGE`, which names the limit
+- The Cameras view groups a printer's cameras under one name and print progress, with playback, fullscreen controls and a link to each camera detail.
+- Cards hide the sort control when no choices are available.
+- Print percentages appear beside the job filename in the shared footer. Camera previews have no bottom name strip.
+- The Now tab and dashboard camera cards share the same camera workspace. Now shows the selected camera name above its picture.
+- A camera problem indicator opens all known causes and leaves healthy cameras unmarked.
+- Camera settings open within the frame and keep supported module controls available in the fullscreen workspace.
+- The Add camera dialog starts with the camera type and shows only the connection fields that type needs. It keeps the current printer, labels the input Name and places Add camera below the empty list message.
+- An extension's page under Settings, Extensions opens on its Settings tab, or else on a tab of the extension's own, such as How to. The extension's own tabs come right after Settings.
+- An operator can no longer hide a module's settings tab, such as How to, or its card on a printer's Printer tab. An entry of either in hidden_contributions is dropped.
+- The Where it shows tab no longer lists a page kept out of the sidebar, whose switch changed nothing.
+- A browser that opens an extension's address without signing in gets a page with the extension's name and summary, instead of an error. PrusaSlicer's Physical printer tab shows it for the PrusaSlicer 2 Connector.
+- The Controls tab steps 10 mm at a time unless another step is chosen. A 1 mm step barely shows on a printer.
+- Installing or updating a module takes the admin role on the organization. Configuring a resource kind is no longer enough for `POST /api/v1/modules`.
+- Planning a module install takes the admin role on the organization too. `POST /api/v1/modules/plan` only feeds an install.
+- The Extensions page greys Install and Update for a person who is not an organization administrator, and says why.
+- Switching on a module installed without approval takes the admin role on the organization. A manager of its resource kind still switches an approved module on and off.
+- After the upgrade, an organization administrator should look over the installed modules. A module a manager of one resource kind installed or switched on before keeps running.
+- A server older than this version refuses to start on a database this version has opened, and says the database was migrated by a newer build. To go back to an older version, restore the backup taken before the upgrade.
+- A server that reads its updates from GitHub offers only stable releases while it runs a stable version. A server on a prerelease, such as `1.2.0-beta.3`, is still offered every newer release.
+- A server that is not paired with the Beta Portal now takes its online updates from the public GitHub releases of `prusa3d/prusa-connect`. It no longer asks to be paired. A paired server still takes them from the Beta Portal, and `core.upgrade.release_repository` still names a GitHub repository that is read even while paired.
+- Settings → Server → Updates says where the listed releases come from: GitHub, with the repository, or the Beta Portal while paired.
+- Settings → Server → Updates shows the newest release and folds the older ones into a list that opens on a click. The notes of a release open in a dialog from its "Release notes" button.
+- Settings → Server → Updates lists "Releases from the Beta Portal" as a source of its own. A server that is not paired shows one line with a "Pair" button that opens the pairing steps.
+- [sdk] A host opens no print from a new `/job/id` while `/state` is `IDLE` or `READY`. Before, such a reading opened a print and ended it at once. A driver reports a new id with a state that says the print is on the bed or has ended.
+- [sdk] `connectorapitest` fails a driver that reports a new `/job/id` only while `/state` is `IDLE` or `READY`.
+- A server whose Beta Portal access is suspended, or whose pairing the portal refuses, takes its online updates from the public GitHub releases until the access is back.
+- Settings → Server → Updates shows the GitHub releases while the Beta Portal access is suspended, and says so in the pairing.
+
+### Added
+- The list of the folders other servers share has a print button on each print file. It prints on the printers under the server sharing the file, and on a printer of this server once an operator gave the Fractal link the operator role on it.
+- A print of a shared file by a person who administers a printer of this server gives the Fractal link the right to operate that printer. The dialog says so under the printer before the print, and the right stays.
+- A server with a `files` block of the Fractal module keeps the state of every printer below it, whatever `shadow.patterns` selects.
+- A printer driver can run in a module of kind `driver`, outside the server's binary. An endpoint names the module's instance as its connector, and the server dials the printer through the module's process. An upgrade or a settings change of a driver module waits until its printers finish printing.
+- `core.api.max_upload_size` sets the largest file one upload to a storage may be, 200 MiB by default, and
+  `GET /api/v1/ui` reports it as `max_upload_bytes`
+- [sdk] A module can add a column of its own to the Jobs listing with the slot `job-column`, and a section to a print's page with `job-section`. Both hand the module the id of the print. The manifest names the column's heading, so the table's columns are known before the bundle loads.
+- Cameras that receive images can declare their minimum image interval with the optional min_interval setting. The Cameras tab displays this value when it is set.
+- `GET /api/v1/devices` takes `sort=camera`, which lists first the printers that have a camera the caller may see and orders each group by name. With `order=desc` the printers without a camera come first.
+- [sdk] A module draws controls over the picture of a camera of a type it offers with the slot `camera-overlay`, wherever the core draws the picture. It is handed the camera's name, and only the module that offers the camera's type is drawn there.
+- The Printers page sorts by Cameras first, which lists the printers with a camera first over every page. Each page keeps a printer's cameras together in the grid.
+- On a printer's Now and Cameras tabs, F opens the camera in full screen and closes it, and Space starts or stops its live view. With several cameras the keys act on the one under the pointer. They also work in the full screen view of the Printers page and the dashboard.
+- An app that shows the web app in a web view sets its language and its theme, and signs the person in, with the calls PrusaSlicer uses. The app puts `window._prusaApp` on the page, opens a page session and calls `window._prusaConnect_v2.init`.
+- The Status tab of a printing printer that prints more than one object draws them on a plan of the bed, zoomed to the objects, and lists them. A person who may operate the printer can cancel one from either. It needs a printer that reports cancellable objects, such as Buddy firmware, and a file sliced with labelled objects.
+- `GET /api/v1/devices/{device_id}/files` answers `objects` with the outline of each labelled object, when it is asked about one print file.
+- [sdk] `connectorapi.File` has `ObjectsInfo`, the slicer's `objects_info` value as the device sent it. A driver fills it on the one file a listing is about.
+- The Storage page deletes every ticked file and folder from the selection bar. It asks once before it
+  deletes, and when the storage keeps some of them, it names the ones that stayed.
+- Settings, Appearance has a Language control. This browser keeps the choice, and Automatic goes back to the browser's language, then the server's default.
+- When the page is in Czech, an error a Prusa printer reports shows in Czech, in the words of the printer's own Czech firmware.
+- When the page is in Czech, every error the server reports shows its title and what to do in Czech. The English message and the code stay beside it.
+- `GET /api/v1/registrations` and the `com.prusa.connect.device.registration.announced` event carry `replaces`, the id of the device a waiting printer is already on this server as. The Add a printer page warns that approving such a request takes away the access that printer has now.
+- [sdk] `event.RegistrationAnnounced` has the field `Replaces`, so a struct converted to it needs that field too.
+- `GET /api/v1/server/version` names where online updates come from, with `update_repository` and `update_portal`. The first is the GitHub repository read while the server is not paired with the Beta Portal. The second says whether a pairing moves the updates to the portal.
+- [sdk] A module's bundle can call `host.describeSetting(key, hint)` to give a setting on its Settings tab a title and the value it uses while the field is empty. A core without it leaves `describeSetting` out, so a module checks for it.
+- The container image has a `beta` tag on ghcr.io and Docker Hub that follows the newest prerelease. `latest`, `X.Y` and `X` still follow stable releases only, and appear with the first one.
+
+### Fixed
+- The server reconnects to a Moonraker printer after Klippy restarts, restoring state updates. Previously, the printer's state could remain stale while Moonraker stayed connected.
+- A backup made while no update was waiting was named as if it led to a version called `unknown`, such as `20261123T104715Z-0.1.0-beta.1-to-unknown`. It is now named after the date and the version that made it, such as `20261123T104715Z-0.1.0-beta.1`, and the Backups page and `prusa-connect backup list` show only that version.
+- `admin list`, `admin reset-password` and `registrations` stop and print the absolute path of the database when it does not exist, instead of creating an empty one and reporting no accounts or registrations. They also say which configuration they read, and `admin list` with no accounts and `admin reset-password` with an unknown username name the database.
+- The startup warning that the server's address is a bridge address, and the matching Network page notice, appear only on a bridge network. Macvlan, ipvlan and host networking on a Linux host no longer show them.
+- On a printer page and on the Storage page, a file dropped anywhere in the window now uploads, not only one dropped on the small upload box.
+- A tooltip shows above an open popover or dialog. Before, an open popover covered the name of the control under the pointer.
+- The table view on a printer's Files tab shows the Modified column again in a wide window, also for a printer that takes uploads.
+- The State filter on the Printers page now lists a switched-off printer under Offline instead of under the last state it reported. In `GET /api/v1/devices`, such a device now matches `state=OFFLINE` and is counted and sorted under `OFFLINE`, while its `state` field keeps what it last reported.
+- Extensions can now be installed on Kubernetes with the shipped manifests. The ConfigMap now sets `core.modules` to the writable config volume, where before every install failed writing beside the read-only configuration file.
+- `prusa-connect backup create` now uses the PostgreSQL backup mode set in `core.upgrade.postgres_backup`, as `backup restore` already did. When the database is left out of the backup, its error names `-postgres pg_dump`, the configuration key and `-acknowledge-external-postgres`.
+- A CORE One INDX and a CORE One L INDX report their build volume: the Prusa driver now recognises the model names `COREONEINDX` and `COREONEL-INDX` their firmware sends. On firmware that lists tools by number, an INDX shows four heads unless it lists a fifth or higher, and then eight.
+- A transfer stopped before the printer answered its start is stopped on the printer too
+- A printer that resumes a transfer the server no longer holds is told to stop it
+- The app pairing page opened with `?embed=1`, as PrusaSlicer 3 opens `/pair` in its own window, shows without the sidebar and the header, so the person cannot leave the approval.
+- A first-run step that fails with `core.internal/UNEXPECTED` now logs its cause under the trace id. One such cause
+  is a `config.yaml` made unreadable or invalid after the server started.
+- A new API credential valid for 365 days is no longer refused when the browser's clock runs slightly ahead of the server's
+- An RTSP camera that refuses a request without credentials, such as a Reolink, now opens in the live view. The server sends the credentials with every request after the camera first asks for them.
+- The container image carries the Buddy3D camera extension in `/opt/modules/buddy3d-camera`. Earlier images left the folder out.
+- An account, API credential or pairing request under `/api/v1/auth/`, `GET /api/v1/principal` or a first-run
+  request under `/api/v1/setup` that ends in `core.internal/UNEXPECTED` writes the reason to the log under the
+  trace id. An account store that could not be written is an example.
+- A caller that closes an account, API credential or pairing request under `/api/v1/auth/`, or
+  `GET /api/v1/principal`, before the answer is now counted as `core.validation/REQUEST_ABANDONED` with status
+  499. It was logged as an error with `core.internal/UNEXPECTED`.
+- The full screen button of a dashboard's wall view puts the wall over the whole screen, where it did nothing in Chrome, Edge and Firefox. A browser that has no full screen for a page, such as Safari on an iPhone, no longer shows the button.
+- A temperature target typed outside what the printer allows is refused with a message, such as "At most 55°C" for a CORE One chamber. Set on the nozzle, bed and chamber targets waits for a figure in range instead of lowering it to the limit and reporting the change as done.
+- A speed, flow, chamber fan or chamber light figure typed outside its range is refused with a message, such as "At most 200%", and nothing is sent. Enter or leaving the field no longer sends the nearest end of the range in its place.
+- [sdk] A tool now reports the nominal weight of a full spool at `material_package_instance/package/nominal_netto_full_weight`, as a Prusa printer sends it for an OpenPrintTag that carries no actual weight. The member is `connectorapi.MaterialNominalFullWeight`, and `connectorapi.ReportedMaterial` gains the field `NominalFullWeight`, so a struct converted to `ReportedMaterial` needs that field too.
+- The Health tab in Settings, Server, now updates when a printer connects or disconnects, is renamed or retired, or when you lose access to one. Before, it showed the state from when the page opened until you reloaded it.
+- Over plain `http://`, the copy buttons in the new API credential dialog and the dashboard share dialog said the copy had worked, but the clipboard did not change. They now copy the value, and a copy that cannot work says that it failed.
+- A printer's Files tab lists the newest files first again, as it did before 0.1.0-beta.2. The Cards view, and a pane too narrow for the Modified column, offer the Sort by menu and direction buttons the Printers page uses, with Modified, Name and Size.
+- In Czech, the chamber temperature, the allowed pages under Settings → Server → Network and the trust notes of an extension no longer show in English.
+- In Czech, the camera controls over a picture and printing a file another server shares no longer show in English.
+- The web app opens in the language `core.frontend.default_language` names when the browser asks for none the app has, and the sign-in page opens in it too. Before, the page always opened in English for such a browser.
+- A CORE One INDX no longer reports "This server is not reading the device's telemetry fast enough" all the time. A printer with several heads now gets a telemetry queue that holds a whole frame of its telemetry, so none of it is dropped while the server keeps up.
+- Over HTTPS, the web app and API accept TLS 1.2 and 1.3, so PrusaSlicer 2.9 can reach the PrusaSlicer 2 Connector.
+- The Controls tab no longer turns its axis controls off when the printer stands just past the build plate. A step from there goes back toward the plate by its own size, never further out.
+- The Controls tab no longer holds every control when the printer reports a height between two steps of the Z slider. An MK4 does that after Home, and a reload did not free the controls.
+- The nozzle on the Controls tab's build plate is drawn where it stands on the grid, and on the plate's edge when it stands past it. It used to sit inside a smaller, squashed area and was missing past the plate.
+- The print sheet on the Storage page now shows how much of the file is sent, in percent.
+- A server bound to one address announced every address of the machine over mDNS, on every network. It now announces only the bound address, on the network that holds it, and listens for printers only there
+- A printer whose registration code ran out after 24 hours can register again. Before, `POST /p/register` answered 500 for that printer until the server restarted.
+- The name of a long file no longer overlaps its step in the list of files on their way. The step now narrows and wraps beside it when the two do not fit side by side.
+- PrusaSlicer 2 keeps showing the PrusaSlicer 2 Connector page on the Physical printer tab, instead of replacing it with "Something went wrong" after a second.
+- Settings → Server → Updates scrolls to the current update when a release is staged, so the click no longer seems to do nothing.
+- Settings → Server → Updates marks the staged release "Already staged" and holds every other Stage button until that update is finished.
+- A server that reads its updates from GitHub no longer offers the version it already runs.
+- A server that reads its updates from GitHub lists the highest version first, also when a patch of an older line was published later.
+- A print started on a Buddy printer that was idle after a print no longer adds a second job under the number of the print before. That job ended at once with the outcome `unknown`, so Jobs showed one row too many and the job events told "started", "ended" and "started" again for one print.
+- A server that cannot read the releases from GitHub answers `RELEASE_SOURCE_UNAVAILABLE`, and a GitHub rate limit answers `UPGRADE_SERVER_LIMITED` with the wait. Both were an unexpected server error before.
+- A server paired with the Beta Portal no longer offers the version it already runs.
+- The Stage button of a release reads "Staging…" while the server downloads and verifies it.
+- The copy button beside a value to copy, such as an API token, is as tall as the value's field. It was about a quarter shorter.
+- A camera that starts sending pictures, such as a newly paired Buddy3D camera, shows its picture without a page reload
+- A printer whose firmware offers only `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` can connect to the printers' own TLS listener. The listener now accepts that suite beside `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`, and its startup log line names both under `cipher_suites`, which replaces `cipher_suite`.
+- Staging an online update no longer stops after 30 or 60 seconds on a slow link. The server and the web page wait until the release is downloaded and verified. Each file of a release from GitHub may take up to ten minutes to download, as one from the Beta Portal already could.
+
+## 0.1.0-beta.2 - 2026-11-24
+
+### Security
+- `GET /api/v1/storages/{storage}/content` no longer serves a stored file as a web page that runs script with the session of whoever opens the link. A file this server serves itself now takes its type from its name and is sent as a sandboxed attachment the browser never sniffs.
+- The server is built with `github.com/gorilla/websocket` at commit d67f418, which fixes GO-2026-6278: a WebSocket client drew its frame mask keys from a weak random source.
+
+### Removed
+- The web app has one appearance, and the Skin choice is gone from Settings. Earlier a person chose Prusa, Slicer or Prusa PRO under Settings, Appearance, and the browser kept the choice. The app now ignores a stored choice and deletes it. Theme and text size stay.
+- `GET /api/v1/ui` no longer returns `skin`. Earlier it named the brand style the server was configured with. A client that read the field now finds it absent and should stop reading it, because the web app has one appearance. The generated TypeScript client's app settings type loses `skin` with it.
+- The `core.frontend.skin` configuration key is retired, and a server whose configuration still sets it starts and ignores it. The server logs a warning with the file and the line to delete, because the web app has one appearance and no key chooses it.
+- [sdk] `@prusa/connect-ui` no longer exports `applySkin`, `skin`, `DEFAULT_SKIN`, `SKIN_NAMES`, `SKIN_STORAGE_KEY`, `SkinStore` or the types `Skin`, `SkinStorage` and `SkinStoreOptions`. The `skin` toolbar of the library's Storybook is gone as well, and the `data-skin` attribute selects nothing. A module page that used one of them deletes that code, because the theme has one appearance.
+- [sdk] `AppSettings` and `UI_DEFAULTS` from `@prusa/connect-ui/data` no longer carry `skin`. A module page that read it deletes the read, because the server no longer reports a skin.
+- [sdk] `ViewModeToggle` no longer takes a `size` prop. A module page that passed one deletes it, because the toggle has one size.
+
+### Changed
+- The app pairing page at `/pair` asks only to approve or deny the app, and approves exactly the scopes the app asked for. It says in plain words what the app will be able to do, and a link that carries the code shows no code field.
+- A question on the printer's own screen is shown on a module's tab of the printer's page too, such as the Queue tab, with its answers. It used to be shown only on the Now tab, so a person who started a file from the queue did not see that the printer was asking something.
+- [sdk] A page that imports `@prusa/connect-ui/tokens.css` gets the Ember palette in light and dark with no attribute on the root element. It also gets the denser spacing, corners of 2, 3 and 5px, thin scrollbars and the small and large text sizes. The page body and anything that reads `--font-sans` is set in Inter, while the `font-sans` class names Atlas Grotesk, which the page loads itself. A module's test theme or Storybook that never set `data-skin` changes its look.
+- [sdk] `FileThumbnailProps` from `@prusa/connect-ui/primitives` is a type alias of a union, no longer an interface, so an interface that extends it fails to compile. A module declares its own props as an intersection with `FileThumbnailProps` instead.
+- [sdk] `PageTrail` renames the prop `monoPage` to `sansPage`, which sets the page's own crumb in the sans face rather than the monospaced one. A module page that passed `monoPage` passes `sansPage` or drops the prop.
+- [sdk] `PrinterDetailScreen` no longer draws a Commands tab and ignores `panels.commands`, and a link to the `commands` tab opens Controls. A page that handed a Commands panel moves its content into the panel it hands as `panels.controls`.
+- Add printer in the Printers nearby list uses the orange primary button with a plus icon
+- The dashboard reminds operators to collect finished prints and
+  distinguishes missing completion estimates from an empty queue.
+- The print dialog shows the number of selected printers and offers search
+  and a selected-only view for larger fleets.
+- The print dialog checks printer availability again before replacing a file and
+  discards the replacement request when the open file changes.
+- File details use the stored file name to detect printable files and distinguish
+  a refused or failed read from a missing file.
+- A printer's Controls tab shows position by its corresponding axes and groups homing, Release axes, bed leveling, printer state and Maintenance into one panel
+- A printer's Controls tab has a collapsible Advanced panel for exact commands and the G-code console. Links to the former Advanced tab open Controls.
+- The Advanced panel groups printer commands into panels with named buttons and icons. Print shows the active job name and reported progress beside the playback controls. Compatible printers can use Coordinates alongside exact commands, and the G-code editor can be resized vertically.
+- Set speed and Set flow rate in the Advanced panel can be adjusted using a slider or a numeric field before confirmation
+- The Jobs list uses the same preview size as Printers. A print that ended as the printer returned to Idle appears under its recorded outcome.
+- The Controls tab lets you drag the nozzle in X/Y and set Z on printers that report a build volume and support the movement commands. The panel shows the position reported by the printer and sends the move when you release the control.
+- The light theme uses the PrusaSlicer palette for the page background,
+  navigation, header, and neutral card outlines.
+- The filament overview at the top of a printer detail numbers feeder slots from one, for example Slot 5.
+- On the Printers cards and camera views, Sort by picks the field and two adjacent arrows pick the direction.
+- Home, Release axes and the move controls work only while the printer is idle, ready, finished or stopped. Earlier only a running print held them.
+- On a printer's Now tab, the camera and the Upload a file drop target take a third of a wide window, so both grow with it.
+- A printer that asks for a person with no print on record shows its camera across the whole Now tab card, with no empty column beside it.
+- The first-run wizard stands on the app's page colour, and its list of steps on the colour of the app's navigation, under the app's logo.
+- Settings, Server and Settings, Diagnostics use the full width of the page instead of a narrow column. The server overview shows its cards side by side, and text in a settings pane still wraps at a readable width.
+- A printer's Controls tab draws its picked toggles, its sliders and the nozzle marker in orange, the colour of actions, rather than blue. Print on a file row of a printer's Files tab is orange as well.
+- [sdk] `SliderField` fills its range in orange, because it sets a value on the machine. A module page that wants the blue range uses `Slider` itself.
+- The header, the phone bar, the sign-in page and the first-run wizard show the PRUSA wordmark instead of the word Connect.
+- [sdk] `ConnectLogo` draws the PRUSA wordmark when no `shape` is given. A module page that wants the word Connect passes `shape="full"`.
+- A chamber target above 55 C on a CORE One, or above 60 C on a CORE One L, is now refused. The firmware cuts a higher target down without saying so.
+- The Extensions listing in Settings shows each extension's trust mark as an icon in a column of its own. The icon's tooltip says what the mark means, and the source badges now share one width.
+- `core.api.allowed_origins` refuses an entry no browser sends, such as a wildcard host, a port with a leading zero or a host outside ASCII. Such an entry never matched a request, and the server now refuses to start and names it.
+- The web app and API listener presents a renewed `core.api.tls` certificate within about a second of the files changing, without a restart, as the printer listener already did.
+- The line `the API listener serves TLS` names the certificate's DNS names, IP addresses and issuer, as the device listener's line does, so the log shows which certificate a reload picked up.
+
+### Added
+- The server image carries the simple-queue extension under `/opt/modules/simple-queue`, which keeps a queue of print files for each printer and starts the next one when the bed is clear.
+- A collected app pairing at `POST /api/v1/auth/app-pairings/token` also answers `access_token`, the same credential in the shape of a JWT. The server accepts it in `Authorization: Bearer` and checks it against the credential as it checks `token`.
+- `POST /api/v1/auth/app-pairings/session` trades an app pairing credential sent as `Authorization: Bearer` for a page session of at most an hour in an HttpOnly, SameSite=Strict session cookie. The answer carries the same cookie in its body for an app that sets it in its web view, and revoking the app's credential ends it.
+- [sdk] A module can draw a control under a printer page's header with the slot `device-header`, and on every printer of the listing, in every view, with `device-row`. The host draws neither a frame nor a heading for them, and nothing at all until the bundle registers a component.
+- [sdk] A module page reads `slicer` from the new subpath `@prusa/connect-ui/slicer` to hear the calls PrusaSlicer 3 makes and to send it messages.
+- The web app works inside PrusaSlicer 3, with the page session the slicer opens and the slicer's language and theme. A link meant for a new window opens in the system browser.
+- A module page opened with `?embed=1` shows without the sidebar and the header, and still asks the person to sign in.
+- The demo serves HTTPS when it is given `-tls-cert` and `-tls-key`, and its printers trust that certificate.
+- [sdk] `module.yaml` takes a `routes` block with a `public` and a `staged` list, and `routesapi.BodyFileOf` reads the file a staged request body was written to. Each entry names a method and a path under the module's mount, where `{name}` matches one segment, and no route is both public and staged.
+- A module's manifest may name routes under `routes.public`, and an install lists each one as `public <method> <path>` among its requests. Once the operator approves it, the route is written to `service.public_routes` and answers without a signed-in caller.
+- An install shows each route under `routes.staged` in a module's manifest as `upload <method> <path> up to <n> MiB`, for the operator to approve. An approved route is written to `service.staged_routes` with its limit, and its request body goes into the module's data directory and not to the module.
+- An operator changes the largest body of an approved staged route in the extension's Uploads tab, or with `staged_routes` on `PUT /api/v1/resources/{kind}/{name}`, from 1 to 4096 MiB. The extension restarts with the new limit, and a body over it is refused with `BODY_TOO_LARGE` before the module runs.
+- [sdk] `wirerpc.Grants` carries `Staged`, each staged route the operator approved with its limit, and `Grants.StagedMiB` reads the limit of one route.
+- A module receives at most 4 large uploads at once, and one more is refused with `MODULE_UPLOADS_BUSY` and `Retry-After`. An upload the disk has no room for is refused with `MODULE_STORAGE_FULL` before any of it is read.
+- [sdk] `manifest.Route.Overlaps` reports whether one request could be on two routes, and a manifest whose public route reaches one of its staged routes is refused. A manifest with two staged routes one request can reach is refused too.
+- [sdk] A module can add an item to the menu of each file on a printer's Files tab with the `device_file_action` contribution. It gets the reference `<device id>:<path>` and may name the file types it offers the item for.
+- [sdk] A module can offer a choice for a file dropped on a printer's page with the `device_upload_action` contribution. The file is copied to the printer, and the module's action gets the reference `<device id>:<path>` as soon as the copy is on its way. An entry may name the file types it is offered for.
+- A file sent or printed onto a name the printer already holds can be kept beside it with `keep_both`. The server sends it under the first free name, such as `part[1].bgcode`, deletes nothing, and the answer names the path the file landed at.
+- [sdk] A module asks for the same with `KeepBoth` on `deviceapi.PrintParams`, and reads the name the file is printed from in `Path` on `deviceapi.Started`.
+- The question about a name the printer already holds offers Keep both. The file is sent under a free name, such as `part[1].bgcode`, and the printer's file stays as it is. It is offered for a copy, a print and a module's choice such as Add to queue.
+- A file dropped with a module's choice, such as Add to queue, can use the file the printer already holds under that name. Nothing is sent, and the printer's file goes to the module.
+- [sdk] The answer about one print file on a printer carries the print time the slicer estimated, in whole seconds, as `estimated_seconds`. It is in `GET /api/v1/devices/{device_id}/files` for a path that names a file, in `deviceapi.File` for a module and in `connectorapi.File` for a driver. Beside it come `printer_model`, `layer_height_mm` and `material`, as the slicer wrote them. A Prusa printer with Buddy firmware reports them.
+- The GraphQL module answers `estimated_seconds` on a file of a printer, the print time the slicer estimated. It is null for a listing of a folder, and for a printer or a file that names none.
+- [sdk] A module's printer tab may carry `cross_origin_isolated: true` in its manifest, and the server then sends that tab's page with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. A device's own page framed there may then use `SharedArrayBuffer`, and the web app reloads the page when a person opens or leaves the tab.
+- The web app offers an Ember appearance with light and dark themes. It is the app's only appearance and replaces the Prusa, Slicer and Prusa PRO skins.
+- The Printers table shows a file preview beside its name and a progress bar below the reported percentage.
+- The camera beside a running or finished print on the printer page opens enlarged in a dialog, on its live view when the camera streams.
+- [sdk] `StorageScreen` hands its `fileActions` snippet a third argument, a `StorageRowFold` with the row's own acts, and `SlotActions` takes `itemsOnlyClass`. A snippet that passes the fold's `items` and `shown` on to `SlotActions` gives each file row one menu. A wide pane draws that menu only when a module adds an entry.
+- [sdk] `Toggle`, `ToggleGroup`, `ToggleGroupItem` and `Slider` take `tone="primary"`, which fills the pressed item or the range in the orange of the primary button. The default tone keeps the blue, for a choice that only changes what the page shows.
+- The container image carries the Buddy3D camera extension in `/opt/modules/buddy3d-camera`, with the module path `github.com/prusa3d/buddy3d-camera`. It takes the pictures of Buddy3D cameras without Prusa's cloud, on TCP port `9443`, which you publish when you switch it on.
+- Every release publishes a container image, `ghcr.io/prusa3d/prusa-connect`, for amd64 and arm64, signed with cosign and tagged with its version. A release without a hyphen also moves the `X.Y`, `X` and `latest` tags.
+- A CORE One now reports its chamber fans and light at /chamber/fan_pwm_target, /chamber/fan_1_rpm, /chamber/fan_2_rpm and /chamber/led_intensity. Firmware 7.0.0 and later report a new target, fan target or light within seconds, and older firmware with its next full telemetry frame.
+- The chamber fan and light controls show what the printer reports. The chamber shows heating below its target, as a print waits for the bed to warm it, and cooling above it. With no target it shows off. The fans keep the air under the target only in Auto mode, and the controls say so only while a target is set.
+- The printer's page shows the chamber temperature beside the bed, and a CORE One's chamber target can be set from it. The chamber also has its own row in the Controls tab and its own lines in History.
+- The container image is on Docker Hub as well, as `prusaresearch/prusa-connect`, with the same tags and signature as on GitHub's container registry.
+- [sdk] A module can read a folder of a printer as this server last read it, with `Cached` on `deviceapi.FilesParams`. The answer comes at once and puts no command on the printer, and a folder the server holds nothing of is asked of the printer.
+- [sdk] A module can send files from the person's computer to a printer with `uploadToPrinter` on its host. The printer's page asks whether to keep a copy in a storage, with the module's own drop choice picked, such as Add to queue.
+- [sdk] A module reads the namespace it was installed under from `namespace` on its host, and its own instance as grants name it from `self`.
+- The MQTT sink now publishes the bed temperature and target on `data/temp/heatbed/current` and `data/temp/heatbed/target`, and the chamber temperature on `data/temp/chamber/current`.
+- The dashboard temperature chart now draws the chamber temperature and target of an enclosed printer, and each of its six lines has its own colour.
+- A program that cannot send `Authorization: Bearer`, such as PrusaSlicer 2, sends an API token as `X-Api-Key`. The server reads the header only for a token it minted, and a bearer header wins when a request carries both.
+- [sdk] `module.yaml` takes `routes.headers`, a list of request headers the module reads, each with a name and a reason. A module may ask only for a header on a list the core keeps, today `Print-After-Upload`.
+- An install shows each header under `routes.headers` as `header <name> (<reason>)`, for the operator to approve. An approved header is written to `service.request_headers` and reaches the module on every route. The extension's page lists it with its reason.
+- [sdk] A header under `routes.headers` may say `required: true`. The server does not start the module while that header is not granted, and an update that would leave it out is refused.
+- The container image can keep its database in PostgreSQL, with `persistence.type: postgres`, and serves `/metrics` when `core.observability.enabled` is true, as the full release binaries already do. Before, an image set up for PostgreSQL stopped at startup.
+- [sdk] The event stream carries `device.state.changed`, with the state a device reported before and after, when a device's state changes. A device that repeats its state publishes none.
+- [sdk] A module reads which commands a device accepts in its current state, and whether it is ready, from `accepts` and `ready` on `deviceapi.Device`. A device whose connector declares no accepted commands answers no `accepts`.
+- [sdk] `connectorapi.VerbSetPrinterReady` names the command that makes a device ready, for a driver that declares it and a module that sends it.
+- Settings, Server, Network lists the browser origins that may call the API and lets an administrator add one, which the server answers at once with no restart. `GET` and `PUT /api/v1/allowed-origins` read and replace that list, which is added to `core.api.allowed_origins`.
+- [sdk] A module can ask for a browser origin with `allowed_origins` in its manifest, a list of exact https origins. An operator approves it at install, and the server answers pages of that origin while the module is switched on.
+- The container image carries the EasyPrint extension under `/opt/modules/easyprint`. Name it in `core.modules_local` as `github.com/prusa3d/easyprint`, and Settings, Extensions offers it.
+- Dropping several files on a printer page can now print one of them and copy the rest. The file picked to print goes to the printer first.
+- On the Printers page, a printer with a chamber shows its chamber temperature and target on its card. The table has a Chamber column too.
+- A dashboard printer card can show the chamber temperature and target of a printer that has a chamber. Choose Chamber temperature in the card settings.
+- A send refused with `core.printer/FILE_NAME_TAKEN` carries `read_only` true when the printer will not let its file be replaced now.
+- [sdk] A module that prints a file of its own print folder can set `DeleteSource` on `deviceapi.PrintParams`, and the server deletes the file once the print has settled. A send that failed keeps the file for another try.
+- [sdk] A module can move a file of its own print folder into a storage with `storageapi.Client.Move`, the `storage.move` call, without sending the bytes back to the server.
+- A single firmware file sent to a printer that can flash now offers Flash firmware, which the printer installs once the file has landed while the page stays open. When the printer already holds a file of that name, the question offers Replace and flash, Keep both and flash, or Flash the printer's file.
+- [sdk] `device.send` lands a file from a storage on a printer and starts nothing. It takes what `device.print` takes, `storage` is required, and a module names it as `core-device.send` under `require`.
+- [sdk] A module can draw a card on a printer's Printer tab, under its Connection card, with the slot `device-info-section`. Its manifest key is `device_info_section`.
+- [sdk] A staged route in `module.yaml` may carry a `title`, which the Uploads tab shows. It stands in place of the method and path, which go under it.
+
+### Fixed
+- [sdk] `routesapi.Request.HTTP` passes the path and the query to a module handler as the host sent them, without parsing them again. A request whose decoded path holds `?`, `#`, `%` or a control character reaches no module, and the host answers 404.
+- A Replace or Keep both the server refuses before any transfer begins is said in a toast with the reason, such as a printer that is still fetching another file. It used to end with no word.
+- A file sent to a printer keeps its picture. Asked while the file was still arriving, a printer answered with none, and the server kept that answer until it restarted.
+- A printer back in Idle after a print keeps that print on one line of the Now tab, with Print again beside it. The card no longer stretches tall around the file name.
+- The Time server switch under Settings, Server, Network sits at the end of its row like the other switches, rather than squeezing its label into a narrow column.
+- The series toggles under the charts on a printer's History tab are at least 26 px tall, and 44 px on a touch screen or a narrow window.
+- The printer cards keep their order while a card's actions menu is open, so a printer changing state no longer moves another printer's card under the pointer. The cards take their new order when the menu closes.
+- The web app's first Tab stop is a Skip to content link, which moves keyboard focus past the header and the navigation to the page itself.
+- The sign-in page follows the light or dark theme, as the rest of the app does. It sits under the app's header strip on the app's page colour, with the logo where the app shows it.
+- A CORE One now reports its chamber temperature and target at /temperature/chamber and /temperature/chamber_target. An XL reports its enclosure temperature at /temperature/chamber while the enclosure is on. The printer sends both, and they were dropped on the way in.
+- The printer summary card on a dashboard no longer runs its five counts past the bottom edge of the card.
+- Adding a person with the admin role on the People page now gives them that role. Before, the server refused it with ACCESS_DENIED after it had already created the account, which was left holding no role.
+- The switch of an extension that runs no process, such as Fleet stats, now switches it off. The server refused the change with `REQUEST_INVALID`, and the switch stayed on.
+- Several files dropped on a printer page at once now all reach the printer, one after another. Before, only the first one did and the rest vanished without a message; a file waiting for its turn now reads "Waiting for the printer" and can be cancelled.
+- A file sent to a printer from its page now waits for a transfer another tab or person started to that printer, instead of failing as busy.
+- A replace the printer refuses, for example because the file is still open on its screen, now says why instead of failing without a message.
+- In the dark theme, the printer cards on the Printers page are a shade lighter than the panel around them. Each card now stands out by its fill and not only by its thin border.
+- A column added to a list in a new release now shows for a reader who changed the columns, view, sort or page size before. Columns the reader hid stay hidden.
+- A dashboard card of many printers now shows the nozzle, bed and material on each printer when its settings ask for them.
+- Turning off the chamber target of a CORE One family printer that is idle, ready, finished or stopped now takes effect. Before, it answered that it finished and kept the old target, as it still may during a print, a filament load or a selftest.
+- A file on the printer that cannot be replaced is now said so before the person picks Replace. The printer lists such a file read-only, as a Buddy printer does while the file is open on its screen, and the question about its name then offers no Replace.
+- A file sent to a printer now says it is checking the printer before its transfer starts. The server asks the printer about the name first, which can take a few seconds.
+- A file that replaces one on the printer now says it is deleting the printer's file before its transfer starts.
+- A firmware file or a model sent to a printer is no longer offered Print now. Only G-code files can be printed, and of several files only those are offered to print.
+
 ## 0.1.0-beta.1 - 2026-11-17
 
 ### Security

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/prusa3d/prusa-connect/internal/transport/http/httpfault"
 )
 
 const (
@@ -22,7 +24,12 @@ func corsServer(t *testing.T, origins ...string) *Server {
 	cfg := mountConfig([]Mount{
 		{Pattern: "/p/ws", Handler: mountedText("connector"), Reason: "a frozen device wire", Device: true},
 	})
-	cfg.AllowedOrigins = origins
+	fixed := &fakeOrigins{}
+	for _, origin := range origins {
+		fixed.fixed = append(fixed.fixed, AllowedOrigin{Origin: origin, Source: OriginFromFile})
+	}
+
+	cfg.Origins = fixed
 
 	server, err := New(cfg)
 	require.NoError(t, err)
@@ -140,19 +147,6 @@ func TestAPreflightFromAnOriginOffTheListAnswersAsBefore(t *testing.T) {
 	requireNoCORS(t, rec.Header())
 }
 
-// TestAWildcardOriginIsRefusedByTheConstructor is the sealed constructor's
-// half of a rule the configuration loader also holds: nothing builds a server
-// that answers every page.
-func TestAWildcardOriginIsRefusedByTheConstructor(t *testing.T) {
-	t.Parallel()
-
-	cfg := mountConfig(nil)
-	cfg.AllowedOrigins = []string{farmOrigin, "*"}
-
-	_, err := New(cfg)
-	require.ErrorIs(t, err, ErrWildcardOrigin)
-}
-
 // TestThePrinterListenerNeverSetsACORSHeader is the listener the allow-list
 // must not reach. The device router serves wires a printer dials, and a page
 // on an allowed origin that could read a printer's wire is exactly the
@@ -179,4 +173,67 @@ func TestThePrinterListenerNeverSetsACORSHeader(t *testing.T) {
 		require.NotEqual(t, http.StatusNoContent, rec.Code)
 		requireNoCORS(t, rec.Header())
 	})
+}
+
+// TestAWriteFromAnotherOriginIsRefused is the write a page on another origin
+// can send without a preflight: a POST with no Content-Type. CORS stops the
+// page reading the answer, and this stops the server acting on it, whatever
+// the auth mode, because open mode has no credential to withhold.
+func TestAWriteFromAnotherOriginIsRefused(t *testing.T) {
+	t.Parallel()
+
+	handler := corsServer(t, farmOrigin).Handler()
+
+	for name, headers := range map[string]map[string]string{
+		"a browser that sends Sec-Fetch-Site":                    {"Sec-Fetch-Site": "cross-site"},
+		"a page on the same host and another port":               {"Sec-Fetch-Site": "same-site"},
+		"a browser over plain HTTP, which sends no fetch header": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := callFrom(handler, http.MethodPost, readinessPath, otherOrigin, headers)
+			body := requireProblem(t, rec, http.StatusForbidden)
+			require.Equal(t, httpfault.CodeCrossOriginRefused(), body.Code)
+		})
+	}
+
+	t.Run("a sandboxed page, whose origin is null", func(t *testing.T) {
+		t.Parallel()
+
+		rec := callFrom(handler, http.MethodDelete, readinessPath, "null", nil)
+		requireProblem(t, rec, http.StatusForbidden)
+	})
+}
+
+// TestTheWritesThatAreNotCrossOriginPass is every write the check must leave
+// alone. Each reaches the router, which answers 405 because readiness takes
+// no POST, and the 405 is the proof the check let it through.
+func TestTheWritesThatAreNotCrossOriginPass(t *testing.T) {
+	t.Parallel()
+
+	handler := corsServer(t, farmOrigin).Handler()
+
+	for name, send := range map[string]func() *httptest.ResponseRecorder{
+		"a client that is not a browser sends no Origin": func() *httptest.ResponseRecorder {
+			return call(t, handler, http.MethodPost, readinessPath, "")
+		},
+		"this server's own page over HTTPS": func() *httptest.ResponseRecorder {
+			return callFrom(handler, http.MethodPost, readinessPath, otherOrigin,
+				map[string]string{"Sec-Fetch-Site": "same-origin"})
+		},
+		"this server's own page over plain HTTP, Origin matching Host": func() *httptest.ResponseRecorder {
+			return callFrom(handler, http.MethodPost, readinessPath, "http://example.com", nil)
+		},
+		"a page on the allow-list": func() *httptest.ResponseRecorder {
+			return callFrom(handler, http.MethodPost, readinessPath, farmOrigin,
+				map[string]string{"Sec-Fetch-Site": "cross-site"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, http.StatusMethodNotAllowed, send().Code)
+		})
+	}
 }

@@ -14,7 +14,7 @@ func newStore(t *testing.T, engine dbtest.Engine) *Store {
 	t.Helper()
 
 	s := New(dbtest.Open(t, engine.Grant(t)), engine.Name)
-	if _, _, err := s.ReplaceCatalogue(context.Background(), snapshot("a"), t0); err != nil {
+	if _, _, err := s.ReplaceCatalogue(context.Background(), snapshot("a"), t0, nil); err != nil {
 		t.Fatal(err)
 	}
 

@@ -36,6 +36,8 @@ const recordOf = (sample: Sample): JobRecord => {
     id: `${sample.printer}:${String(sample.number)}`,
     display_name: sample.name,
     path: `/usb/${sample.name}`,
+    // A length of its own per print, so a row that lost it shows.
+    size: 1_000_000 + sample.number,
     state: sample.state,
     progress: sample.progress,
     started: new Date(started).toISOString(),
@@ -209,6 +211,7 @@ export const readRefused = (): JobsSource => ({
  * of fields without pressing its way there first.
  */
 export const remembering = (held: {
+  picks?: boolean;
   fields?: string[];
   view?: string;
   pageSize?: number;

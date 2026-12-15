@@ -18,6 +18,7 @@ const client: StorageClient = {
   listStorageFiles: () => Promise.resolve({ items: [] }),
   uploadStorageObject: () => Promise.resolve({ bytes: 0, path: '' }),
   deleteStorageEntry: () => Promise.resolve(),
+  deleteStorageEntries: () => Promise.resolve(),
   createStorageFolder: () => Promise.resolve({ path: '' }),
   moveStorageEntry: () => Promise.resolve({ path: '' }),
 };

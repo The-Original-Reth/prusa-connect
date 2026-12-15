@@ -67,9 +67,10 @@ const retirementOwnerChanged = "ownership_changed"
 // A printer that registers again on its own reaches this only through the
 // notice a driver that approves for itself sends (connectorapi.ApprovalNotice),
 // and that notice names nobody, so it never transfers anything. An operator's
-// second approval of one machine exists only after somebody rejected the first:
-// begin hands a fingerprint it already holds an approved entry for that same
-// entry, code and token and all. That is the deliberate step a transfer costs.
+// second approval of one machine is a decision of its own. In a mode that
+// checks a token, a printer that holds one and registers again is given a new
+// code, and that code waits for an operator. In the other modes it exists only
+// after somebody rejected the first.
 //
 // The id minted here lives in the index and reaches the record store only when
 // the printer arrives, because a device record names a row of the authorization

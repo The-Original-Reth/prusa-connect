@@ -400,6 +400,22 @@ func (i *deviceIdentities) boundDevice(spelling string) string {
 	return i.bound[key]
 }
 
+// metDevice is the device one spelling resolves to when a machine has arrived
+// under it, and the empty string otherwise. A registration that waits for a
+// decision under such a spelling is for a machine this fleet already has.
+func (i *deviceIdentities) metDevice(spelling string) string {
+	key := identityKeyOf(spelling)
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	if id := i.bound[key]; key != "" && i.met[id] {
+		return id
+	}
+
+	return ""
+}
+
 // release drops every binding that resolves to one device id, so the machine
 // behind it is given a new id at its next handshake rather than arriving on a
 // record an operator has retired.

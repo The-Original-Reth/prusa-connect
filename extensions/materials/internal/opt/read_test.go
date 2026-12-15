@@ -3,10 +3,12 @@ package opt
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -238,4 +240,100 @@ func TestReadRealZip(t *testing.T) {
 	}
 	t.Logf("brands=%d materials=%d packages=%d containers=%d skipped=%d meta=%+v",
 		len(s.Brands), len(s.Materials), len(s.Packages), len(s.Containers), s.Skipped, s.Meta)
+}
+
+func TestReadTakesAPackageDiameterInMillimetresOrMicrometres(t *testing.T) {
+	for in, want := range map[string]int{"1.75": 1750, "2.85": 2850, "3": 3000, "1750": 1750} {
+		files := catalogue("openprinttag-database-main")
+		files["openprinttag-database-main/data/material-packages/p/pkg.yaml"] = "uuid: p1\nslug: pkg\nclass: FFF\n" +
+			"material:\n  slug: a\nfilament_diameter: " + in + "\n"
+		r, n := zipOf(t, files)
+		s, err := Read(r, n, DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := s.Packages[0]; p.DiameterUM == nil || *p.DiameterUM != want {
+			t.Errorf("filament_diameter %s: diameter %v µm, want %d", in, deref(p.DiameterUM), want)
+		}
+	}
+}
+
+// A diameter no filament has is unknown, and the package is still read.
+func TestReadLeavesADiameterNoFilamentHasUnknown(t *testing.T) {
+	for _, in := range []string{".nan", ".inf", "-.inf", "1e30", "0", "-1.75", "0.05", "50000"} {
+		files := catalogue("openprinttag-database-main")
+		files["openprinttag-database-main/data/material-packages/p/pkg.yaml"] = "uuid: p1\nslug: pkg\nclass: FFF\n" +
+			"material:\n  slug: a\nfilament_diameter: " + in + "\n"
+		r, n := zipOf(t, files)
+		s, err := Read(r, n, DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Packages) != 1 || s.Packages[0].DiameterUM != nil {
+			t.Errorf("filament_diameter %s: packages %+v, want one with no diameter", in, s.Packages)
+		}
+	}
+}
+
+func deref(n *int) any {
+	if n == nil {
+		return nil
+	}
+	return *n
+}
+
+// directory is a ZIP of n bare central directory records and nothing else,
+// whose end record states n modulo 65536, as zip.NewReader compares it.
+func directory(n int) []byte {
+	var buf bytes.Buffer
+
+	record := make([]byte, 46)
+	copy(record, "PK\x01\x02")
+
+	for range n {
+		buf.Write(record)
+	}
+
+	end := make([]byte, 22)
+	copy(end, "PK\x05\x06")
+	binary.LittleEndian.PutUint16(end[8:], uint16(n))
+	binary.LittleEndian.PutUint16(end[10:], uint16(n))
+	binary.LittleEndian.PutUint32(end[12:], uint32(n*46))
+	buf.Write(end)
+
+	return buf.Bytes()
+}
+
+// A directory of more records than the limit is refused before zip.NewReader
+// holds one File per record, which an upload could make hundreds of MiB.
+func TestReadRefusesADirectoryOverTheLimitBeforeHoldingIt(t *testing.T) {
+	b := directory(200_000)
+
+	var before, after runtime.MemStats
+
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	_, err := Read(bytes.NewReader(b), int64(len(b)), DefaultLimits)
+
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a directory of 200,000 records read as %v", err)
+	}
+
+	if held := after.TotalAlloc - before.TotalAlloc; held > 1<<20 {
+		t.Errorf("refusing it allocated %d bytes", held)
+	}
+}
+
+func TestDirectoryRecordsCountsASignatureAcrossTwoBlocks(t *testing.T) {
+	for _, at := range []int{0, 64<<10 - 3, 64<<10 - 2, 64<<10 - 1, 64 << 10, 128<<10 - 4} {
+		b := make([]byte, 128<<10)
+		copy(b[at:], "PK\x01\x02")
+
+		if n, err := directoryRecords(bytes.NewReader(b), int64(len(b))); n != 1 || err != nil {
+			t.Errorf("a signature at %d counted %d (%v)", at, n, err)
+		}
+	}
 }

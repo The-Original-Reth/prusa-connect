@@ -24,6 +24,16 @@ describe('printerProductNameOf', () => {
   it('gives the short label of a known model', () => {
     expect(printerModelLabelOf('6.1.0')).toBe('HT90');
   });
+
+  // An XL upgraded to the XL+ reports XLP, and a printer waiting to be paired
+  // reports its type id 3.1.1. The firmware names it XL+, so the app does.
+  it('names an XLP, or its type id, as the XL+', () => {
+    for (const spelling of ['XLP', 'xlp', '3.1.1']) {
+      expect(printerProductNameOf(spelling)).toBe('Prusa XL+');
+      expect(printerModelLabelOf(spelling)).toBe('XL+');
+    }
+    expect(printerProductNameOf('XL')).not.toBe('Prusa XL+');
+  });
 });
 
 describe('printerHref', () => {
@@ -56,6 +66,11 @@ describe('printerArtworkOf', () => {
     expect(printerArtworkOf(device('XL', 1))).toBe('xl');
     expect(printerArtworkOf(device('XL', 3))).toBe('xlmultitool3');
     expect(printerArtworkOf(device('XL', 5))).toBe('xlmultitool5');
+  });
+
+  it('draws an XLP as an XL, with its toolheads', () => {
+    expect(printerArtworkOf(device('XLP', 1))).toBe('xl');
+    expect(printerArtworkOf(device('XLP', 5))).toBe('xlmultitool5');
   });
 
   // Slots on any other model are filament changer feeders.

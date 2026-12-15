@@ -39,6 +39,11 @@ var (
 	// ErrListingRefused reports a device that would not report what is at a
 	// path. The device's reason is the fault's machine reason.
 	ErrListingRefused = errors.New("connectorapi: the device refused to report that path")
+	// ErrNothingAtPath reports a device that said it holds nothing at the path
+	// it was asked about. A driver wraps it beside ErrListingRefused, so a
+	// caller tells a missing file from any other refusal without reading the
+	// device's own words.
+	ErrNothingAtPath = errors.New("connectorapi: the device holds nothing at that path")
 )
 
 // parentSegment is the one path component that leaves the storage it names.
@@ -90,6 +95,24 @@ type File struct {
 	// Fill it only on Listing.Directory, when the listing is of that one file,
 	// never on Entries. The bytes are untrusted, and the host checks them.
 	Preview []byte `json:"preview,omitempty"`
+	// EstimatedSeconds is the print time the slicer estimated for a print
+	// file, in whole seconds, as the device read it out of the file. Like
+	// Preview it is filled only on Listing.Directory, when the listing is of
+	// the one file. Zero is a device or a file that names none.
+	EstimatedSeconds int64 `json:"estimated_seconds,omitempty"`
+	// PrinterModel, LayerHeightMM and Material are what the slicer wrote
+	// about the print: the printer it sliced for, such as XL2IS, the layer
+	// height in millimetres, and the material, one for each tool joined by
+	// a semicolon. Like Preview they are filled only on Listing.Directory.
+	// Empty or zero is a device or a file that names none.
+	PrinterModel  string  `json:"printer_model,omitempty"`
+	LayerHeightMM float64 `json:"layer_height_mm,omitempty"`
+	Material      string  `json:"material,omitempty"`
+	// ObjectsInfo is the slicer's objects_info value as the device sent it:
+	// the labelled objects of a print file with the outline of each, such as
+	// {"objects":[{"name":"Cube","polygon":[[10,10],[20,10],[20,20]]}]}. Like
+	// Preview it is filled only on Listing.Directory, and the host checks it.
+	ObjectsInfo string `json:"objects_info,omitempty"`
 }
 
 // Listing is one directory as the device reported it. Entries is empty for an
@@ -129,7 +152,10 @@ type Filesystem interface {
 	// relative. The empty path is the root, whose entries are the storages.
 	// It may send a command to the device, and ctx bounds it. Call
 	// RefusePathEscape first: a path that leaves its storage must be refused
-	// with PathNotAllowed and must never reach the device.
+	// with PathNotAllowed and must never reach the device. A device that
+	// refuses to report the path is a ListingRefused wrapping
+	// ErrListingRefused, and ErrNothingAtPath too when the device says the
+	// path holds nothing.
 	List(ctx context.Context, path string) (Listing, error)
 }
 

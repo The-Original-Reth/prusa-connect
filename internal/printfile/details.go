@@ -175,7 +175,7 @@ func valueBound(key string) int {
 // details renders what was gathered.
 func (c *collector) details() Details {
 	filaments := c.filaments()
-	objects := labelledObjects(c.values[keyObjectsInfo])
+	objects := LabelledObjects(c.values[keyObjectsInfo])
 
 	out := Details{
 		EstimatedSeconds: seconds(c.first(keyEstimatedNormal, keyEstimatedPlain)),

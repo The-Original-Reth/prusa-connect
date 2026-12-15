@@ -80,10 +80,19 @@ type Manifest struct {
 	// with routes.call. Each is also under Requires or Suggests. It is a
 	// request like Permissions.
 	Calls []string
+	// AllowedOrigins is the browser origins the module asks the server to
+	// answer, each an exact https origin. A page of another site that works
+	// with the module calls the API from one. It is a request like
+	// Permissions, and it holds only while the module is switched on.
+	AllowedOrigins []string
 	// Needs is the ports the module listens on and whether it asks for a
 	// data directory. It is a request like Permissions, and a port takes an
 	// approval of its own.
 	Needs Needs
+	// Routes is the routes the host serves without a caller and the routes
+	// whose body it writes to a file. A public or staged route is a request
+	// like Permissions, and the operator approves each one.
+	Routes Routes
 	// Options is the settings this module reads, each with its type, its
 	// sentence and its default. The host applies every default and writes the
 	// operator's config block over it. A key outside the list is refused.
@@ -119,6 +128,9 @@ type Manifest struct {
 	// CameraTypes is the camera types the module offers, and nil for a module
 	// that offers none (ADR-20261106-km2).
 	CameraTypes []CameraType
+	// Driver is the printer driver a driver module serves, and nil for any
+	// other module (ADR-20261123-sat).
+	Driver *Driver
 }
 
 // Requirement is one entry of the require map. One of Capability, Core and
@@ -151,22 +163,19 @@ const MaxRecordsMiB = 1024
 var manifestKeys = []string{
 	"name", "kind", "version", "license", "contract_major", "require", "suggest", "conflict",
 	"permissions", "checks", "check_absent_people", "list_people", "records_mib", "events", "calls", "needs",
-	"options", "egress",
+	"allowed_origins",
+	"routes", "options", "egress",
 	"openapi", "platforms", "build",
 	"title", "summary", "codeowner", "issue_tracker", "lifecycle", "ui", "file_analysis", "camera_types",
+	"driver",
 }
 
 // Parse reads one module.yaml with the decoder the caller brings. name is what
 // a refusal calls the file.
 func Parse(name string, document []byte, decode Decode) (Manifest, error) {
-	if decode == nil {
-		return Manifest{}, fmt.Errorf("%w: %s: no decoder was passed", ErrInvalid, name)
-	}
-
-	var tree map[string]any
-
-	if err := decode(document, &tree); err != nil {
-		return Manifest{}, fmt.Errorf("%w: %s: %w", ErrInvalid, name, err)
+	tree, err := decodeTree(name, document, decode)
+	if err != nil {
+		return Manifest{}, err
 	}
 
 	held, err := FromTree(tree)
@@ -175,6 +184,21 @@ func Parse(name string, document []byte, decode Decode) (Manifest, error) {
 	}
 
 	return held, nil
+}
+
+// decodeTree decodes one module.yaml into the tree the readers walk.
+func decodeTree(name string, document []byte, decode Decode) (map[string]any, error) {
+	if decode == nil {
+		return nil, fmt.Errorf("%w: %s: no decoder was passed", ErrInvalid, name)
+	}
+
+	var tree map[string]any
+
+	if err := decode(document, &tree); err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, name, err)
+	}
+
+	return tree, nil
 }
 
 // FromTree reads a manifest from a tree another reader already decoded.
@@ -205,6 +229,14 @@ func FromTree(tree map[string]any) (Manifest, error) {
 		return Manifest{}, err
 	}
 
+	if held.Driver, err = readDriver(tree); err != nil {
+		return Manifest{}, err
+	}
+
+	if err = holdDriver(held); err != nil {
+		return Manifest{}, err
+	}
+
 	// A camera of the module's type is fed over the wire, so a module with no
 	// process has nothing to feed it with.
 	if len(held.CameraTypes) > 0 && held.ContractMajor == 0 {
@@ -223,6 +255,13 @@ func FromTree(tree map[string]any) (Manifest, error) {
 	if held.FileAnalysis != nil && held.ContractMajor == 0 {
 		return Manifest{}, fmt.Errorf("%w: file_analysis is set and contract_major is not, and the core "+
 			"asks a module's process to read a file", ErrInvalid)
+	}
+
+	// A route is answered by the module's process.
+	if (len(held.Routes.Public) > 0 || len(held.Routes.Staged) > 0 || len(held.Routes.Headers) > 0) &&
+		held.ContractMajor == 0 {
+		return Manifest{}, fmt.Errorf("%w: routes is set and contract_major is not, and only a module's "+
+			"process answers a route", ErrInvalid)
 	}
 
 	if err = holdDependencies(held); err != nil {
@@ -325,7 +364,7 @@ func readContract(tree map[string]any, held *Manifest) error {
 }
 
 // readRequests reads the keys the operator must approve: permissions, checks,
-// records, events, calls and needs.
+// records, events, calls, allowed origins and needs.
 func readRequests(tree map[string]any, held *Manifest) error {
 	var err error
 
@@ -377,7 +416,15 @@ func readRequests(tree map[string]any, held *Manifest) error {
 		return err
 	}
 
+	if held.AllowedOrigins, err = readAllowedOrigins(tree); err != nil {
+		return err
+	}
+
 	if held.Needs, err = readNeeds(tree); err != nil {
+		return err
+	}
+
+	if held.Routes, err = readRoutes(tree, held.Needs); err != nil {
 		return err
 	}
 

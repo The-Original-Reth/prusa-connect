@@ -21,6 +21,11 @@ type Graph interface {
 	// the instance does.
 	Can(ctx context.Context, subject authz.Subject, action authz.Action, object authz.Object) (bool, error)
 
+	// Grants is the grants written on an object, and it refuses a subject who
+	// does not administer it. The store reads the organization's to ask
+	// whether the caller is its administrator.
+	Grants(ctx context.Context, subject authz.Subject, object authz.Object) ([]authz.Tuple, error)
+
 	// CanResource reports whether the subject may perform an action on one
 	// configured instance. It answers false for an instance the caller may
 	// not reach and for one that is not registered. Both cases go through the

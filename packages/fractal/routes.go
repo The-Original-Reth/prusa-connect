@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/prusa3d/fractal-link/bridge"
 	"github.com/prusa3d/fractal-link/files"
 
+	"github.com/prusa3d/prusa-connect/sdk/accessapi"
 	"github.com/prusa3d/prusa-connect/sdk/fractal"
 	fractalnode "github.com/prusa3d/prusa-connect/sdk/fractal/node"
 	"github.com/prusa3d/prusa-connect/sdk/routesapi"
@@ -71,6 +73,113 @@ type tree struct {
 	// listing from above. Both are nil when the file extension is off.
 	ancestors *bridge.ShadowView
 	listings  listingSource
+	// access answers whether a person may observe or operate a printer, and
+	// ownPrinter whether a Node ID names a printer of this server. guardLog
+	// takes what the host could not answer. All are nil until guarding
+	// stores them.
+	access     bridge.Access
+	ownPrinter func(id string) bool
+	guardLog   *slog.Logger
+}
+
+// guarding stores what the routes ask the host about a person and a printer of
+// this server, before a call is sent to its node and before it is listed.
+func (t *tree) guarding(access bridge.Access, ownPrinter func(id string) bool, log *slog.Logger) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.access, t.ownPrinter, t.guardLog = access, ownPrinter, log
+}
+
+// mayCall answers a call for the node of a printer of this server that the
+// person who asked may not make, and reports whether the call may go on. A
+// Fractal call names the node that sent it and no person, so the person is
+// checked here. A node below that is no printer of this server decides for
+// itself.
+func (t *tree) mayCall(w http.ResponseWriter, r *http.Request, target fractal.NodePath) bool {
+	t.mu.RLock()
+	access, ownPrinter := t.access, t.ownPrinter
+	t.mu.RUnlock()
+
+	person := routesapi.PrincipalOf(r)
+	if access == nil || ownPrinter == nil || person == "" {
+		return true
+	}
+
+	above, below := target.Parent()
+	if !below || above != t.ownPath() || !ownPrinter(target.Last().String()) {
+		return true
+	}
+
+	decision, err := access.Check(r.Context(), accessapi.CheckParams{
+		Subject: person, Action: actionOperate, ObjectType: objectDevice, ObjectID: target.Last().String(),
+	})
+
+	switch {
+	case err != nil:
+		problem(w, statusUnavailable, CallFailed.Code().String(),
+			"This server could not check whether you may operate the printer", err.Error())
+	case !decision.Allowed:
+		problem(w, statusForbidden, CallDenied.Code().String(),
+			"You may not operate this printer",
+			fmt.Sprintf("%s has no operate permission on the printer %s", person, target.Last()))
+	default:
+		return true
+	}
+
+	return false
+}
+
+// The questions the routes ask the host, in the words the core checks a
+// device command and a device listing with.
+const (
+	actionOperate = "operate"
+	actionObserve = "observe"
+	objectDevice  = "device"
+)
+
+// hiddenFrom returns what reports whether a node is the node of a printer of
+// this server that the person who asked may not observe. It asks the host once
+// for each printer of one request, and hides a printer the host cannot answer
+// for.
+func (t *tree) hiddenFrom(r *http.Request) func(fractal.NodePath) bool {
+	t.mu.RLock()
+	access, ownPrinter, log := t.access, t.ownPrinter, t.guardLog
+	t.mu.RUnlock()
+
+	person := routesapi.PrincipalOf(r)
+	if access == nil || ownPrinter == nil || person == "" {
+		return func(fractal.NodePath) bool { return false }
+	}
+
+	own := t.ownPath()
+	asked := make(map[string]bool)
+
+	return func(node fractal.NodePath) bool {
+		above, below := node.Parent()
+		id := node.Last().String()
+
+		if !below || above != own || !ownPrinter(id) {
+			return false
+		}
+
+		hidden, known := asked[id]
+		if !known {
+			decision, err := access.Check(r.Context(), accessapi.CheckParams{
+				Subject: person, Action: actionObserve, ObjectType: objectDevice, ObjectID: id,
+			})
+			hidden = err != nil || !decision.Allowed
+			asked[id] = hidden
+
+			// A request that was given up is not the host failing to answer.
+			if err != nil && log != nil && r.Context().Err() == nil {
+				log.WarnContext(r.Context(), "the host did not say whether a person may observe a printer, "+
+					"so the printer is left out of the list", "printer", id, "error", err.Error())
+			}
+		}
+
+		return hidden
+	}
 }
 
 // serving stores the parts the routes read. It is called once, when the node
@@ -169,7 +278,12 @@ func (t *tree) listNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	held := after(view.Nodes(), r.URL.Query().Get("after"), func(one bridge.ShadowNode) string {
+	hidden := t.hiddenFrom(r)
+	nodes := slices.DeleteFunc(view.Nodes(t.ownPath()), func(one bridge.ShadowNode) bool {
+		return hidden(one.Path)
+	})
+
+	held := after(nodes, r.URL.Query().Get("after"), func(one bridge.ShadowNode) string {
 		return string(one.Path)
 	})
 
@@ -261,7 +375,12 @@ func (t *tree) listInterfaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	held := after(view.Subtree(path), r.URL.Query().Get("after"), cursorOf)
+	hidden := t.hiddenFrom(r)
+	interfaces := slices.DeleteFunc(view.Subtree(path), func(one bridge.ShadowInterface) bool {
+		return hidden(one.Node)
+	})
+
+	held := after(interfaces, r.URL.Query().Get("after"), cursorOf)
 
 	out := interfaceListing{Node: path}
 	out.Items, out.Truncated = page(held, limit)
@@ -427,6 +546,10 @@ func (t *tree) callMethod(w http.ResponseWriter, r *http.Request) {
 			"The parameters are not a JSON array",
 			err.Error())
 
+		return
+	}
+
+	if !t.mayCall(w, r, target.node) {
 		return
 	}
 

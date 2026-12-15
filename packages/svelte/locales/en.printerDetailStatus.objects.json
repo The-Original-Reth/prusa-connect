@@ -1,0 +1,12 @@
+{
+  "printerDetailStatus.objects.bed": "The objects on the bed",
+  "printerDetailStatus.objects.cancel": "Cancel",
+  "printerDetailStatus.objects.cancelNamed": "Cancel {name}",
+  "printerDetailStatus.objects.cancelNumbered": "Cancel object {number}, {name}",
+  "printerDetailStatus.objects.cancelled": "Cancelled",
+  "printerDetailStatus.objects.confirm.action": "Cancel object",
+  "printerDetailStatus.objects.confirm.detail": "The printer skips this object for the rest of the print and prints the others.",
+  "printerDetailStatus.objects.confirm.title": "Cancel {name}?",
+  "printerDetailStatus.objects.label": "Objects",
+  "printerDetailStatus.objects.unnamed": "Object {number}"
+}

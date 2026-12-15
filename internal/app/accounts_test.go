@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/prusa3d/prusa-connect/internal/platform/auth"
 	"github.com/prusa3d/prusa-connect/internal/platform/auth/dbstore"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpapi"
+	"github.com/prusa3d/prusa-connect/internal/transport/http/httpfault"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
 )
 
@@ -358,6 +360,62 @@ func TestADeploymentWithNoAccountsRefusesEveryPassword(t *testing.T) {
 	requireFaultCode(t, err, fault.AuthSetupClosed.Code())
 
 	_, err = none.ChangePassword(t.Context(), "operator", "a", "b")
+	require.True(t, auth.Refused(err))
+}
+
+// TestAnIssuerDeploymentListsWhoSignedIn is issue 99: with an OpenID Connect
+// issuer the People page listed nobody, because the accounts were noAccounts.
+// The people the server recorded at sign-in are listed and readable, so a role
+// can be set on them, and everything the provider owns is still refused.
+func TestAnIssuerDeploymentListsWhoSignedIn(t *testing.T) {
+	t.Parallel()
+
+	host := testHost(t)
+	subjects, err := dbstore.NewOIDCSubjects(host.db, host.engine)
+	require.NoError(t, err)
+
+	people := oidcAccounts{
+		info:     httpapi.AuthInfo{Provider: oidcProvider, Redirect: true},
+		subjects: subjects,
+	}
+
+	listed, err := people.List(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, listed, "nobody has signed in yet")
+
+	seen := time.Date(2026, time.October, 1, 8, 0, 0, 0, time.UTC)
+	require.NoError(t, subjects.Record(t.Context(), auth.OIDCSubject{
+		Principal: "oidc-ada", Issuer: "https://issuer.example", Subject: "ada",
+		DisplayName: "Ada Lovelace", Email: "ada@example.com", FirstSeen: seen, LastSeen: seen,
+	}))
+	require.NoError(t, subjects.Record(t.Context(), auth.OIDCSubject{
+		Principal: "oidc-nomail", Issuer: "https://issuer.example", Subject: "s-123",
+		FirstSeen: seen.Add(time.Hour), LastSeen: seen.Add(time.Hour),
+	}))
+
+	ada := httpapi.Account{ID: "oidc-ada", Username: "ada@example.com", DisplayName: "Ada Lovelace", CreatedAt: seen}
+	// A provider that sends no address still gives a row a person can be told
+	// apart by: the subject it signed in under.
+	nomail := httpapi.Account{ID: "oidc-nomail", Username: "s-123", CreatedAt: seen.Add(time.Hour)}
+
+	listed, err = people.List(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []httpapi.Account{ada, nomail}, listed)
+
+	got, err := people.Get(t.Context(), "oidc-ada")
+	require.NoError(t, err)
+	require.Equal(t, ada, got)
+
+	_, err = people.Get(t.Context(), "oidc-nobody")
+	requireFaultCode(t, err, httpfault.CodeResourceNotFound())
+
+	// Adding, removing and passwords stay with the provider.
+	_, err = people.Create(t.Context(), httpapi.NewAccount{Username: "eve@example.com", Password: testPassword})
+	requireFaultCode(t, err, fault.AuthSetupClosed.Code())
+	requireFaultCode(t, people.Delete(t.Context(), "oidc-ada"), httpfault.CodeResourceNotFound())
+	requireFaultCode(t, people.ResetPassword(t.Context(), "oidc-ada", testPassword), httpfault.CodeResourceNotFound())
+
+	_, err = people.Login(t.Context(), "ada@example.com", testPassword)
 	require.True(t, auth.Refused(err))
 }
 
@@ -783,4 +841,45 @@ func TestAPasswordChangeEndsAChainThroughAnotherPerson(t *testing.T) {
 		_, err = pairingRows.Lookup(t.Context(), "prusa-account", subject)
 		require.ErrorIsf(t, err, auth.ErrNoPairing, "the pairing %q survived the root's change", subject)
 	}
+}
+
+// TestAnAccountStoreThatCannotBeWrittenKeepsItsCause is the account store
+// failing under a request. The answer is redacted, so the cause carried here
+// is what reaches the log line under the trace id.
+func TestAnAccountStoreThatCannotBeWrittenKeepsItsCause(t *testing.T) {
+	t.Parallel()
+
+	host := testHost(t)
+	local, _ := wiredAccountsOn(t, localCore(t), host)
+
+	_, err := local.Setup(t.Context(), httpapi.NewAccount{Username: testOwner, Password: testPassword})
+	require.NoError(t, err)
+
+	require.NoError(t, host.db.Close())
+
+	_, err = local.Create(t.Context(), httpapi.NewAccount{Username: "grace@example.com", Password: testPassword})
+	requireFaultCode(t, err, httpfault.CodeUnexpected())
+	require.ErrorContains(t, err, "database is closed")
+}
+
+// TestACallerThatLeavesDuringAnAccountCallIsNotAFailure is the account store
+// answering a request whose caller hung up. The cancellation reaches the HTTP
+// surface as itself, so it is answered as an abandoned request and not logged
+// as a failure of this server.
+func TestACallerThatLeavesDuringAnAccountCallIsNotAFailure(t *testing.T) {
+	t.Parallel()
+
+	local, _ := wiredAccounts(t, localCore(t))
+
+	_, err := local.Setup(t.Context(), httpapi.NewAccount{Username: testOwner, Password: testPassword})
+	require.NoError(t, err)
+
+	caller, hangUp := context.WithCancel(t.Context())
+	hangUp()
+
+	_, err = local.List(caller)
+	require.ErrorIs(t, err, context.Canceled)
+
+	_, isFault := errors.AsType[*fault.Fault](err)
+	require.False(t, isFault, "the cancellation was turned into a fault, which the HTTP surface logs as a failure")
 }

@@ -34,6 +34,10 @@
   const STEP: Record<SendsIndicatorRow['step'], string> = {
     sending: 'sendsIndicator.sending',
     uploading: 'sendsIndicator.uploading',
+    waiting: 'sendsIndicator.waiting',
+    asking: 'sendsIndicator.asking',
+    checking: 'sendsIndicator.checking',
+    replacing: 'sendsIndicator.replacing',
   };
 
   let { sends }: { sends: SendsSource } = $props();
@@ -91,8 +95,8 @@
             row.progress === null ? null : row.progress * PERCENT}
           <li class="flex flex-col gap-1 text-xs">
             <div class="flex items-baseline justify-between gap-3">
-              <ClippedName name={row.name} class="min-w-0 font-mono" />
-              <span class="shrink-0 text-muted-foreground">
+              <ClippedName name={row.name} class="flex-1 font-mono" />
+              <span class="text-end text-muted-foreground">
                 {t(STEP[row.step])}
               </span>
             </div>
@@ -116,7 +120,8 @@
                   name: row.name,
                   printer: row.printerName,
                 })}
-                class="h-1 flex-1"
+                size="sm"
+                class="flex-1"
               />
               {#if percent !== null}
                 <span
@@ -125,7 +130,7 @@
                   {formatUnit(Math.round(percent), '%')}
                 </span>
               {/if}
-              {#if row.canCancel && row.step === 'uploading'}
+              {#if row.canCancel && row.step !== 'sending'}
                 <Button
                   variant="ghost"
                   size="sm"

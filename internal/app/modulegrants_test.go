@@ -193,6 +193,43 @@ func TestAPermissionAboveViewerIsSaidAndNotGranted(t *testing.T) {
 	}
 }
 
+// cameraTypeManifest is the test module offering one camera type. A module that
+// offers one must name operate (ADR-20261106-km2 rule 1), and the host lets its
+// frames reach a camera of that type with no grant at all (rule 7).
+func cameraTypeManifest() string {
+	return strings.Join([]string{
+		"name: spools",
+		"kind: sink",
+		"license: MIT",
+		"version: 1.0.0",
+		"contract_major: 1",
+		"platforms:",
+		"  - " + runtime.GOOS + "_" + runtime.GOARCH,
+		"permissions:",
+		"  - operate",
+		"camera_types:",
+		"  - name: buddy3d",
+		"    title: Buddy3D camera",
+		"",
+	}, "\n")
+}
+
+// TestACameraTypeModuleIsNotToldOperateWasWithheld holds what an operator reads
+// off the install. Offering a camera type obliges the manifest to name operate,
+// and the camera's type is what authorizes the module at each call. Reporting
+// that operate as withheld sent an operator looking for a grant to write on a
+// printer, which ADR-20261106-km2 rejected outright.
+func TestACameraTypeModuleIsNotToldOperateWasWithheld(t *testing.T) {
+	t.Parallel()
+
+	configPath, _ := installConfig(t)
+	release := aRelease(t, cameraTypeManifest(), true)
+
+	said := addModuleFrom(t, configPath, theModulePath+"@1.0.0", release, "-approve")
+	require.NotContains(t, said, "not granted operate",
+		"the camera type authorizes the module, so no grant was ever withheld")
+}
+
 // TestAGrantedLineSaysWhatTheRoleAlsoCarries is what an operator has to be able
 // to read off the install. The viewer role answers a request for observe and
 // hands over two resource-kind actions with it, and an install that printed the
@@ -215,7 +252,7 @@ func TestTheTupleAnInstallWritesConfersTheseActions(t *testing.T) {
 
 	instance := sinkRef(t, "spools")
 
-	plan, err := planModuleGrants(instance, []string{"observe"})
+	plan, err := planModuleGrants(instance, []string{"observe"}, false)
 	require.NoError(t, err)
 	require.Len(t, plan.write, 1)
 
@@ -401,7 +438,7 @@ func removeOverHTTP(t *testing.T, core config.Core, configPath string) {
 func TestWriteStorageIsGrantedOnTheStorageKind(t *testing.T) {
 	t.Parallel()
 
-	plan, err := planModuleGrants(sinkRef(t, "slicer"), []string{"read_storage", "write_storage"})
+	plan, err := planModuleGrants(sinkRef(t, "slicer"), []string{"read_storage", "write_storage"}, false)
 	require.NoError(t, err)
 	require.Empty(t, plan.apart)
 

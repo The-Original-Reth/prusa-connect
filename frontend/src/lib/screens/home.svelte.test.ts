@@ -52,11 +52,11 @@ const landing = async (
 describe('where the app opens', () => {
   it.each([
     [1, 'auto', undefined, '/printers/a'],
-    [2, 'auto', undefined, '/printers'],
+    [2, 'auto', undefined, '/printers/a'],
+    [2, 'auto', 'b', '/printers/b'],
+    [2, 'auto', 'gone', '/printers/a'],
     [3, 'auto', undefined, '/printers'],
-    [1, 'my-printer', undefined, '/printers/a'],
-    [3, 'my-printer', 'b', '/printers/b'],
-    [3, 'my-printer', 'gone', '/printers'],
+    [3, 'auto', 'b', '/printers'],
     [1, 'all-printers', undefined, '/printers'],
   ] as const)(
     '%i printers under %s (last on %s) opens %s',
@@ -167,7 +167,6 @@ describe('where the app opens', () => {
           title: 'Prusa Connect',
           default_language: 'en',
           theme: 'system',
-          skin: 'prusa',
           dashboards: false,
         }),
       },

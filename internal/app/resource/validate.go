@@ -40,19 +40,47 @@ const (
 )
 
 // hiddenSlotKeys are the slot keys an operator may hide an entry of: every
-// SlotName.Key in sdk/manifest except cards. A person places a card on a
-// dashboard and removes it there, so the operator has nothing to hide.
+// SlotName.Key in sdk/manifest except cards, settings and device_info_section.
+// A person places a card on a dashboard and removes it there, so the operator
+// has nothing to hide. A settings tab and a card on a printer's Printer tab are
+// where the module is set up, so they are never hidden: an operator who does
+// not want them removes the module.
 //
 //nolint:gochecknoglobals // derived once from the closed slot table, read and never written.
 var hiddenSlotKeys = func() []string {
 	var keys []string
 	for _, slot := range manifest.Slots() {
-		if slot.Name != manifest.SlotDashboardCard {
+		if slot.Name != manifest.SlotDashboardCard && slot.Name != manifest.SlotSettings &&
+			slot.Name != manifest.SlotDeviceInfoSection {
 			keys = append(keys, slot.Name.Key())
 		}
 	}
 	return keys
 }()
+
+// shownSlotKeys are the slot keys whose entries are always shown. An entry of
+// them in hidden contributions is dropped, not refused, so a declaration that
+// names one still saves and the entry hides nothing.
+//
+//nolint:gochecknoglobals // a fixed list, read and never written.
+var shownSlotKeys = []string{manifest.SlotSettings.Key(), manifest.SlotDeviceInfoSection.Key()}
+
+// keptHidden is hidden without the entries of shownSlotKeys.
+func keptHidden(hidden []string) []string {
+	if hidden == nil {
+		return nil
+	}
+
+	kept := make([]string, 0, len(hidden))
+	for _, entry := range hidden {
+		key, _, _ := strings.Cut(entry, "/")
+		if !slices.Contains(shownSlotKeys, key) {
+			kept = append(kept, entry)
+		}
+	}
+
+	return kept
+}
 
 // hiddenEntry is a slot key, a slash, and an identity with no whitespace. The
 // manifest of the module is not read, so an entry can be hidden before a
@@ -157,6 +185,15 @@ func (s *Store) validate(
 				", so one would report ready and answer nothing")
 	}
 
+	// This API creates builtin instances, and nothing reads a builtin driver
+	// back (ADR-20261123-sat). A driver module an install declared is
+	// rewritten under the runtime it has.
+	if err := readBackAs(instance, runtimeInForce(current, exists)); err != nil {
+		return Spec{}, httpfault.RequestInvalid("path.kind",
+			"expected one of "+kindNames(ref.ReadKinds())+", and a driver installed as a module",
+			err.Error())
+	}
+
 	if exists && desired.Type != current.Spec.Type {
 		return Spec{}, httpfault.FieldImmutable("body.type")
 	}
@@ -178,6 +215,8 @@ func (s *Store) validate(
 	if err := s.knownType(instance, desired.Type, exists); err != nil {
 		return Spec{}, err
 	}
+
+	desired.HiddenContributions = keptHidden(desired.HiddenContributions)
 
 	if err := validHidden(desired.HiddenContributions); err != nil {
 		return Spec{}, err
@@ -211,6 +250,10 @@ func (s *Store) validate(
 	}
 
 	if spec.Service, err = withMemory(spec, desired); err != nil {
+		return Spec{}, err
+	}
+
+	if spec.Service, err = withStaged(spec, desired.StagedRoutes); err != nil {
 		return Spec{}, err
 	}
 
@@ -426,6 +469,50 @@ func withMemory(spec Spec, desired httpapi.ResourceSpec) (*install.Service, erro
 	service.MemoryMiB = memoryMiB
 	service.OnOverMemory = onOverMemory
 	service.SwitchOff = switchOff
+
+	return &service, nil
+}
+
+// withStaged is the service block carrying the limits a write sets for the
+// staged routes the operator approved at install (ADR-20261120-xys rule 5).
+// A write changes a limit and never which routes are staged, so a route the
+// body leaves out keeps its limit, and a route the declaration does not stage
+// is refused. The block is copied, because the spec it came from is the
+// declaration still in force.
+func withStaged(spec Spec, desired []httpapi.ModuleStagedRoute) (*install.Service, error) {
+	if len(desired) == 0 {
+		return spec.Service, nil
+	}
+
+	if spec.Runtime != install.RuntimeService || spec.Service == nil {
+		return nil, httpfault.RequestInvalid("body.staged_routes",
+			"no key, because only a service module has staged routes",
+			"this instance runs no process of its own")
+	}
+
+	service := *spec.Service
+	service.StagedRoutes = slices.Clone(spec.Service.StagedRoutes)
+
+	for index, route := range desired {
+		key := "body.staged_routes[" + strconv.Itoa(index) + "]"
+
+		held := slices.IndexFunc(service.StagedRoutes, func(granted install.StagedRoute) bool {
+			return granted.Method == route.Method && granted.Path == route.Path
+		})
+		if held < 0 {
+			return nil, httpfault.RequestInvalid(key,
+				"a route the install approved under routes.staged",
+				route.Method+" "+route.Path+" is not a staged route of this module. Approve it by "+
+					"installing the module again")
+		}
+
+		if err := install.CheckStagedMiB(key+".max_mib", route.MaxMiB); err != nil {
+			return nil, httpfault.RequestInvalid(key+".max_mib",
+				"a limit in MiB from 1 to "+strconv.Itoa(manifest.MaxStagedMiB), err.Error())
+		}
+
+		service.StagedRoutes[held].MaxMiB = route.MaxMiB
+	}
 
 	return &service, nil
 }

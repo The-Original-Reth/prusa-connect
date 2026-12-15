@@ -33,8 +33,9 @@ func ValidSubject(subject string) error {
 	return nil
 }
 
-// ErrExpiryTooFar reports an api credential asked for with an expiry past
-// APIMaxLifetime. It is a sentinel because a caller can act on it.
+// ErrExpiryTooFar reports an api credential asked for with an expiry more
+// than APIExpirySkew past APIMaxLifetime. It is a sentinel because a caller
+// can act on it.
 var ErrExpiryTooFar = errors.New("auth: the requested expiry is past the upper limit")
 
 // The lifetimes of each credential kind. A broker client depends on the mqtt
@@ -46,11 +47,22 @@ const (
 	SessionLifetime = 7 * 24 * time.Hour
 	// APILifetime is the default life of a Bearer credential.
 	APILifetime = 90 * 24 * time.Hour
+	// PageSessionLifetime is the longest a page session lives. It never
+	// outlives the app pairing credential it stands in for
+	// (ADR-20261112-nay).
+	PageSessionLifetime = time.Hour
 	// APIMaxLifetimeDays is the longest life a Bearer credential can ask for,
 	// in days. A leaked token that nobody revokes stops working within a year.
 	APIMaxLifetimeDays = 365
 	// APIMaxLifetime is APIMaxLifetimeDays as a duration.
 	APIMaxLifetime = APIMaxLifetimeDays * 24 * time.Hour
+	// APIExpirySkew is how far past APIMaxLifetime a requested expiry may
+	// reach and still be taken, lowered to APIMaxLifetime. A browser computes
+	// the expiry from its own clock, so a 365-day request from one slightly
+	// ahead of this server's lands a little past the limit. Five minutes is the
+	// usual clock-skew allowance, as in Kerberos. Lowering the expiry keeps
+	// the 365-day cap.
+	APIExpirySkew = 5 * time.Minute
 	// MQTTLifetime is the life of a broker credential.
 	MQTTLifetime = 12 * time.Hour
 )
@@ -110,6 +122,10 @@ type Credential struct {
 	// person minted, OriginAppPairing for one an app received through a
 	// pairing a person approved. It is empty for every other kind.
 	Origin string
+	// Parent is the app pairing credential a page session stands in for, by
+	// its public id (ADR-20261112-nay). The verifier refuses the row once the
+	// parent is gone or expired. It is empty for every other row.
+	Parent string
 }
 
 // How an api credential was made. A listing shows the two apart, so a person
@@ -174,6 +190,9 @@ type Store interface {
 	// how many it removed. A password change calls it, so the sessions opened
 	// under the old password end on every transport at once.
 	RevokeSubject(ctx context.Context, subject string) (int, error)
+	// Children returns the page sessions an app pairing credential opened,
+	// oldest first (ADR-20261112-nay). Revoke deletes them with their parent.
+	Children(ctx context.Context, parent string) ([]Credential, error)
 	// ListSubject returns every credential held for one subject, oldest first.
 	// A subject holding none is an empty listing and not an error.
 	ListSubject(ctx context.Context, subject string) ([]Credential, error)
@@ -249,8 +268,9 @@ func IssueAtGeneration(
 
 // IssueAPI mints a named api credential and saves it. The token is returned
 // once, like Issue's. An expiry that is not after now is refused with
-// ErrExpiryPassed, one past APIMaxLifetime with ErrExpiryTooFar, and no expiry
-// takes APILifetime.
+// ErrExpiryPassed, and no expiry takes APILifetime. An expiry past
+// APIMaxLifetime by at most APIExpirySkew is lowered to now plus
+// APIMaxLifetime, and one further past is refused with ErrExpiryTooFar.
 //
 // LastSeen starts at zero and not at the mint. For this kind a listing renders
 // it as last used, and a credential nobody has presented has not been used.
@@ -281,9 +301,13 @@ func IssueAPI(ctx context.Context, store Store, spec APISpec, now time.Time) (To
 		return "", Credential{}, fmt.Errorf("%w: %s is not after %s", ErrExpiryPassed, expiresAt, now)
 	}
 
-	if expiresAt.After(now.Add(APIMaxLifetime)) {
+	if expiresAt.After(now.Add(APIMaxLifetime + APIExpirySkew)) {
 		return "", Credential{}, fmt.Errorf("%w: %s is more than %s after %s",
 			ErrExpiryTooFar, expiresAt, APIMaxLifetime, now)
+	}
+
+	if expiresAt.After(now.Add(APIMaxLifetime)) {
+		expiresAt = now.Add(APIMaxLifetime)
 	}
 
 	fence := spec.Fence

@@ -2,10 +2,11 @@
   The files of the part's newest version, as rows: the picture or the glyph of
   its kind, the name, what it is, how big it is, and what can be done with it.
 
-  A print file is printed from its row. Any file is downloaded from its name,
-  which is a plain link the browser fetches with the session the page already
-  has. A picture or a print file with a plate inside it can stand for the part
-  in the listing, and the one that does is marked.
+  A print file is printed from its row. Its name is a link to the Storage page
+  of the file, where a person sees what it is and can download it. The row
+  keeps a second link for the download itself. A picture or a print file with
+  a plate inside it can stand for the part in the listing, and the one that
+  does is marked.
 -->
 <script lang="ts">
   import DownloadIcon from '@lucide/svelte/icons/download';
@@ -32,6 +33,7 @@
 
   import {
     canCover,
+    fileDetailHref,
     fileThumbnail,
     glyphOf,
     isPrintable,
@@ -118,9 +120,8 @@
                 <span class="grid min-w-0">
                   {#if catalogue.allowed.files}
                     <a
-                      href={files.contentUrl(file.storage, file.path)}
-                      download={file.name}
-                      class="min-w-0 underline-offset-4 hover:underline"
+                      href={fileDetailHref(file.storage, file.path)}
+                      class="min-w-0 underline-offset-2 hover:underline"
                     >
                       <ClippedName name={file.name} />
                     </a>

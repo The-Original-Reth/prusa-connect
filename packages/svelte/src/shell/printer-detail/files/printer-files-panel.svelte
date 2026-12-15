@@ -2,11 +2,11 @@
 <script lang="ts">
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 
+  import { compareFiles } from '../../../primitives/table/ordering';
   import type { DataFault } from '../../../data';
   import {
     type CommandProjection,
     LIFECYCLE_TRANSITIONS,
-    newestFirst,
     projectCommand,
     STATE_PATH,
     textAt,
@@ -20,14 +20,18 @@
     type ListField,
     ListingControls,
     ListingSearchSummary,
+    ListingSort,
+    type ListingSortChoice,
     ListingState,
     Selection,
+    Slider,
     toast,
     viewModes,
   } from '../../../primitives';
+  import rowsIcon from '../../storage/assets/rows.svg';
+  import tilesIcon from '../../storage/assets/tiles.svg';
   import { browserStore } from '../../printers/presentation';
   import {
-    glyphOf,
     isFirmware,
     isFirmwareName,
     isModel,
@@ -73,6 +77,7 @@
     keep,
     checkingStorages = false,
     onRecheck,
+    fileActions,
   }: PrinterFilesPanelProps = $props();
 
   /** The entries a confirmed Delete would remove. Empty closes the dialog. */
@@ -87,6 +92,9 @@
     { id: 'size', label: t('printerDetailFiles.column.size') },
     { id: 'modified', label: t('printerDetailFiles.column.modified') },
   ];
+  // The table draws Modified only where its pane has room, which the picker
+  // cannot see from its popover, so the table offers no toggle for it.
+  const TABLE_FIELDS = FIELDS.filter((field) => field.id !== 'modified');
 
   // Reads nothing reactive, so it runs once when the panel mounts.
   $effect(() => {
@@ -118,8 +126,44 @@
   const deleteVerb = (entry: PrinterFileEntry): string =>
     entry.folder ? DELETE_FOLDER : DELETE_FILE;
 
+  // Delete is never hidden: a refused one says why. The printer's own refusal
+  // comes first, then the file's.
+  const deleteRefusalOf = (entry: PrinterFileEntry): CommandControl => {
+    const control = commandControl(project(deleteVerb(entry)));
+    if (control === undefined)
+      return {
+        disabled: true,
+        reason: t(
+          entry.folder
+            ? 'printerDetailFiles.delete.unsupportedFolder'
+            : 'printerDetailFiles.delete.unsupportedFile',
+        ),
+      };
+    if (control.disabled) return control;
+    if (entry.read_only)
+      return {
+        disabled: true,
+        reason: t(
+          entry.folder
+            ? 'printerDetailFiles.delete.readOnlyFolder'
+            : 'printerDetailFiles.delete.readOnlyFile',
+        ),
+      };
+
+    return control;
+  };
+
+  // A command still on its way refuses a Delete the printer and the file allow.
+  const deleteControl = (entry: PrinterFileEntry): CommandControl => {
+    const control = deleteRefusalOf(entry);
+
+    return !control.disabled && commands.sending === true
+      ? { disabled: true, reason: t('printerDetailFiles.delete.sending') }
+      : control;
+  };
+
   const canDelete = (entry: PrinterFileEntry): boolean =>
-    !entry.read_only && allows(deleteVerb(entry));
+    !deleteControl(entry).disabled;
 
   const refusal = $derived(
     files.filesError === undefined
@@ -200,13 +244,17 @@
   );
 
   // A firmware image goes to the top of the drive whatever folder is open,
-  // because M997 flashes only a file in the root of the stick.
+  // because M997 flashes only a file in the root of the stick. All the files
+  // go up in one call, each with its folder, so a drop of both kinds is one
+  // question and no file is lost.
   const receive = (dropped: File[]): void => {
-    const images = dropped.filter((file) => isFirmwareName(file.name));
-    const rest = dropped.filter((file) => !isFirmwareName(file.name));
-
-    if (images.length > 0) onUpload?.(images, drive);
-    if (rest.length > 0) onUpload?.(rest, files.directory);
+    onUpload?.(
+      dropped,
+      files.directory,
+      dropped.map((file) =>
+        isFirmwareName(file.name) ? drive : files.directory,
+      ),
+    );
   };
 
   // A search or another folder is a new list, so nothing in it is ticked:
@@ -236,14 +284,17 @@
       : files.entries,
   );
 
+  let thumbnailSize = $state(0);
+
   // The printer answers in whatever order its storage walked.
-  const byNewest = newestFirst(nameOf);
+  const byOrder = (a: PrinterFileEntry, b: PrinterFileEntry): number =>
+    compareFiles(a, b, nameOf(a), nameOf(b), listing.sort);
 
   /** What an open folder lists, in the order of the listing around it. */
   const childrenOf = (
     entry: PrinterFileEntry,
   ): PrinterFileEntry[] | undefined =>
-    files.expanded[entry.path]?.slice().sort(byNewest);
+    files.expanded[entry.path]?.slice().sort(byOrder);
 
   // A search answers with a flat list of hits.
   const discloses = $derived(!searching);
@@ -261,16 +312,43 @@
     }
   };
 
-  const listing = new ListingState<PrinterFileEntry>({
-    id: 'printer-files',
-    viewSetting: 'files',
-    fields: FIELDS,
-    views: viewModes(['table', 'cards']),
-    initialView: 'table',
-    store: browserStore(),
-    rows: () => matching,
-    compare: byNewest,
-  });
+  const listing: ListingState<PrinterFileEntry> =
+    new ListingState<PrinterFileEntry>({
+      id: 'printer-files',
+      viewSetting: 'files',
+      fields: FIELDS,
+      views: viewModes(['table', 'cards']),
+      initialView: 'table',
+      store: browserStore(),
+      rows: () => matching,
+      compare: byOrder,
+      // People open the tab to print what they added last.
+      initialSort: { field: 'modified', order: 'desc' },
+    });
+
+  const sortChoices = $derived<ListingSortChoice[]>([
+    {
+      field: 'modified',
+      label: t('printerDetailFiles.column.modified'),
+      order: 'desc',
+    },
+    {
+      field: 'name',
+      label: t('printerDetailFiles.column.name'),
+      order: 'asc',
+    },
+    {
+      field: 'size',
+      label: t('printerDetailFiles.column.size'),
+      order: 'desc',
+    },
+  ]);
+
+  /** Does what pressing a column header does. */
+  const sortBy = (field: string, order: 'asc' | 'desc'): void => {
+    listing.setSort(field, order);
+    listing.setPage(0);
+  };
 
   /** Every row the listing puts on screen, in its order, on every page. */
   const revealed = $derived.by(() => {
@@ -295,6 +373,19 @@
     revealed.filter((entry) => selection.has(entry.path)),
   );
   const deletable = $derived(pickedEntries.filter(canDelete));
+  // One reason is said as it is; several are summed up. A send in flight
+  // disables the bar's Delete but has no reason of its own here.
+  const deleteRefusal = $derived.by(() => {
+    const refusals = pickedEntries.map(deleteRefusalOf);
+    if (refusals.length === 0 || refusals.some((control) => !control.disabled))
+      return undefined;
+    const reasons = new Set(refusals.map((control) => control.reason));
+    const [only] = reasons;
+
+    return reasons.size === 1 && only !== undefined
+      ? only
+      : t('printerDetailFiles.delete.noneSelected');
+  });
 
   // This answers the folder that holds a path. A write to the path changes
   // that folder.
@@ -449,13 +540,12 @@
 
   const rowContext: PrinterFileRowContext = {
     nameOf,
-    glyphOf,
     thumbnailOf: (entry) => thumbnailFor?.(entry.path),
     printControl,
     isFirmware,
     isModel,
     canFlash,
-    canDelete,
+    deleteControl,
     shows,
     selection,
     discloses: () => discloses,
@@ -472,6 +562,9 @@
     onDelete: (entry) => {
       pending = [entry];
     },
+    get fileActions() {
+      return fileActions;
+    },
   };
 
   const deleteNote = $derived(
@@ -486,23 +579,77 @@
   <PrinterFileActions {entry} row={rowContext} />
 {/snippet}
 
+{#snippet listingControls()}
+  <ListingControls
+    class="ms-auto shrink-0"
+    fields={listing.view.value === 'table' ? TABLE_FIELDS : FIELDS}
+    fieldState={listing.fields}
+    view={{
+      ...listing.view,
+      options: listing.view.options.map((option) => ({
+        ...option,
+        iconSrc: option.value === 'table' ? rowsIcon : tilesIcon,
+      })),
+    }}
+  >
+    <!-- The table sorts from its Modified header where it draws one. The
+         breakpoint is the one that header and its cells use in
+         printer-file-listing.svelte and printer-file-row.svelte; move all
+         three together. -->
+    <div
+      class={[
+        listing.view.value === 'table' && '@3xl/printer-file-listing:hidden',
+      ]}
+    >
+      <ListingSort
+        choices={sortChoices}
+        field={listing.sort?.field}
+        order={listing.sort?.order ?? 'asc'}
+        onSort={sortBy}
+      />
+    </div>
+  </ListingControls>
+{/snippet}
+
+{#snippet uploadPane()}
+  <PrinterFilesIngest
+    class={SPLIT_LEADING}
+    {dropzone}
+    {driveName}
+    {queue}
+    {transfers}
+    {uploads}
+    {onCancelUpload}
+    onFiles={receive}
+    {keep}
+    block={blocked}
+    checking={checkingStorages}
+    {onRecheck}
+  />
+{/snippet}
+
 <div class="@container/printer-files flex flex-col gap-4">
   <Card>
     <CardContent class={SPLIT_ROW}>
+      {#if ingesting}
+        {@render uploadPane()}
+      {/if}
       <div
         class={[
-          'flex min-w-0 flex-1 flex-col gap-3',
+          '@container/printer-file-listing flex min-w-0 flex-1 flex-col gap-section-inline',
           ingesting && SPLIT_TRAILING,
         ]}
       >
         <PrinterFilesToolbar
           {selection}
           {deletable}
+          {deleteRefusal}
           {query}
           {drives}
           {drive}
           {canCreateFolder}
           {nameOf}
+          controls={listingControls}
           onQuery={searchFor}
           onDelete={() => {
             pending = [...deletable];
@@ -512,8 +659,8 @@
             creating = true;
           }}
         />
-        <!-- The view switch rides this row rather than the toolbar above. -->
-        <div class="flex items-center gap-3">
+        <!-- Keep the view controls available when the toolbar shows bulk actions. -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
           {#if searching}
             <ListingSearchSummary
               summary={t('printerDetailFiles.search.results', {
@@ -529,27 +676,54 @@
               onOpen={openFolder}
             />
           {/if}
-          <Button
-            class="ms-auto shrink-0"
-            variant="ghost"
-            size="icon-md"
-            label={t('printerDetailFiles.refresh')}
-            disabled={files.filesRefreshing}
-            aria-busy={files.filesRefreshing}
-            onclick={() => void files.openFolder(files.directory, true)}
+          <div
+            class="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-3"
           >
-            <RefreshCwIcon aria-hidden="true" />
-          </Button>
-          <ListingControls
-            class="shrink-0"
-            fields={FIELDS}
-            fieldState={listing.fields}
-            view={listing.view}
-          />
+            <Button
+              class="shrink-0"
+              variant="ghost"
+              size="icon-md"
+              label={t('printerDetailFiles.refresh')}
+              disabled={files.filesRefreshing}
+              aria-busy={files.filesRefreshing}
+              onclick={() => void files.openFolder(files.directory, true)}
+            >
+              <RefreshCwIcon aria-hidden="true" />
+            </Button>
+            {#if !atRoot}
+              <!-- Same width as the one that hides a list preview. -->
+              <div
+                class={[
+                  'flex items-center gap-3',
+                  listing.view.value === 'table' &&
+                    '@max-sm/printer-file-listing:hidden',
+                ]}
+              >
+                <span class="text-xs text-muted-foreground"
+                  >{t('storage.thumbnail.size')}</span
+                >
+                <div class="w-28 shrink-0">
+                  <Slider
+                    type="single"
+                    bind:value={thumbnailSize}
+                    min={0}
+                    max={3}
+                    step={1}
+                    aria-label={t('storage.thumbnail.size')}
+                    class="h-8 [&_[data-slot=slider-track]]:bg-input"
+                  />
+                </div>
+              </div>
+            {/if}
+            {#if selection.count > 0}
+              {@render listingControls()}
+            {/if}
+          </div>
         </div>
 
         <PrinterFileListing
           {listing}
+          {thumbnailSize}
           row={rowContext}
           actions={tileActions}
           {refusal}
@@ -570,23 +744,6 @@
           onClearSearch={clearSearch}
         />
       </div>
-
-      {#if ingesting}
-        <PrinterFilesIngest
-          class={SPLIT_LEADING}
-          {dropzone}
-          {driveName}
-          {queue}
-          {transfers}
-          {uploads}
-          {onCancelUpload}
-          onFiles={receive}
-          {keep}
-          block={blocked}
-          checking={checkingStorages}
-          {onRecheck}
-        />
-      {/if}
     </CardContent>
   </Card>
 </div>

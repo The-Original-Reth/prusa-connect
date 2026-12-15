@@ -75,7 +75,7 @@ describe('hostnameProblem', () => {
 });
 
 describe('bedTravelsOnZ', () => {
-  it.each(['COREONE', 'CORE One', 'COREONEL', 'XL'])(
+  it.each(['COREONE', 'CORE One', 'COREONEL', 'XL', 'XLP'])(
     '%s moves the bed',
     (m) => {
       expect(bedTravelsOnZ(m)).toBe(true);

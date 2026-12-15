@@ -42,7 +42,7 @@ code. Fall back to `title` for a code the client does not know, and quote
 ```
 
 Over HTTP it is written by `writeProblem`
-(`internal/transport/http/httpapi/problem.go:266`). The body is:
+(`internal/transport/http/httpapi/problem.go:290`). The body is:
 
 ```json
 {
@@ -67,7 +67,7 @@ does not know them is required to ignore.
 
 The trace id comes from the request's `Traceparent` header when it is
 well-formed, and is minted otherwise
-(`internal/transport/http/httpapi/problem.go:348`).
+(`internal/transport/http/httpapi/problem.go:372`).
 
 ### Redaction
 
@@ -122,7 +122,10 @@ or send it to Prusa from the same page. The server never sends it on its own.
 
 Send to Prusa uploads to `core.diagnostics.send_url`, which is
 `https://beta.prusa3d.com` unless you change it. Write it empty to hide the
-button. The upload goes from your browser, so the browser has to reach the
+button. The host is a DNS name or an IPv4 address with an optional port, made of
+letters, digits, hyphens and dots, in punycode when it is not ASCII. The server
+reads it in lowercase. The
+upload goes from your browser, so the browser has to reach the
 portal. The server itself needs no internet access for it.
 
 The file holds recent server logs, the last crash, and the state of your
@@ -148,7 +151,7 @@ entry.
 
 The important thing first: a session is not a connection. A printer that goes
 away keeps its session, so a command still queues for it and it is still in the
-fleet.
+fleet. START_PRINT is the exception: it is refused at once.
 
 ```
    the socket closes cleanly
@@ -183,7 +186,10 @@ Defaults are at `internal/connector/xbuddy/inbound.go:29`, transcribed from the
 shipping connector rather than chosen. Detection lands between `read_deadline -
 ping_interval` and `read_deadline` after the printer goes quiet, because the
 deadline is armed by the last frame before it. On the defaults that is 6 s to
-60 s.
+60 s. While a print start waits for its answer, the allowed silence is
+`start_print_deadline` and `read_deadline` together. The firmware sends nothing,
+not even a pong, until it has taken the start. A printer that goes away during
+a start is noticed that much later.
 
 `ping_interval` must stay below `read_deadline`. Every frame the printer sends
 re-arms the deadline. A printer with nothing to report sends only its pong, so
@@ -213,7 +219,8 @@ next.
 
 | when it failed | what happens |
 |---|---|
-| the write never reached the printer | the frame is forgotten and the next connection gets it (`internal/connector/xbuddy/session.go:510`) |
+| the write never reached the printer | the frame is forgotten and the next connection gets it (`internal/connector/xbuddy/session.go:745`) |
+| a START_PRINT write never reached the printer | `SESSION_ENDED` at once. A start goes only on the connection it was asked on |
 | it reached the printer and the link went before an answer | `ErrPrinterWentAway`, and it is **not** resent. The printer may have carried it out, and a second START_PRINT is a second print |
 | the session closed | `ErrSessionClosed` |
 | the queue is already full | `ErrQueueFull`. The host fails it rather than deepening a queue nobody is draining |
@@ -226,7 +233,8 @@ The sentinels are at `internal/connector/xbuddy/session.go:24`.
 fingerprint (`internal/connector/xbuddy/xbuddy.go:444`).
 
 - **same identity**: the new connection goes under the session that is already
-  there, which drains what queued while it was away
+  there, which drains what queued while it was away. A START_PRINT is never
+  among it, because it is refused at once while the printer is away
 - **different identity**: the old session is closed and whatever queued goes
   with it. A command composed against one firmware's capability set is not a
   command to carry out on another's
@@ -239,7 +247,7 @@ a client can tell a set it cached from the one in force.
 ## A printer sends something unreadable
 
 The frame goes and the connection stays. `Session.refuse`
-(`internal/connector/xbuddy/inbound.go:446`) counts it and logs it at warn.
+(`internal/connector/xbuddy/inbound.go:561`) counts it and logs it at warn.
 
 A printer runs firmware this build does not control, so an unreadable frame is
 a key or a shape nobody here has seen rather than an attack. Hanging up on it
@@ -250,19 +258,28 @@ Three things are refused this way: a websocket frame that is not text, a text
 frame that is not a JSON object, and a telemetry key the dialect's path table
 does not carry.
 
+A frame that is not a JSON object can still be the answer to a command. When it
+ends with the command id and the event name, which the firmware writes last in
+every event, the command with that id fails at once with `COMMAND_UNANSWERED`.
+It does not wait out the command deadline and hold the commands behind it. A
+FILE_INFO is rebuilt first from the fields the firmware writes after the
+file's metadata, so the file is listed without its metadata and the command
+succeeds. That works during a print and with a dialog open too. The first on a connection
+is logged at warn, the rest at debug, and none is counted as a refusal.
+
 Only the first refusal on a connection is logged and the rest are counted, with
 the total written once as the connection ends
-(`summariseRefusals`, `internal/connector/xbuddy/inbound.go:461`). A firmware
+(`summariseRefusals`, `internal/connector/xbuddy/inbound.go:576`). A firmware
 speaking something else refuses every frame, and one record each is an
 operator's disk spent saying the same sentence.
 
-`Refused()` (`internal/connector/xbuddy/session.go:1051`) is the counter, and it
+`Refused()` (`internal/connector/xbuddy/session.go:1062`) is the counter, and it
 is what separates a deliberate drop from a silent one. A printer that is
 connected, is counting up there and is reporting no telemetry is one whose
 frames are all being refused, and no other observation separates that from a
 printer with nothing to say.
 
-`Dropped()` (`internal/connector/xbuddy/session.go:1031`) is the other counter:
+`Dropped()` (`internal/connector/xbuddy/session.go:1042`) is the other counter:
 state patches discarded because the host was not reading them. A dialog is never
 among them, because each dialog path holds a slot the backlog cannot evict, so
 this number counts the paths a later frame repeats and nothing else. Both are
@@ -306,14 +323,14 @@ Every other event carrying a command id completes it.
 
 ### Why a refusal sometimes says the printer does not exist
 
-`notFound` (`internal/app/devicerender.go:388`) is the one refusal the printer
+`notFound` (`internal/app/devicerender.go:393`) is the one refusal the printer
 surface has. A printer the caller holds nothing on is reported exactly as one
 that is not connected, so a refusal never tells anybody that a printer exists.
 A listing is the only thing that says which printers there are.
 
 ## Configuration is invalid
 
-`Core.Validate` (`internal/app/config/config.go:774`) runs before anything is
+`Core.Validate` (`internal/app/config/config.go:797`) runs before anything is
 constructed, so a rejected configuration binds no port, writes no file and
 starts no goroutine. It reports the first key it will not start on, and the
 message names the key and the value.
@@ -333,7 +350,7 @@ silently left an allowlist unset is a permission the operator thinks they set.
 
 Two things are warned about rather than refused. A printer certificate carrying
 an IP address with no matching DNS name is only wrong for the printers
-configured by that address (`internal/connector/xbuddy/listener.go:338`). A
+configured by that address (`internal/connector/xbuddy/listener.go:414`). A
 `core.principal` that holds no grant is a graph written for somebody else, and
 saying so at startup is the difference between a server that looks broken and
 one that says which key to put back (`internal/app/app.go:412`).
@@ -397,7 +414,7 @@ single-tenant appliance is the deployment they are assessed against.
 
 Every call into a supervised resource goes through the
 [supervisor](../glossary.md#supervisor)'s `Call` or `CallVoid`
-(`internal/extension/supervisor/call.go:42`), and everything cross-cutting
+(`internal/extension/supervisor/call.go:53`), and everything cross-cutting
 happens there and nowhere else: the state gate, the circuit breaker, the
 bulkhead, the per-call deadline, panic recovery, the outcome classification and
 the metrics.

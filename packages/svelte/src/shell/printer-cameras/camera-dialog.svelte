@@ -10,6 +10,9 @@
   import { t, type FaultText } from '../../i18n';
   import {
     Button,
+    Collapsible,
+    CollapsibleContent,
+    CollapsibleTrigger,
     Dialog,
     DialogClose,
     DialogContent,
@@ -21,13 +24,10 @@
     Field,
     Input,
     Label,
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
+    RadioGroup,
+    RadioGroupItem,
   } from '../../primitives';
-  import { CAMERA_TYPE_KEYS, type CameraPrinterChoice } from './types';
+  import { CAMERA_TYPE_KEYS } from './types';
 
   // A new camera is generic unless the server offers more: it takes the
   // pictures a camera sends, or fetches them, and may also stream. A camera of
@@ -37,7 +37,7 @@
   let {
     open,
     deviceId,
-    printers,
+    printerName,
     types,
     taken,
     busy,
@@ -48,7 +48,7 @@
     open: boolean;
     /** The printer a new camera watches. */
     deviceId: string;
-    printers: readonly CameraPrinterChoice[];
+    printerName: string;
     /**
      * The types a new camera may be declared as, as the server listed them.
      * Empty offers the core's generic camera alone.
@@ -69,13 +69,13 @@
 
   const uid = $props.id();
   const typeId = `${uid}-type`;
-  const printerId = `${uid}-printer`;
+  const sourceId = `${uid}-source`;
 
   let name = $state('');
   // The type a new camera is declared as, which the person picks when the app
   // offers more than one.
   let chosen = $state(GENERIC);
-  let printer = $state('');
+  let source = $state('send');
   let snapshotUrl = $state('');
   let streamUrl = $state('');
   let attempted = $state(false);
@@ -87,7 +87,7 @@
     if (!open) return;
     name = '';
     chosen = GENERIC;
-    printer = deviceId;
+    source = 'send';
     snapshotUrl = '';
     streamUrl = '';
     attempted = false;
@@ -105,14 +105,21 @@
     (types.length > 0 ? types : [{ type: GENERIC }]).map(
       (row: CameraTypeChoice | { type: string; title?: undefined }) => ({
         value: row.type,
-        label: row.title ?? t(CAMERA_TYPE_KEYS[row.type] ?? row.type),
+        label:
+          row.type === GENERIC
+            ? t('printerCameras.form.otherCamera')
+            : (row.title ?? t(CAMERA_TYPE_KEYS[row.type] ?? row.type)),
       }),
     ),
   );
 
-  const printerOptions = $derived(
-    printers.map((row) => ({ value: row.id, label: row.label })),
+  const fetchesSnapshot = $derived(chosen === 'generic' && source === 'fetch');
+  const savedSnapshot = $derived(
+    takesUrls && (chosen !== 'generic' || fetchesSnapshot)
+      ? snapshotUrl.trim()
+      : '',
   );
+  const savedStream = $derived(takesUrls ? streamUrl.trim() : '');
 
   const nameError = $derived.by(() => {
     const typed = name.trim();
@@ -142,7 +149,8 @@
     busy ||
       nameError !== '' ||
       name.trim() === '' ||
-      (needsUrl && snapshotUrl.trim() === '' && streamUrl.trim() === ''),
+      (needsUrl && savedSnapshot === '' && savedStream === '') ||
+      (fetchesSnapshot && savedSnapshot === ''),
   );
 
   const submit = (event: SubmitEvent): void => {
@@ -154,9 +162,9 @@
     onSave({
       name: name.trim(),
       type: chosen,
-      printer,
-      snapshotUrl,
-      streamUrl,
+      printer: deviceId,
+      snapshotUrl: savedSnapshot,
+      streamUrl: savedStream,
     });
   };
 
@@ -174,95 +182,144 @@
 </script>
 
 <Dialog {open} {onOpenChange}>
-  <DialogContent>
-    <form class="flex flex-col gap-4" onsubmit={submit}>
+  <DialogContent class="h-208 max-h-dialog-height overflow-y-auto">
+    <form class="flex min-h-full flex-col gap-4" onsubmit={submit}>
       <DialogHeader>
         <DialogTitle>{t('printerCameras.form.addTitle')}</DialogTitle>
-        <DialogDescription>{t('printerCameras.form.note')}</DialogDescription>
+        <DialogDescription
+          >{t('printerCameras.form.printerContext', {
+            printer: printerName,
+          })}</DialogDescription
+        >
       </DialogHeader>
       {#if fault}
         <FaultAlert {fault} />
       {/if}
+      {#if typeOptions.length > 1}
+        <div class="flex flex-col gap-2">
+          <Label id={typeId}>{t('printerCameras.form.type')}</Label>
+          <RadioGroup
+            value={chosen}
+            onValueChange={(next: string) => {
+              chosen = next;
+            }}
+            aria-labelledby={typeId}
+            disabled={busy}
+            class="grid-cols-1 sm:grid-cols-2"
+          >
+            {#each typeOptions as option (option.value)}
+              <div
+                class={[
+                  'flex items-center gap-3 rounded-sm border p-3',
+                  chosen === option.value ? 'border-primary' : 'border-border',
+                ]}
+              >
+                <RadioGroupItem
+                  value={option.value}
+                  id={`${typeId}-${option.value}`}
+                />
+                <Label
+                  variant="option"
+                  for={`${typeId}-${option.value}`}
+                  class="flex-1">{option.label}</Label
+                >
+              </div>
+            {/each}
+          </RadioGroup>
+        </div>
+      {/if}
       <Field
         label={t('printerCameras.form.name')}
-        description={t('printerCameras.form.nameNote')}
+        description={t('printerCameras.form.idNote')}
         error={nameError}
         control={Input}
         controlProps={{
           value: name,
           type: 'text',
+          placeholder: 'coreone-front',
           autocomplete: 'off',
+          disabled: busy,
           oninput: (event: Event & { currentTarget: HTMLInputElement }) => {
             name = event.currentTarget.value;
             sent = false;
           },
         }}
       />
-      {#if typeOptions.length > 1}
-        <!-- Not a `Field`: a select's name belongs on its trigger. -->
+      {#if chosen === 'generic'}
         <div class="flex flex-col gap-2">
-          <Label for={typeId}>{t('printerCameras.form.type')}</Label>
-          <Select
-            value={chosen}
-            items={typeOptions}
+          <Label id={sourceId}>{t('printerCameras.form.pictureSource')}</Label>
+          <RadioGroup
+            value={source}
             onValueChange={(next: string) => {
-              chosen = next;
+              source = next;
             }}
+            aria-labelledby={sourceId}
+            disabled={busy}
           >
-            <SelectTrigger id={typeId}><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {#each typeOptions as option (option.value)}
-                <SelectItem value={option.value} label={option.label}>
-                  {option.label}
-                </SelectItem>
-              {/each}
-            </SelectContent>
-          </Select>
+            {#each ['send', 'fetch'] as mode (mode)}
+              <div class="flex items-center gap-3">
+                <RadioGroupItem value={mode} id={`${sourceId}-${mode}`} />
+                <Label variant="option" for={`${sourceId}-${mode}`}
+                  >{t(
+                    mode === 'send'
+                      ? 'printerCameras.form.sourceSend'
+                      : 'printerCameras.form.sourceFetch',
+                  )}</Label
+                >
+              </div>
+            {/each}
+          </RadioGroup>
+          {#if source === 'send'}
+            <p class="text-sm text-muted-foreground">
+              {t('printerCameras.form.sendNext')}
+            </p>
+          {/if}
         </div>
       {/if}
-      <div class="flex flex-col gap-2">
-        <Label for={printerId}>{t('printerCameras.form.printer')}</Label>
-        <Select
-          value={printer}
-          items={printerOptions}
-          onValueChange={(next: string) => {
-            printer = next;
-          }}
-        >
-          <SelectTrigger id={printerId}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {#each printerOptions as option (option.value)}
-              <SelectItem value={option.value} label={option.label}>
-                {option.label}
-              </SelectItem>
-            {/each}
-          </SelectContent>
-        </Select>
-      </div>
       {#if takesUrls}
+        {#if chosen !== 'generic' || fetchesSnapshot}
+          <Field
+            label={t('printerCameras.form.snapshotUrl')}
+            error={urlError}
+            control={Input}
+            controlProps={{
+              ...urlProps(snapshotUrl, (next) => {
+                snapshotUrl = next;
+              }),
+              disabled: busy,
+              required: fetchesSnapshot,
+              placeholder: 'http://192.168.1.42/snapshot.jpg',
+            }}
+          />
+        {/if}
         <Field
-          label={t('printerCameras.form.snapshotUrl')}
-          {...needsUrl
-            ? {}
-            : { description: t('printerCameras.form.snapshotUrlNote') }}
-          error={urlError}
+          label={t('printerCameras.form.optionalStream')}
+          description={t('printerCameras.form.streamShortNote')}
           control={Input}
-          controlProps={urlProps(snapshotUrl, (next) => {
-            snapshotUrl = next;
-          })}
+          controlProps={{
+            ...urlProps(streamUrl, (next) => {
+              streamUrl = next;
+            }),
+            disabled: busy,
+            placeholder: 'rtsp://192.168.1.42/live',
+          }}
         />
-        <Field
-          label={t('printerCameras.form.streamUrl')}
-          {...needsUrl
-            ? {}
-            : { description: t('printerCameras.form.streamUrlNote') }}
-          control={Input}
-          controlProps={urlProps(streamUrl, (next) => {
-            streamUrl = next;
-          })}
-        />
+        <Collapsible>
+          <CollapsibleTrigger variant="inline"
+            >{t('printerCameras.form.streamFormats')}</CollapsibleTrigger
+          >
+          <CollapsibleContent class="text-sm text-muted-foreground"
+            ><p>{t('printerCameras.form.streamUrlNote')}</p></CollapsibleContent
+          >
+        </Collapsible>
+      {:else if chosen.includes('/')}
+        <!-- A module's camera is set up on the camera itself, by the module
+             that offers its type (ADR-20261126-hkw). -->
+        <p class="text-sm text-muted-foreground">
+          {t('printerCameras.form.moduleNext')}
+        </p>
       {/if}
-      <DialogFooter>
+      <DialogFooter class="mt-auto">
         <DialogClose>
           {#snippet child({ props })}
             <Button {...props} variant="secondary" disabled={busy}>

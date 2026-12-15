@@ -259,7 +259,8 @@ func registerPutResource(api huma.API, store ResourceStore) {
 			"that switches a module this server installed from off to on answers 409 " +
 			"core.resource/MODULES_DISABLED. A write that leaves it as it is, or switches it off, " +
 			"is accepted. In safe mode the same write answers 409 core.resource/SAFE_MODE, for a module " +
-			"declared in the configuration file as well.",
+			"declared in the configuration file as well. Switching on a module installed without " +
+			"approval takes the admin role on the organization.",
 		Tags:          []string{"resources"},
 		DefaultStatus: http.StatusOK,
 		Errors:        mutationErrors,

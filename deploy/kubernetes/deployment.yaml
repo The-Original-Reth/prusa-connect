@@ -143,19 +143,23 @@ spec:
             - name: config
               mountPath: /etc/prusa-connect
               readOnly: true
-            # The two files the core writes beside the operator's own: the
-            # resource overlay the API rewrites, and the authorization graph.
+            # What the core writes beside the operator's own file: the
+            # resource overlay the API rewrites, the authorization graph, and
+            # the extensions it installs with their data.
             # Without it the core stops at startup under readOnlyRootFilesystem
             # with `mkdir config/config.d: read-only file system`.
             - name: state
               mountPath: /config/config.d
             - name: storage
               mountPath: /storage
-            # Scratch, which a read-only root filesystem otherwise denies. The
-            # core stages every file it writes beside the destination rather
-            # than here, so nothing in this repository is known to need it;
-            # SQLite is what reaches for a system temporary directory, on a
-            # sort or a temporary table it cannot hold in memory.
+            # Scratch, which a read-only root filesystem otherwise denies. An
+            # extension release fetched over the network is downloaded here, and
+            # a release archive is unpacked here before it is installed.
+            # The core caps each at 256 MiB. During an install the archive and
+            # its unpacked tree are both here, about 512 MiB against the 1Gi
+            # sizeLimit, and extension child processes use /tmp too. SQLite
+            # reaches for a system temporary directory too, on a sort or a
+            # temporary table it cannot hold in memory.
             - name: tmp
               mountPath: /tmp
       volumes:

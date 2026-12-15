@@ -69,7 +69,13 @@ var catalogueTables = []string{"brands", "containers", "materials", "packages"}
 // hash the stored one already has changes nothing. Spools, custom materials
 // and favourites are never touched. Imports must not run concurrently; the
 // importer runs one at a time.
-func (s *Store) ReplaceCatalogue(ctx context.Context, snap opt.Snapshot, now time.Time) (CatalogueMeta, bool, error) {
+//
+// rows, when it is not nil, hears after each batch how many rows of all four
+// tables are written and how many there are to write. It hears nothing for a
+// catalogue that has not changed.
+func (s *Store) ReplaceCatalogue(
+	ctx context.Context, snap opt.Snapshot, now time.Time, rows func(done, total int),
+) (CatalogueMeta, bool, error) {
 	// An empty hash is a corrupt manifest: it never counts as unchanged.
 	old, ok, err := s.catalogue(ctx, s.db)
 	if err != nil {
@@ -149,8 +155,20 @@ func (s *Store) ReplaceCatalogue(ctx context.Context, snap opt.Snapshot, now tim
 		},
 	}
 
+	total, done := 0, 0
 	for _, job := range jobs {
-		if err = s.insertRows(ctx, job.table+"_next", job.columns, job.n, job.rows); err != nil {
+		total += len(job.rows)
+	}
+
+	wrote := func(n int) {
+		done += n
+		if rows != nil {
+			rows(done, total)
+		}
+	}
+
+	for _, job := range jobs {
+		if err = s.insertRows(ctx, job.table+"_next", job.columns, job.n, job.rows, wrote); err != nil {
 			return CatalogueMeta{}, false, err
 		}
 	}
@@ -255,8 +273,9 @@ func dedupe[T any](skipped *int, in []T, row func(T) (uuid, slug string, vals []
 }
 
 // insertRows writes rows with multi-row INSERTs of at most maxRows, each its
-// own statement, so the connection is free between two of them.
-func (s *Store) insertRows(ctx context.Context, table, columns string, n int, rows [][]any) error {
+// own statement, so the connection is free between two of them. wrote hears
+// the size of each batch once it is written.
+func (s *Store) insertRows(ctx context.Context, table, columns string, n int, rows [][]any, wrote func(int)) error {
 	for start := 0; start < len(rows); start += maxRows {
 		chunk := rows[start:min(start+maxRows, len(rows))]
 
@@ -289,6 +308,8 @@ func (s *Store) insertRows(ctx context.Context, table, columns string, n int, ro
 		if _, err := s.db.ExecContext(ctx, q.String(), args...); err != nil {
 			return fmt.Errorf("insert %s: %w", table, err)
 		}
+
+		wrote(len(chunk))
 
 		if s.betweenBatches != nil {
 			s.betweenBatches()

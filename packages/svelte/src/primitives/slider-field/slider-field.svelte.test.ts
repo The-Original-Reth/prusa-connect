@@ -31,14 +31,43 @@ describe('SliderField', () => {
     await expect.element(committed()).toHaveTextContent('115');
   });
 
-  it('clamps a number outside the range to the end it overshot', async () => {
+  // A number outside the range is refused where it is typed, never sent as
+  // the end it overshot.
+  it('refuses a number above the range and says why', async () => {
     await render(SliderFieldHarness);
 
     await field().fill('900');
-    await userEvent.tab();
+    await expect.element(page.getByText('At most 200%')).toBeVisible();
+    await expect.element(field()).toHaveAttribute('aria-invalid', 'true');
 
-    await expect.element(committed()).toHaveTextContent('200');
-    await expect.element(field()).toHaveValue(200);
+    await userEvent.keyboard('{Enter}');
+    await userEvent.tab();
+    await expect.element(committed()).toHaveTextContent('100');
+    await expect.element(field()).toHaveValue(900);
+    await expect.element(page.getByText('At most 200%')).toBeVisible();
+
+    await field().fill('150');
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+    await userEvent.keyboard('{Enter}');
+    await expect.element(committed()).toHaveTextContent('150');
+  });
+
+  // The first digit of 120 is below a floor of 50.
+  it('names the floor only once the number is given', async () => {
+    await render(SliderFieldHarness);
+
+    await field().clear();
+    await userEvent.type(field(), '1');
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByText('At least 50%')).toBeVisible();
+    await expect.element(committed()).toHaveTextContent('100');
+
+    await userEvent.type(field(), '20');
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+    await userEvent.keyboard('{Enter}');
+    await expect.element(committed()).toHaveTextContent('120');
   });
 
   it('keeps the value the caller gave when the field is emptied', async () => {
@@ -81,6 +110,47 @@ describe('SliderField', () => {
 
     await expect.element(field()).toHaveValue(140);
     expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  const refusedAt100 = async (onRefusal = vi.fn()) => {
+    const screen = await render(SliderField, {
+      props: {
+        value: 100,
+        onCommit: vi.fn(),
+        onRefusal,
+        min: 50,
+        max: 200,
+        unit: '%',
+        label: 'Speed override',
+      },
+    });
+    await field().fill('900');
+    await userEvent.keyboard('{Enter}');
+    await userEvent.tab();
+    await expect.element(page.getByText('At most 200%')).toBeVisible();
+    return screen;
+  };
+
+  // A reading that goes away and comes back must not bring a refused figure
+  // back with it.
+  it('keeps a refused figure only until the next reading', async () => {
+    const { rerender } = await refusedAt100();
+
+    await rerender({ value: 110 });
+    await rerender({ value: 100 });
+
+    await expect.element(field()).toHaveValue(100);
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('tells the caller the refusal ended when a reading ends it', async () => {
+    const onRefusal = vi.fn();
+    const { rerender } = await refusedAt100(onRefusal);
+    await expect.poll(() => onRefusal.mock.lastCall).toEqual([true]);
+
+    await rerender({ value: 110 });
+
+    await expect.poll(() => onRefusal.mock.lastCall).toEqual([false]);
   });
 
   it('blocks both controls when the value cannot be set', async () => {

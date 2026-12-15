@@ -6,10 +6,16 @@ import {
   watchCamera,
   readCameras,
   snapshotUrl,
+  stillIsEmpty,
   streamUrl,
 } from './services/cameras';
 import { type DataFault, faultOf } from './fault';
-import { CAMERA_FRAME_EVENT, deviceIdOf, type Fleet } from './fleet.svelte';
+import {
+  CAMERA_FRAME_EVENT,
+  CAMERAS_CHANGED_EVENT,
+  deviceIdOf,
+  type Fleet,
+} from './fleet.svelte';
 import { systemTimers, type Timers } from './timers';
 
 /** How the store is built beyond its client. */
@@ -23,6 +29,16 @@ export interface CamerasOptions {
 }
 
 const DEFAULT_REFRESH_MS = 2000;
+
+/**
+ * How long a camera's answer about its still is kept. The still is asked for
+ * on every tick, and a camera with no still source fails every one, so asking
+ * about each would double its requests.
+ */
+const STILL_ANSWER_KEPT_MS = 30_000;
+
+/** How long to wait for that answer before the camera counts as not answering. */
+const STILL_QUESTION_MS = 10_000;
 
 /**
  * The fastest a fleet screen asks, whatever a camera says it can do. Every
@@ -55,6 +71,12 @@ const FRAME_SILENCE_MS = 5 * 60_000;
 export class Cameras {
   readonly #client: CamerasClient;
   readonly #timers: Timers;
+  // Bookkeeping for the still questions, which nothing on screen reads, so
+  // these are plain maps and not reactive ones.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  readonly #stillAnswers = new Map<string, boolean>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  readonly #stillQuestions = new Map<string, Promise<boolean>>();
   readonly #fallbackMs: number;
   readonly #deviceId: string | undefined;
 
@@ -178,9 +200,20 @@ export class Cameras {
     return snapshotUrl(this.#client, camera, silent ? tick : -at);
   }
 
-  /** Takes each frame a camera announces. The returned function stops it. */
+  /**
+   * Takes each frame a camera announces, and reads the listing again when a
+   * printer's cameras change, so a camera that starts serving shows without
+   * a reload. The returned function stops it.
+   */
   follow(fleet: Pick<Fleet, 'subscribe'>): () => void {
     return fleet.subscribe((event) => {
+      if (event.type === CAMERAS_CHANGED_EVENT) {
+        const printer = deviceIdOf(event);
+        if (this.#deviceId === undefined || printer === this.#deviceId)
+          void this.#reread();
+
+        return;
+      }
       if (event.type !== CAMERA_FRAME_EVENT) return;
       const camera = deviceIdOf(event);
       if (camera === undefined) return;
@@ -194,6 +227,42 @@ export class Cameras {
    */
   stillUrl(camera: Camera): string | undefined {
     return camera.snapshot ? this.snapshotUrl(camera.name) : undefined;
+  }
+
+  /**
+   * Whether a camera's still answers with nothing, which is no fault of the
+   * camera. One question runs per camera at a time, and its answer is kept for
+   * a while. A camera that does not answer, or answers with an error, is not
+   * empty: the answer is false and the page reports the picture.
+   */
+  stillIsEmpty(camera: string): Promise<boolean> {
+    const kept = this.#stillAnswers.get(camera);
+    if (kept !== undefined) return Promise.resolve(kept);
+
+    const running = this.#stillQuestions.get(camera);
+    if (running !== undefined) return running;
+
+    const resets = this.#resets;
+    const question = new AbortController();
+    const giveUp = this.#timers.set(() => {
+      question.abort();
+    }, STILL_QUESTION_MS);
+    const asked = stillIsEmpty(this.#client, camera, question.signal)
+      .catch(() => false)
+      .then((empty) => {
+        this.#timers.clear(giveUp);
+        if (resets !== this.#resets) return empty;
+        this.#stillQuestions.delete(camera);
+        this.#stillAnswers.set(camera, empty);
+        this.#timers.set(() => {
+          this.#stillAnswers.delete(camera);
+        }, STILL_ANSWER_KEPT_MS);
+
+        return empty;
+      });
+    this.#stillQuestions.set(camera, asked);
+
+    return asked;
   }
 
   /** The address a push camera sends its pictures to. */
@@ -221,6 +290,13 @@ export class Cameras {
     this.#flight = flight;
 
     return flight;
+  }
+
+  // A read already on its way may have started before the change, so the
+  // listing is read once more after it.
+  async #reread(): Promise<void> {
+    await this.#flight;
+    await this.load();
   }
 
   /**
@@ -295,13 +371,16 @@ export class Cameras {
   /**
    * Forgets every camera this store read. The app calls it when the person
    * signed in changes, so the next person never sees the cameras of the last
-   * one. A read that started before the reset records nothing.
+   * one. A read or a still question that started before the reset records
+   * nothing.
    */
   reset(): void {
     this.#resets += 1;
     this.#flight = undefined;
     this.#items = [];
     this.#frames = {};
+    this.#stillAnswers.clear();
+    this.#stillQuestions.clear();
     this.#loading = false;
     this.#loaded = false;
     this.#error = undefined;
@@ -318,7 +397,6 @@ export class Cameras {
       this.#error = undefined;
     } catch (thrown) {
       if (resets !== this.#resets) return;
-      this.#items = [];
       this.#error = faultOf(thrown);
     } finally {
       if (resets === this.#resets) this.#loading = false;

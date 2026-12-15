@@ -51,13 +51,27 @@ const appMountReason = "the core's own app, compiled into the full build and ser
 	"A browser navigation is not an operation a client calls, and the addresses below it belong to the " +
 	"app's router"
 
+// AppOptions configure the app's mount. The zero value isolates no tab.
+type AppOptions struct {
+	// PolicyReportOnly sends the app's policy in the report-only header, so a
+	// browser reports a violation and does not refuse the resource.
+	PolicyReportOnly bool
+	// ConnectOrigins are origins besides the page's own that the page may send
+	// requests to, such as the portal a diagnostics bundle is uploaded to.
+	ConnectOrigins []string
+
+	// IsolatedTab reports whether a module's printer tab asks for a
+	// cross-origin isolated page. Nil is no such tab.
+	IsolatedTab func(namespace, tab string) bool
+}
+
 // AppMount is the /* mount that serves the core's app, and false for a build
 // that carries none.
 //
 // A build without the app returns false and not a mount that answers 404.
 // With no mount the root falls through to a module's root mount and then to
 // this server's own refusal.
-func AppMount() (Mount, bool) {
+func AppMount(opts AppOptions) (Mount, bool) {
 	files, ok := appBundle()
 	if !ok {
 		return Mount{}, false
@@ -65,9 +79,19 @@ func AppMount() (Mount, bool) {
 
 	return Mount{
 		Pattern: rootCatchAll,
-		Handler: AppHandler(files),
+		Handler: AppHandler(files, opts),
 		Reason:  appMountReason,
 	}, true
+}
+
+// uploadOrigins is the origins the page may upload to. A build that does not
+// carry the support bundle has no bundle to upload, so it has none.
+func uploadOrigins(origins []string, carried bool) []string {
+	if !carried {
+		return nil
+	}
+
+	return origins
 }
 
 // AppHandler serves one bundle of browser files at the origin root.
@@ -81,8 +105,29 @@ func AppMount() (Mount, bool) {
 // The method is not checked here. The mount is wrapped in navigations before
 // it reaches the router. That wrapper refuses a request that is not a
 // navigation, and this handler is reached only through it.
-func AppHandler(files fs.FS) http.Handler {
-	etags := sync.OnceValue(func() appETags { return appETagsOf(appDigest(files)) })
+//
+// At the address of a printer tab that asks for an isolated page, the entry
+// document carries the isolation headers and entity tags of its own. Every
+// other answer is the same as without such a tab.
+//
+// The entry document carries the Content-Security-Policy of appPolicy on every
+// address that answers it, the fallback for a route included.
+func AppHandler(files fs.FS, opts AppOptions) http.Handler {
+	policy := sync.OnceValue(func() string {
+		return appPolicy(files, uploadOrigins(opts.ConnectOrigins, diagnosticsCarried)...)
+	})
+	etags := sync.OnceValue(func() appTagSets {
+		digest := appDigest(files)
+
+		// The app's files can be the same bytes in two releases whose policies
+		// differ. A 304 replaces only the headers it carries (RFC 9111 §4.3.4),
+		// so the entity tag moves with the policy.
+		if digest != "" {
+			digest += appPolicyTagPrefix + policyTag(appPolicyHeader(opts)+policy())
+		}
+
+		return appTagSets{open: appETagsOf(digest, false), isolated: appETagsOf(digest, true)}
+	})
 	slots := make(chan struct{}, appDecompressSlots)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +163,18 @@ func AppHandler(files fs.FS) http.Handler {
 			return
 		}
 
-		writeAppFile(w, r, files, served, etags(), slots)
+		if served.name == appEntry {
+			w.Header().Set(appPolicyHeader(opts), policy())
+		}
+
+		tags := etags().open
+		if served.name == appEntry && isolatedTabPath(r.URL.EscapedPath(), opts.IsolatedTab) {
+			setCrossOriginIsolation(w.Header())
+
+			tags = etags().isolated
+		}
+
+		writeAppFile(w, r, files, served, tags, slots)
 	})
 }
 
@@ -155,9 +211,29 @@ type appETags struct {
 	compressed string
 }
 
-func appETagsOf(digest string) appETags {
+// appTagSets are the entity tags of the bundle as a page that is not isolated
+// and as an isolated one.
+type appTagSets struct {
+	open     appETags
+	isolated appETags
+}
+
+// appIsolatedSuffix follows the digest in the entity tags of an isolated entry
+// document. A 304 updates only the headers it carries (RFC 9111 §4.3.4), so a
+// shared tag would keep an address isolated after its module stops asking.
+const appIsolatedSuffix = "-isolated"
+
+// appPolicyTagPrefix is followed by a short hash of the policy and its header
+// in the entity tags of the app's files.
+const appPolicyTagPrefix = "-csp-"
+
+func appETagsOf(digest string, isolated bool) appETags {
 	if digest == "" {
 		return appETags{}
+	}
+
+	if isolated {
+		digest += appIsolatedSuffix
 	}
 
 	return appETags{plain: etagOf(digest), compressed: etagOf(digest + "-gzip")}

@@ -71,6 +71,14 @@
   />
 </Story>
 
+<Story name="Locked Until An Organization Administrator Installs" asChild>
+  <ExtensionSwitch
+    row={rowOf(local)}
+    catalogue={catalogueOf({ mayAdministerOrg: false })}
+    ask={noop}
+  />
+</Story>
+
 <Story name="Locked While Modules Are Off" asChild>
   <ExtensionSwitch
     row={rowOf({}, {})}

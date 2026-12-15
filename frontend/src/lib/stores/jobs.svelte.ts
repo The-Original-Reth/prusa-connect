@@ -66,10 +66,12 @@ const recordOf = (job: FleetJob, live: number | undefined): JobRecord => ({
   id: job.id,
   display_name: job.display_name,
   path: job.path,
+  ...(job.size === undefined ? {} : { size: job.size }),
   state: job.state,
   progress: live ?? job.progress,
   started: job.started,
   ...(job.ended === undefined ? {} : { ended: job.ended }),
+  ...(job.outcome === undefined ? {} : { outcome: job.outcome }),
 });
 
 /**

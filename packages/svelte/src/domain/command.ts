@@ -4,6 +4,12 @@ import type { components } from '@prusa/connect';
 /** The device record `GET /api/v1/devices/{device_id}` answers. */
 export type Device = components['schemas']['Device'];
 
+/** One object of a print that the machine can cancel, as it reported it. */
+export type JobObject = components['schemas']['JobObject'];
+
+/** One object a print file labels, with its outline on the bed. */
+export type PrintObject = components['schemas']['PrintObject'];
+
 /**
  * One move between two states and the verb that causes it, as
  * `GET /api/v1/vocabularies/device-states` publishes it for a device kind.

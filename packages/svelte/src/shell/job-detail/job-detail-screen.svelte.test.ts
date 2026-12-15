@@ -1,3 +1,4 @@
+import { createRawSnippet } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -14,6 +15,9 @@ import { fakeDevice } from '../../test/fakes';
 import JobDetailScreen from './job-detail-screen.svelte';
 import type { JobDetailScreenProps, JobRow, JobSource } from './types';
 
+/** The send button, which names how many printers it sends to once one is ticked. */
+const PRINT = /^Print( on \d+ printers?)?$/;
+
 const JOB_ID = '0199e3a4-5bb5-7aac-8a2c-9c3982e6373f';
 
 const finished: JobRow = {
@@ -23,6 +27,7 @@ const finished: JobRow = {
   device_job_id: '412',
   device_id: 'printer-1',
   path: '/usb/examples/bracket.bgcode',
+  size: 482_113,
   progress: 100,
   started: '2026-08-19T07:02:00Z',
   state: 'FINISHED',
@@ -87,11 +92,43 @@ describe('JobDetailScreen', () => {
       .toHaveAttribute('href', '/jobs');
   });
 
+  // The job-section slot: the host's snippet is drawn under the details, with
+  // the print's id, and a page whose host passes none draws no empty card.
+  it('draws the module sections under the details, and nothing without them', async () => {
+    const sections = createRawSnippet((jobId: () => string) => ({
+      render: () => `<p data-testid="section">${jobId()}</p>`,
+    }));
+    const { unmount } = await render(JobDetailScreen, {
+      props: props({ sections }),
+    });
+
+    await expect.element(page.getByTestId('section')).toHaveTextContent(JOB_ID);
+    await unmount();
+
+    await render(JobDetailScreen, { props: props() });
+    await expect.element(page.getByText('Finished')).toBeVisible();
+    expect(page.getByTestId('section').query()).toBeNull();
+  });
+
   it('draws the state the print ended in, and the printer it ran on', async () => {
     await render(JobDetailScreen, { props: props() });
 
     await expect.element(page.getByText('Finished')).toBeVisible();
     await expect.element(page.getByText('MK4S #1042')).toBeVisible();
+  });
+
+  // The printer had gone back to idle when the print ended, and the outcome
+  // says how it ended, the same as the Jobs list reads it.
+  it('reads an ended print by its recorded outcome', async () => {
+    await render(JobDetailScreen, {
+      props: props({
+        source: answered({ ...finished, state: 'IDLE', outcome: 'failed' }),
+      }),
+    });
+
+    await expect
+      .element(page.getByText('Error', { exact: true }))
+      .toBeVisible();
   });
 
   // The job record holds no serial or firmware, and the printer's current
@@ -283,13 +320,16 @@ describe('JobDetailScreen', () => {
       }),
     });
     await page.getByRole('button', { name: 'Print again' }).click();
-    await page
-      .getByRole('dialog')
-      .getByRole('button', { name: 'Print' })
-      .click();
+    await page.getByRole('dialog').getByRole('button', { name: PRINT }).click();
 
-    expect(sent).toEqual([
-      { deviceId: 'printer-1', path: '/usb/examples/bracket.bgcode' },
+    // The size names the file with its name, so the core starts no file of
+    // another size at that path.
+    expect(sent).toStrictEqual([
+      {
+        deviceId: 'printer-1',
+        path: '/usb/examples/bracket.bgcode',
+        size: 482_113,
+      },
     ]);
   });
 
@@ -306,7 +346,7 @@ describe('JobDetailScreen', () => {
       .element(dialog.getByText('This printer is printing.'))
       .toBeVisible();
     await expect
-      .element(dialog.getByRole('button', { name: 'Print' }))
+      .element(dialog.getByRole('button', { name: PRINT }))
       .toBeDisabled();
     expect(onPrint).not.toHaveBeenCalled();
   });

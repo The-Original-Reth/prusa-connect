@@ -16,6 +16,7 @@
     label,
     watch,
     onFail,
+    onPlaying,
   }: {
     camera: string;
     /** What a screen reader says the video is. */
@@ -23,6 +24,7 @@
     watch: CameraWatch;
     /** Called once when the live view could not start. */
     onFail: () => void;
+    onPlaying?: (() => void) | undefined;
   } = $props();
 
   let video = $state<HTMLVideoElement | undefined>(undefined);
@@ -87,6 +89,7 @@
   bind:this={video}
   class="absolute inset-0 size-full object-contain"
   aria-label={label}
+  onplaying={onPlaying}
   autoplay
   muted
   playsinline

@@ -47,6 +47,25 @@
   />
 </Story>
 
+<!-- Installing and updating take an organization administrator. -->
+<Story name="Install Greyed For A Kind Manager" asChild>
+  <ExtensionActions
+    row={rowOf()}
+    catalogue={catalogueOf({ mayAdministerOrg: false })}
+    go={noop}
+    ask={noop}
+  />
+</Story>
+
+<Story name="Update Greyed For A Kind Manager" asChild>
+  <ExtensionActions
+    row={rowOf({ version: '1.5.0' }, {})}
+    catalogue={catalogueOf({ mayAdministerOrg: false })}
+    go={noop}
+    ask={noop}
+  />
+</Story>
+
 <Story name="Installing" asChild>
   <ExtensionActions
     row={rowOf()}

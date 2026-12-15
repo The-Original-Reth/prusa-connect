@@ -1,7 +1,9 @@
 // The requests the print sheet makes about this server's own storage. A
 // service names the SDK operation and its parameters and keeps no state
 // (svelte-data.md).
-import type { PrusaConnect } from '@prusa/connect';
+import type { PrusaConnect, ErrorCode } from '@prusa/connect';
+
+import type { DataFault } from '../fault';
 
 /** The storages this server declares, as `list-storages` answers. */
 export type StoragePage = Awaited<ReturnType<PrusaConnect['listStorages']>>;
@@ -34,22 +36,31 @@ export type SavedObject = Awaited<
 >;
 
 /**
- * The longest file the core's upload route accepts, in bytes.
- *
- * 200 MiB, and the same number in three places: here, the core's own
- * `defaultMaxUploadSize`, and the `proxy-body-size` the manifests give nginx.
- * A path with three different ceilings refuses the upload at whichever is
- * lowest, after the person has waited out the whole transfer, so they are kept
- * equal deliberately.
- *
- * It is well under what the wire could carry. A printer transfer describes its
- * length as an unsigned 32-bit number, so 4 GiB is the first size that cannot
- * be spelled on that wire; the limit here is a product decision, not that one.
+ * The default of `core.api.max_upload_size`, in bytes. A server may be set
+ * higher or lower; `max_upload_bytes` in its settings is the number it runs
+ * with.
  */
 export const UPLOAD_LIMIT_BYTES = 200 * 1024 * 1024;
 
-/** The code the core answers a body over that limit with. */
+/** The code the core answers a body over an endpoint's bound with. */
 export const BODY_TOO_LARGE = 'core.validation/BODY_TOO_LARGE';
+
+/** The code the core answers a file over `max_upload_bytes` with. */
+export const UPLOAD_TOO_LARGE = 'core.validation/UPLOAD_TOO_LARGE';
+
+/**
+ * The refusal the core would answer a file over `limit` bytes with, for a
+ * store that does not make the request. The code is the core's own, so a
+ * screen draws the same sentence it draws for a file the server refused, and
+ * `limit_bytes` is the parameter that sentence names.
+ */
+export const uploadTooLarge = (limit: number): DataFault => ({
+  code: UPLOAD_TOO_LARGE,
+  traceId: undefined,
+  status: undefined,
+  params: { limit_bytes: limit },
+  message: undefined,
+});
 
 /** What the storage store needs of the SDK, and no more. */
 export type StorageClient = Pick<
@@ -59,6 +70,7 @@ export type StorageClient = Pick<
   | 'statStorageEntry'
   | 'uploadStorageObject'
   | 'deleteStorageEntry'
+  | 'deleteStorageEntries'
   | 'moveStorageEntry'
   | 'createStorageFolder'
 > &
@@ -89,6 +101,14 @@ export const readStorageFiles = (
     signal,
   );
 
+/** The core refuses a write onto a file's name unless it asks to replace. */
+export const STORAGE_FILE_NAME_TAKEN =
+  'core.storage/FILE_NAME_TAKEN' satisfies ErrorCode;
+
+/** The core refuses a write onto a folder's name, replace or not. */
+export const STORAGE_FOLDER_NAME_TAKEN =
+  'core.storage/FOLDER_NAME_TAKEN' satisfies ErrorCode;
+
 /**
  * Writes one file. The body goes up as `application/octet-stream`, so a `Blob`
  * or a `File` from a drop zone is handed over as it is. The browser reads the
@@ -104,11 +124,12 @@ export const uploadObject = (
   body: Blob,
   onProgress?: (sent: number, total: number) => void,
   signal?: AbortSignal,
+  replace = false,
 ): Promise<SavedObject> =>
   client.uploadStorageObject(
     {
       path: { storage },
-      query: { path },
+      query: { path, ...(replace ? { replace: true } : {}) },
       body,
       ...(onProgress === undefined ? {} : { onProgress }),
     },
@@ -206,16 +227,41 @@ export const deleteStorageEntry = (
   client.deleteStorageEntry({ path: { storage }, query: { path } });
 
 /**
+ * The most paths one request may name. It copies `maxItems:"1000"` on `Paths`
+ * in `internal/transport/http/httpapi/storagechanges.go`.
+ */
+export const DELETE_BATCH = 1000;
+
+/**
+ * Removes several files and folders in one request. The core tries every path,
+ * and a partial failure names none of the paths it kept.
+ */
+export const deleteStorageEntries = (
+  client: StorageClient,
+  storage: string,
+  paths: readonly string[],
+): Promise<void> =>
+  client.deleteStorageEntries({
+    path: { storage },
+    body: { paths: [...paths] },
+  });
+
+/**
  * Moves one entry inside one storage. Both paths are relative to that
- * storage's root, and the answer names where the entry ended up.
+ * storage's root, and the answer names where the entry ended up. A taken
+ * target is refused unless `replace` is set.
  */
 export const moveStorageEntry = async (
   client: StorageClient,
   storage: string,
   from: string,
   to: string,
+  replace = false,
 ): Promise<void> => {
-  await client.moveStorageEntry({ path: { storage }, body: { from, to } });
+  await client.moveStorageEntry({
+    path: { storage },
+    body: { from, to, ...(replace ? { replace: true } : {}) },
+  });
 };
 
 /** Creates one folder, and any parent it needs, relative to the storage's root. */

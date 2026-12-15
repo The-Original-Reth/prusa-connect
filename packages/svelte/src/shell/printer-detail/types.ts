@@ -1,8 +1,10 @@
 import type { Snippet } from 'svelte';
 
+import type { SendOutcome } from '../../data';
+
 import type {
   Device,
-  HomePreference,
+  JobObject,
   StateTransition,
   TelemetryPoint,
 } from '../../domain';
@@ -40,6 +42,12 @@ export interface TelemetrySource {
   /** Every path seen so far. A source that cannot list them leaves it out. */
   readonly paths?: readonly string[] | undefined;
   points(path: string): readonly TelemetryPoint[];
+  /**
+   * The objects of the print the machine can cancel, null for a new print,
+   * and undefined when no frame has said. A source that cannot read them
+   * leaves it out.
+   */
+  readonly jobObjects?: readonly JobObject[] | null | undefined;
 }
 
 /**
@@ -56,7 +64,11 @@ export interface CommandPort {
   pending?: string | undefined;
   /** The printer is reading its drive, and answers nothing else until it ends. */
   readingDrive?: boolean | undefined;
-  onCommand: (verb: string, args?: Readonly<Record<string, string>>) => void;
+  onCommand: (
+    verb: string,
+    args?: Readonly<Record<string, string>>,
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Local story ports can omit acknowledgements.
+  ) => void | Promise<SendOutcome>;
 }
 
 /**
@@ -75,6 +87,11 @@ export interface PrinterSwitcherProps {
   onChoose: (id: string) => void;
 }
 
+export interface PrinterFleetLinks {
+  addHref: string;
+  retiredHref: string;
+}
+
 export interface PrinterDetailScreenProps {
   /** The printer the path names. Known before the record is. */
   deviceId: string;
@@ -84,7 +101,6 @@ export interface PrinterDetailScreenProps {
   commands: CommandPort;
   /** How many printers this instance holds. Two is the one shape with a peer. */
   printerCount: number;
-  preference?: HomePreference | undefined;
   peer?: PrinterPeer | undefined;
   onSelectPeer?: (() => void) | undefined;
   /** A core tab id, or `<namespace>.<id>` of an open module tab. */
@@ -96,13 +112,25 @@ export interface PrinterDetailScreenProps {
   moduleTabs?: readonly DetailTab[] | undefined;
   /** The header's action menu, drawn only once a manifest declares an entry. */
   actions?: Snippet | undefined;
+  /** The material positions supplied by an installed extension. */
+  filamentPositions?: Snippet<[Snippet]> | undefined;
   /** The printer's own question, drawn under the subject block. */
   prompt?: Snippet | undefined;
+  /**
+   * Drawn under the header and its telemetry, above the tabs: the
+   * device-header slot's outlet (ADR-20261112-62y).
+   */
+  belowHeader?: Snippet | undefined;
   /** What the server refused with. Rendered by `describeFault`. */
   fault?: unknown;
   loading?: boolean | undefined;
   /** Renames the printer from the pencil beside its name. */
   administration?: PrinterAdministration | undefined;
-  /** Where the trail goes back to. */
+  /** Where the trail goes back to, and where a missing printer sends the reader. */
   printersHref: string;
+  /**
+   * A home that is one printer's page has no printers list to go back to, so
+   * the trail gives way to these two links.
+   */
+  fleetLinks?: PrinterFleetLinks | undefined;
 }

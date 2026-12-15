@@ -150,7 +150,7 @@
         },
         {
           "name": "path",
-          "description": "The file on the machine's own storage, as the machine spells it.",
+          "description": "The file on the machine's own storage, as the machine's driver names it for a print start. A Buddy printer reports a file on a FAT drive by its short file name (for example /usb/PART~1.GCO), and another file can take that name later. So its driver ends the path in the file's long name. It keeps the short name when the long name is not a plain file name, or when the long path is over the 103 bytes the printer takes. A row keeps the path it was written with.",
           "type": "String!"
         },
         {
@@ -224,6 +224,26 @@
           "name": "read_only",
           "description": "Whether the printer refuses to change this entry.",
           "type": "Boolean!"
+        },
+        {
+          "name": "estimated_seconds",
+          "description": "The print time the slicer estimated, in whole seconds, as the printer read it out of the file. It is present only on the directory of an answer about one print file, and absent for a printer or a file that names none.",
+          "type": "Int64"
+        },
+        {
+          "name": "printer_model",
+          "description": "The printer the file was sliced for, such as XL2IS. Present only on the directory of an answer about one print file that names it.",
+          "type": "String"
+        },
+        {
+          "name": "layer_height_mm",
+          "description": "The layer height the file was sliced with, in millimetres. Present only on the directory of an answer about one print file that names it.",
+          "type": "Float"
+        },
+        {
+          "name": "material",
+          "description": "The material the file was sliced for, one for each tool joined by a semicolon, such as PLA;PETG. Present only on the directory of an answer about one print file that names it.",
+          "type": "String"
         }
       ]
     },

@@ -231,13 +231,14 @@ func operationExamples() map[string]operationExample {
 			Title:            "Prusa Connect",
 			DefaultLanguage:  "en",
 			Theme:            "system",
-			Skin:             "default",
+			PrinterAddress:   "http://192.168.1.10:8080",
 			PrinterAdmission: "approval",
 			APIReference:     referenceExample(),
 			Dashboards:       dashboardsCarried,
 			Diagnostics:      diagnosticsCarried,
 			Modules:          true,
 			Upgrades:         true,
+			MaxUploadBytes:   defaultMaxUploadSize,
 		}},
 
 		"get-readiness": {Response: ReadinessReport{
@@ -424,13 +425,11 @@ func operationExamples() map[string]operationExample {
 
 		"list-running-transfers": {Response: map[string]any{"items": []RunningTransfer{
 			{
-				DeviceTransfer: DeviceTransfer{
-					TransferID: exampleTransferID, Storage: exampleStorageName,
-					Source: "models/bracket.bgcode", Path: "usb/bracket.bgcode",
-					BytesTotal: 4_182_016, BytesSent: 1_048_576, State: "sending",
-					StartedAt: exampleWritten,
-				},
-				DeviceID: examplePrinterID, PrinterName: exampleDeviceName,
+				TransferID: exampleTransferID, Storage: exampleStorageName,
+				Source: "models/bracket.bgcode", Path: "usb/bracket.bgcode",
+				BytesTotal: 4_182_016, BytesSent: 1_048_576, State: "sending",
+				StartedAt: exampleWritten,
+				DeviceID:  examplePrinterID, PrinterName: exampleDeviceName,
 				Mine: false, StartedBy: exampleSubject, CanStop: true,
 			},
 		}}},
@@ -736,7 +735,7 @@ func operationExamples() map[string]operationExample {
 	maps.Copy(examples, linkExamples())
 	maps.Copy(examples, discoveryExamples())
 	maps.Copy(examples, admissionExamples())
-	maps.Copy(examples, storageObjectExamples())
+	maps.Copy(examples, uploadExamples())
 	maps.Copy(examples, moduleInstallExamples())
 	maps.Copy(examples, dashboardExamples())
 	maps.Copy(examples, maintenanceExamples())
@@ -776,8 +775,8 @@ func referenceExample() string {
 func exampleCameraSetting() CameraSetting {
 	return CameraSetting{
 		Name: exampleCameraName,
-		CameraSpec: CameraSpec{Type: "rtsp", Config: ResourceConfig(
-			`{"printer":"` + examplePrinterID + `","url":"rtsp://camera.local/stream","password":"xxxxx"}`)},
+		Type: "rtsp", Config: ResourceConfig(
+			`{"printer":"` + examplePrinterID + `","url":"rtsp://camera.local/stream","password":"xxxxx"}`),
 		Version: "1",
 	}
 }

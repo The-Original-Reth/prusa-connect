@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"container/list"
 	"path"
 	"slices"
@@ -497,6 +498,31 @@ func withFile(listing httpapi.DeviceListing, file httpapi.DeviceFile) httpapi.De
 	listing.Items = items
 
 	return listing
+}
+
+// withWritten is listing with the row a send of this server put there. The
+// printer reports the file as well, by its short file name path (for example
+// usb/PART~1.GCO), and the report can land first. A row named by its long name
+// alone keeps the names and the time the held row has: a delete on the printer
+// names the entry by its short name only, and the long one is what is shown.
+func withWritten(listing httpapi.DeviceListing, file httpapi.DeviceFile) httpapi.DeviceListing {
+	at := slices.IndexFunc(listing.Items, func(item httpapi.DeviceFile) bool { return sameEntry(item, file) })
+	if at < 0 || file.Name != path.Base(file.Path) || listing.Items[at].Name == "" {
+		return withFile(listing, file)
+	}
+
+	held := listing.Items[at]
+	file.Name = held.Name
+
+	if file.DisplayName == "" {
+		file.DisplayName = cmp.Or(held.DisplayName, path.Base(file.Path))
+	}
+
+	if file.Modified == nil {
+		file.Modified = held.Modified
+	}
+
+	return withFile(listing, file)
 }
 
 // withoutFile is listing without the entry at path.

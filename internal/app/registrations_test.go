@@ -153,3 +153,30 @@ func TestTheShippingDialectReachesTheOperatorSurface(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, waiting, "a driver nothing has registered with reported a device waiting")
 }
+
+// A registration for a machine this fleet already has names the device it
+// would take the place of, in the listing and in the announced frame. One for
+// a machine nobody has met names none.
+func TestAWaitingRegistrationNamesTheDeviceItReplaces(t *testing.T) {
+	t.Parallel()
+
+	plane, _ := planeAndBus(t)
+
+	here := arriveUnder(t, plane, connectorapi.Identity{Vendor: "Prusa", Model: "MK4", UnitUID: "FP-HERE"})
+
+	table := &fakeAdmission{waiting: []admission.Registration{
+		{Code: "AAAAAAAAAA", Fingerprint: "FP-HERE"},
+		{Code: "BBBBBBBBBB", Fingerprint: "FP-NEW"},
+	}}
+
+	surface := newRegistrations([]admissionTable{{ref: connectorapi.Ref("xbuddy"), driver: table}}, plane)
+
+	rows, err := surface.Pending(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, here, rows[0].Replaces, "the row does not say which device approving it replaces")
+	require.Empty(t, rows[1].Replaces, "a machine nobody has met is said to replace a device")
+
+	require.Equal(t, here, plane.announcedOf(admission.Record{Fingerprint: "FP-HERE"}).Replaces)
+	require.Empty(t, plane.announcedOf(admission.Record{Fingerprint: "FP-NEW"}).Replaces)
+}

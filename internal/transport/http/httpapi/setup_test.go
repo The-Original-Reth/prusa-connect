@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -664,6 +665,53 @@ func TestAConfirmedWizardAnswers202(t *testing.T) {
 	require.Equal(t, "/srv/storage", setup.recorded[0].StorageRoot)
 }
 
+// TestTheBrokersPermissionReachesTheCompositionRootOnlyWhenTheBodyAsksForIt: a
+// sink holds nothing until it is granted, and the grant is the person's own
+// answer. It is read from the body when it is there, and it is false when it is
+// not, so a decision that never mentions it grants nothing.
+func TestTheBrokersPermissionReachesTheCompositionRootOnlyWhenTheBodyAsksForIt(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		broker string
+		want   bool
+	}{
+		"asked for":     {`{"url":"tcp://broker.local:1883","read_printers":true}`, true},
+		"said no":       {`{"url":"tcp://broker.local:1883","read_printers":false}`, false},
+		"not mentioned": {`{"url":"tcp://broker.local:1883"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			setup := &fakeSetup{pending: true, result: SetupResult{Mode: SetupModeOpen, Restarting: true}}
+			body := `{"code":"K7QD-3M9X-TP2A","mode":"open","configuration":{"core.site":"workshop"},` +
+				`"mqtt":` + test.broker + `}`
+
+			rec := call(t, setupServer(t, setup).Handler(), http.MethodPost, firstRunPath, body)
+			require.Equal(t, http.StatusAccepted, rec.Code, "body: %s", rec.Body.String())
+
+			require.Len(t, setup.recorded, 1)
+			require.NotNil(t, setup.recorded[0].MQTT)
+			require.Equal(t, test.want, setup.recorded[0].MQTT.ReadPrinters)
+		})
+	}
+}
+
+// TestABrokerWithAPermissionButNoConfigurationIsRefused keeps the broker, and
+// the permission inside it, on the path that restarts: nothing else declares
+// the sink.
+func TestABrokerWithAPermissionButNoConfigurationIsRefused(t *testing.T) {
+	t.Parallel()
+
+	setup := &fakeSetup{pending: true}
+	body := `{"code":"K7QD-3M9X-TP2A","mode":"open",` +
+		`"mqtt":{"url":"tcp://broker.local:1883","read_printers":true}}`
+
+	rec := call(t, setupServer(t, setup).Handler(), http.MethodPost, firstRunPath, body)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, "body: %s", rec.Body.String())
+	require.Empty(t, setup.recorded)
+}
+
 // TestAStorageWithoutAConfigurationIsRefused keeps the storage on the path
 // that restarts, which is the only one that declares it.
 func TestAStorageWithoutAConfigurationIsRefused(t *testing.T) {
@@ -722,4 +770,14 @@ func TestTheWizardTriesAProviderBehindTheCode(t *testing.T) {
 	require.JSONEq(t, `{"issuer":"https://sso.example.com","discovery":{"status":"passed"},`+
 		`"client":{"status":"passed"},"redirect":{"status":"passed"}}`, rec.Body.String())
 	require.Equal(t, []string{"K7QD-3M9X-TP2A"}, setup.codes)
+}
+
+func TestAnUnexpectedSetupFailureKeepsItsCause(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("open /etc/prusa-connect/config.yaml: permission denied")
+	err := serverFault(cause, "read the configuration the first run asks for")
+
+	require.ErrorIs(t, err, cause)
+	require.Contains(t, err.Error(), "permission denied")
 }

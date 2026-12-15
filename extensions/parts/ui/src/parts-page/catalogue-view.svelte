@@ -2,9 +2,7 @@
   The catalogue with no part open: the folder tree beside the listing of the
   folder on screen.
 
-  The header holds the act the screen exists for, a new part, put in the
-  folder on screen. The folder column offers the rest: the dropzone at its
-  head, the way the Storage screen has it, and a new folder beside the tree.
+  The header offers a new folder and a new part in the folder on screen.
   Each is drawn only for a person who may write.
 
   The dialogs are held open by this view rather than hung off a trigger, so a
@@ -16,9 +14,12 @@
   who cannot drag.
 -->
 <script lang="ts">
+  import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
   import CloudUploadIcon from '@lucide/svelte/icons/cloud-upload';
+  import FolderPlusIcon from '@lucide/svelte/icons/folder-plus';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import {
+    Button,
     Card,
     CardContent,
     ConfirmDialog,
@@ -52,6 +53,12 @@
     catalogue.folder(here)?.name ?? t('parts.tree.all'),
   );
 
+  // Stacked above the listing the tree is a screenful of its own, so it
+  // starts shut there and shuts again once a folder is picked: it stays open
+  // only in the folder it was opened in.
+  let openIn = $state<number | undefined>(undefined);
+  const treeOpen = $derived(openIn === here);
+
   const removeFolder = async (): Promise<void> => {
     const folder = deleting;
     deleting = undefined;
@@ -64,18 +71,32 @@
   };
 </script>
 
-<PageHeader
-  title={t('parts.title')}
-  action={mayWrite
-    ? {
-        label: t('parts.action.newPart'),
-        icon: PlusIcon,
-        onclick: () => {
+<PageHeader title={t('parts.title')}>
+  {#snippet actions()}
+    {#if mayWrite}
+      <Button
+        variant="secondary"
+        size="md"
+        data-part="header-new-folder"
+        onclick={() => {
+          folderAct = { kind: 'create', parent: here };
+        }}
+      >
+        <FolderPlusIcon aria-hidden="true" />
+        {t('parts.action.newFolder')}
+      </Button>
+      <Button
+        size="md"
+        onclick={() => {
           creatingPart = true;
-        },
-      }
-    : undefined}
-/>
+        }}
+      >
+        <PlusIcon aria-hidden="true" />
+        {t('parts.action.newPart')}
+      </Button>
+    {/if}
+  {/snippet}
+</PageHeader>
 
 {#if catalogue.allowedRead && !mayWrite}
   <p data-part="viewer" class="text-sm text-muted-foreground">
@@ -86,14 +107,33 @@
 <Card>
   <CardContent class={SPLIT_ROW}>
     <aside class={SPLIT_LEADING} aria-label={t('parts.tree.label')}>
-      <FolderUpload folder={here} />
-      <FolderTree
-        onNewFolder={() => {
-          folderAct = { kind: 'create', parent: here };
+      <Button
+        variant="secondary"
+        size="sm"
+        class="justify-between @4xl/parts:hidden"
+        aria-expanded={treeOpen}
+        data-part="tree-toggle"
+        onclick={() => {
+          openIn = treeOpen ? undefined : here;
         }}
-      />
-      <TagList />
-      <UsageMeter />
+      >
+        <span class="truncate">{t('parts.tree.heading')}: {hereName}</span>
+        <ChevronDownIcon
+          aria-hidden="true"
+          class={treeOpen ? 'rotate-180' : undefined}
+        />
+      </Button>
+      <div
+        class={[
+          treeOpen ? 'grid' : 'hidden',
+          'content-start gap-y-6 @4xl/parts:grid',
+        ]}
+      >
+        <FolderUpload folder={here} />
+        <FolderTree />
+        <TagList />
+        <UsageMeter />
+      </div>
     </aside>
 
     <div

@@ -408,7 +408,7 @@ VocabularyName is what the published index and the API path call this set.
 ### `VocabularyVersion` {#event-vocabularyversion}
 
 ```go
-const VocabularyVersion = "3.8.0"
+const VocabularyVersion = "3.9.0"
 ```
 
 VocabularyVersion is the content version of the core event-type set.
@@ -468,6 +468,14 @@ const TypeDeviceIssuesChanged = CoreNamespace + "device.issues.changed"
 ```
 
 TypeDeviceIssuesChanged reports what the host has found wrong with one device changing.
+
+### `TypeDeviceStateChanged` {#event-typedevicestatechanged}
+
+```go
+const TypeDeviceStateChanged = CoreNamespace + "device.state.changed"
+```
+
+TypeDeviceStateChanged reports the word a device reports for what it is doing changing, such as READY to PRINTING.
 
 ### `TypeDeviceTelemetrySampled` {#event-typedevicetelemetrysampled}
 
@@ -675,7 +683,7 @@ TypeCameraSnapshotCaptured reports one still image a camera produced and this ho
 const TypeDeviceTransferStarted = CoreNamespace + "device.transfer.started"
 ```
 
-TypeDeviceTransferStarted reports a file this host has begun moving from one of its storages onto a device. It is the first of the three transfer events.
+TypeDeviceTransferStarted reports a file this host has begun moving onto a device. It is the first of the three transfer events.
 
 ### `TypeDeviceTransferProgressed` {#event-typedevicetransferprogressed}
 
@@ -1028,6 +1036,14 @@ func (c Cursor) IsZero() bool
 ```
 
 IsZero reports whether the cursor names no stream, as a reader connecting for the first time sends.
+
+#### `Cursor.MarshalJSON` {#event-cursor-marshaljson}
+
+```go
+func (c Cursor) MarshalJSON() ([]byte, error)
+```
+
+MarshalJSON writes the object form. encoding/json in Go 1.27 renders a type with AppendText as a JSON string, which would change the cursor on the wire.
 
 #### `Cursor.Places` {#event-cursor-places}
 
@@ -1493,6 +1509,10 @@ type RegistrationAnnounced struct {
     Serial   string `json:"serial,omitempty"`
     Model    string `json:"model,omitempty"`
     Firmware string `json:"firmware,omitempty"`
+    // Replaces is the id of the device this machine is already here as, and
+    // empty for a machine the server has not met. Approving such a
+    // registration takes away the access that device has now.
+    Replaces string `json:"replaces,omitempty"`
 }
 ```
 
@@ -1560,6 +1580,24 @@ type RegistrationRejected struct {
 
 RegistrationRejected is the data member of com.prusa.connect.device.registration.rejected. It is not permanent: the machine registers again at its next boot and gets a new code.
 
+### `StateChanged` {#event-statechanged}
+
+```go
+type StateChanged struct {
+    // DeviceID is the device whose state changed.
+    DeviceID string `json:"device_id"`
+    // Driver is the connector the device arrived through.
+    Driver string `json:"driver"`
+    // From is the state the device reported before, as the machine spells it.
+    // It is empty when this server held no state for the device.
+    From string `json:"from"`
+    // To is the state the device reports now, as the machine spells it.
+    To string `json:"to"`
+}
+```
+
+StateChanged is the data member of com.prusa.connect.device.state.changed: the word a device reports for what it is doing, such as IDLE, READY or PRINTING, before and after it changed.
+
 ### `TransferProgressed` {#event-transferprogressed}
 
 ```go
@@ -1617,9 +1655,10 @@ type TransferStarted struct {
     // TransferID is the host-minted id of this transfer, a ULID. It is not the
     // number the device gives the transfer on its own wire.
     TransferID string `json:"transfer_id"`
-    // Storage is the name of the declared storage the bytes come from.
+    // Storage is the name of the declared storage the bytes come from. It is
+    // empty for a file an upload straight to the device carried.
     Storage string `json:"storage"`
-    // Source is the path inside that storage.
+    // Source is the path inside that storage, empty with Storage.
     Source string `json:"source"`
     // Destination is where the file lands on the device, storage-prefixed.
     Destination string `json:"destination"`

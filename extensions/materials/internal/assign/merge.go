@@ -23,7 +23,11 @@ type Outcome struct {
 //   - a tool whose material is not reported keeps its assignment;
 //   - a tool reported empty drops it;
 //   - a tool with no assignment, or one the reported material does not
-//     match, takes the printer's material;
+//     match, takes the printer's material. A custom name matches what a
+//     person assigned, as MayAssign lets a person put any material on it,
+//     while it is the name stored with the last report. Another custom
+//     name is another filament, loaded while the module did not see the
+//     tool empty;
 //   - a report that is another instance than the stored one replaces it;
 //   - anything else keeps it. The reported values then fill only what the
 //     assignment lacks.
@@ -31,7 +35,7 @@ type Outcome struct {
 // tagged is the spool Materials holds under the instance uuid the tool
 // reports, nil for none. It overrules the rules above: a tag read off the
 // spool already on the tool is that spool, and a known tag on a tool that
-// holds no spool links its spool, which names the material.
+// holds no spool or another spool puts its own spool on the tool.
 func Merge(stored *stock.Assignment, reported connectorapi.Tool, tagged *int64) Outcome {
 	out := merge(stored, reported)
 	if tagged == nil || stored == nil {
@@ -39,13 +43,13 @@ func Merge(stored *stock.Assignment, reported connectorapi.Tool, tagged *int64) 
 	}
 
 	switch {
-	case stored.SpoolID == nil && out.Keep:
-		return Outcome{Replace: true}
 	case stored.SpoolID != nil && *stored.SpoolID == *tagged:
 		return Outcome{Keep: true}
+	case out.Drop:
+		return out
 	}
 
-	return out
+	return Outcome{Replace: true}
 }
 
 func merge(stored *stock.Assignment, reported connectorapi.Tool) Outcome {
@@ -54,7 +58,11 @@ func merge(stored *stock.Assignment, reported connectorapi.Tool) Outcome {
 		return Outcome{Keep: true}
 	case *reported.Material == connectorapi.NoMaterial:
 		return Outcome{Drop: true}
-	case stored == nil, !Matches(*reported.Material, Candidate{Abbreviation: stored.Abbreviation, Type: stored.Type}):
+	case stored == nil:
+		return Outcome{Replace: true}
+	case !Matches(*reported.Material, Candidate{Abbreviation: stored.Abbreviation, Type: stored.Type}) &&
+		(stored.By != stock.ByPerson || !isCustom(*reported.Material) ||
+			differs(stock.ReportedName(stored.Reported), *reported.Material)):
 		return Outcome{Replace: true}
 	case another(stored, *reported.Material, reported.Reported):
 		return Outcome{Replace: true}
@@ -68,8 +76,9 @@ func merge(stored *stock.Assignment, reported connectorapi.Tool) Outcome {
 //
 // A report without an instance uuid comes from a printer's profile. Over an
 // assignment a person made, only the values outside the material count, and
-// the person's material values stay. A report with the uuid comes from an NFC
-// tag, and every value counts. So does every value of an assignment the
+// the person's material values stay. So do they over the tag the person saw
+// when they assigned, while the tag reports what it reported before. Another
+// tag counts every value, and so does every value of an assignment the
 // printer made.
 func another(stored *stock.Assignment, abbreviation string, r *connectorapi.ReportedMaterial) bool {
 	if r == nil {
@@ -89,6 +98,15 @@ func another(stored *stock.Assignment, abbreviation string, r *connectorapi.Repo
 
 	if r.InstanceUUID == "" && stored.By != stock.ByPrinter {
 		return false
+	}
+
+	// Over the tag a person saw when they assigned, their material stays: a
+	// spool a person added has its own. The tag is another only when its own
+	// values changed. Merge puts back a spool that carries the tag.
+	if stored.By != stock.ByPrinter && last.InstanceUUID == r.InstanceUUID {
+		return differs(stock.ReportedName(stored.Reported), abbreviation) || differs(last.Type, r.Type) ||
+			differs(last.MaterialUUID, r.MaterialUUID) || differs(last.ColorRGBA, r.ColorRGBA) ||
+			propertiesDiffer(last.Properties, r.Properties)
 	}
 
 	// Merge does not look the spool up, so a tag read over a spool whose

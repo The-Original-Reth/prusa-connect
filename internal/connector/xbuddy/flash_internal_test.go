@@ -14,8 +14,10 @@ func TestAFlashNamesAShortNameInTheRootOfTheStick(t *testing.T) {
 		name, path, want string
 	}{
 		{name: "a short name in the root", path: "/usb/COREON~1.BBF", want: "M997 /usb/COREON~1.BBF"},
-		{name: "no path", path: "", want: "M997"},
-		{name: "the root of the stick", path: "/usb", want: "M997"},
+		{name: "no path", path: ""},
+		{name: "the root of the stick", path: "/usb"},
+		{name: "the root of the stick with a slash", path: "/usb/"},
+		{name: "a name that is white space", path: "/usb/ "},
 		{name: "a file in a folder", path: "/usb/FW/COREON~1.BBF"},
 		{name: "a long name", path: "/usb/COREONE_firmware_8.0.0.bbf"},
 		{name: "another storage", path: "/internal/COREON~1.BBF"},

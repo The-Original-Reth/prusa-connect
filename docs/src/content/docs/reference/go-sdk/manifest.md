@@ -183,6 +183,22 @@ const MaxMemoryMiB = 8192
 
 The memory budget a module may recommend, in MiB.
 
+### `KindDriver` {#manifest-kinddriver}
+
+```go
+const KindDriver = "driver"
+```
+
+KindDriver is the kind of a module that serves a printer driver (ADR-20261123-sat).
+
+### `MaxAllowedOrigins` {#manifest-maxallowedorigins}
+
+```go
+const MaxAllowedOrigins = 8
+```
+
+MaxAllowedOrigins is how many origins one manifest may name under allowed\_origins.
+
 ### `MaxCalls` {#manifest-maxcalls}
 
 ```go
@@ -223,6 +239,22 @@ const MaxFileTypes = 16
 
 MaxFileTypes is how many file types one list may name.
 
+### `MaxHeaderName` {#manifest-maxheadername}
+
+```go
+const MaxHeaderName = 64
+```
+
+MaxHeaderName is the longest header name a module may ask for, the most the API that offers the request carries.
+
+### `MaxHeaderReason` {#manifest-maxheaderreason}
+
+```go
+const MaxHeaderReason = 200
+```
+
+MaxHeaderReason is the longest reason a header request may give, in characters.
+
 ### `MaxLicense` {#manifest-maxlicense}
 
 ```go
@@ -246,6 +278,38 @@ const MaxRecordsMiB = 1024
 ```
 
 MaxRecordsMiB is the most room records\_mib may ask for, in mebibytes. It equals stateapi.MaxGrantedNamespaceBytes.
+
+### `MaxRequestHeaders` {#manifest-maxrequestheaders}
+
+```go
+const MaxRequestHeaders = 8
+```
+
+MaxRequestHeaders is how many headers routes.headers may name.
+
+### `MaxRoutes` {#manifest-maxroutes}
+
+```go
+const MaxRoutes = 32
+```
+
+MaxRoutes is how many entries one list under routes may hold.
+
+### `MaxStagedMiB` {#manifest-maxstagedmib}
+
+```go
+const MaxStagedMiB = 4096
+```
+
+MaxStagedMiB is the largest body a staged route may ask the host to write to disk, in MiB.
+
+### `MaxStagedTitle` {#manifest-maxstagedtitle}
+
+```go
+const MaxStagedTitle = 80
+```
+
+MaxStagedTitle is the longest title a staged route may give, in characters.
 
 ### `MaxUIExports` {#manifest-maxuiexports}
 
@@ -271,6 +335,19 @@ const PlatformCore = "core"
 
 PlatformCore is the name the core goes by in require, as php does in Composer.
 
+### `DefaultRequestHeaders` {#manifest-defaultrequestheaders}
+
+```go
+var DefaultRequestHeaders = []string{
+    "accept", "accept-language",
+    "content-language", "content-type",
+    "if-match", "if-modified-since", "if-none-match", "if-range", "if-unmodified-since",
+    "range", "user-agent",
+}
+```
+
+DefaultRequestHeaders are the request headers the host passes to every module, in lower case. A module never asks for one of them.
+
 ### `ErrInvalid` {#manifest-errinvalid}
 
 ```go
@@ -279,6 +356,14 @@ var ErrInvalid = errors.New("manifest: invalid module.yaml")
 
 ErrInvalid reports a manifest this package will not accept. Test for it with errors.Is. The message names the key.
 
+### `CheckRequestHeader` {#manifest-checkrequestheader}
+
+```go
+func CheckRequestHeader(name string) error
+```
+
+CheckRequestHeader refuses a header name a module may not ask for: a name that is not an HTTP token, one of the denied headers, one the host passes to every module already, or one that is not on the list of headers a module may ask for. The host calls it again on every grant it reads, so a hand-edited configuration cannot pass any other header either.
+
 ### `FileTypes` {#manifest-filetypes}
 
 ```go
@@ -286,6 +371,14 @@ func FileTypes(entry map[string]any, where, key string) ([]string, error)
 ```
 
 FileTypes reads an optional list of file types under key. Each entry must be a lowercase extension with its dot, such as .3mf. A storage reports no media type, so a file is known by its name.
+
+### `IsAllowedOrigin` {#manifest-isallowedorigin}
+
+```go
+func IsAllowedOrigin(origin string) bool
+```
+
+IsAllowedOrigin reports whether origin is one a manifest may ask for: an https scheme and a host in lower case, a port only when it is not 443, and nothing after the host. A browser writes its Origin header in that one form, and the host compares the two byte for byte.
 
 ### `IsListenName` {#manifest-islistenname}
 
@@ -379,6 +472,14 @@ const AreaStatusFoot Area = "status-foot"
 
 AreaStatusFoot is the foot of a printer's Status tab.
 
+#### `AreaInfoConnection` {#manifest-areainfoconnection}
+
+```go
+const AreaInfoConnection Area = "info-connection"
+```
+
+AreaInfoConnection is a printer's Printer tab under its Connection card and above Issues.
+
 #### `AreaCardLine` {#manifest-areacardline}
 
 ```go
@@ -458,6 +559,54 @@ const AreaCameraPicture Area = "camera-picture"
 ```
 
 AreaCameraPicture is the picture of one camera in a printer's Cameras tab.
+
+#### `AreaDeviceFileActions` {#manifest-areadevicefileactions}
+
+```go
+const AreaDeviceFileActions Area = "device-file-actions"
+```
+
+AreaDeviceFileActions is the action menu of each file on a printer's Files tab, in the list and in the tiles.
+
+#### `AreaDropChoices` {#manifest-areadropchoices}
+
+```go
+const AreaDropChoices Area = "drop-choices"
+```
+
+AreaDropChoices is the list of choices in the question a file dropped on a printer's page asks.
+
+#### `AreaHeaderFoot` {#manifest-areaheaderfoot}
+
+```go
+const AreaHeaderFoot Area = "header-foot"
+```
+
+AreaHeaderFoot is the part of a printer's page under its header and telemetry, above its tab strip.
+
+#### `AreaRowEnd` {#manifest-arearowend}
+
+```go
+const AreaRowEnd Area = "row-end"
+```
+
+AreaRowEnd is the trailing edge of each printer in the listing, in the cards, the rows, the table and the camera frames.
+
+#### `AreaJobColumns` {#manifest-areajobcolumns}
+
+```go
+const AreaJobColumns Area = "job-columns"
+```
+
+AreaJobColumns is the columns of the Jobs listing after the core's own, and the values of each print in its narrow rows.
+
+#### `AreaJobFoot` {#manifest-areajobfoot}
+
+```go
+const AreaJobFoot Area = "job-foot"
+```
+
+AreaJobFoot is the part of a print's page under the core's details.
 
 #### `Areas` {#manifest-areas}
 
@@ -675,6 +824,22 @@ func (s DeviceSelector) IsZero() bool
 
 IsZero reports a selector that names no condition. A selector cannot be compared with ==, so test it with IsZero.
 
+### `Driver` {#manifest-driver}
+
+```go
+type Driver struct {
+    // Dialect is a connectorapi.Dialect: what an endpoint needs, the models,
+    // the admission and the state set.
+    Dialect json.RawMessage `json:"dialect"`
+    // Baseline is a connectorapi.Set: what the driver can do for any printer.
+    Baseline json.RawMessage `json:"baseline"`
+}
+```
+
+Driver is the driver block of a driver module: what the host needs of the driver before its process runs. The host reads it at install and never from the process (ADR-20261123-sat rule 3).
+
+Both halves are JSON in the shape sdk/connectorapi defines, and they stay JSON here. The host decodes and checks them, so a package that reads a manifest does not reach the printer contract.
+
 ### `Egress` {#manifest-egress}
 
 ```go
@@ -885,10 +1050,19 @@ type Manifest struct {
     // with routes.call. Each is also under Requires or Suggests. It is a
     // request like Permissions.
     Calls []string
+    // AllowedOrigins is the browser origins the module asks the server to
+    // answer, each an exact https origin. A page of another site that works
+    // with the module calls the API from one. It is a request like
+    // Permissions, and it holds only while the module is switched on.
+    AllowedOrigins []string
     // Needs is the ports the module listens on and whether it asks for a
     // data directory. It is a request like Permissions, and a port takes an
     // approval of its own.
     Needs Needs
+    // Routes is the routes the host serves without a caller and the routes
+    // whose body it writes to a file. A public or staged route is a request
+    // like Permissions, and the operator approves each one.
+    Routes Routes
     // Options is the settings this module reads, each with its type, its
     // sentence and its default. The host applies every default and writes the
     // operator's config block over it. A key outside the list is refused.
@@ -924,6 +1098,9 @@ type Manifest struct {
     // CameraTypes is the camera types the module offers, and nil for a module
     // that offers none (ADR-20261106-km2).
     CameraTypes []CameraType
+    // Driver is the printer driver a driver module serves, and nil for any
+    // other module (ADR-20261123-sat).
+    Driver *Driver
 }
 ```
 
@@ -1143,6 +1320,24 @@ func (r Release) String() string
 
 String writes the release.
 
+### `RequestHeader` {#manifest-requestheader}
+
+```go
+type RequestHeader struct {
+    // Name is the header's name in its canonical form, such as
+    // Print-After-Upload.
+    Name string
+    // Reason is the sentence the operator reads before approving the header.
+    Reason string
+    // Required says the module cannot work without the header. An install that
+    // would not grant it is refused, and the host does not start an instance
+    // whose grant lacks it.
+    Required bool
+}
+```
+
+RequestHeader is one request header a module asks the host to pass to its routes, beside the headers every module gets (ADR-20261118-nnm).
+
 ### `Requirement` {#manifest-requirement}
 
 ```go
@@ -1167,6 +1362,74 @@ func (r Requirement) Dependency() Dependency
 ```
 
 Dependency is the module half of the requirement.
+
+### `Route` {#manifest-route}
+
+```go
+type Route struct {
+    // Method is the HTTP method in upper case, such as POST.
+    Method string
+    // Path is the path pattern, such as /hooks/announce/ or /files/{id}.
+    Path string
+}
+```
+
+Route is one method and one path under the module's mount.
+
+The path starts with a slash and is relative to the mount, as routesapi.Request.Path is. A segment written {name} matches any one non-empty segment. Every other segment matches itself, and a trailing slash is part of the path.
+
+#### `ParseRoute` {#manifest-parseroute}
+
+```go
+func ParseRoute(line string) (Route, error)
+```
+
+ParseRoute reads a route written as Route.String writes it, and holds it to the rules the manifest holds a route to.
+
+#### `Route.Matches` {#manifest-route-matches}
+
+```go
+func (r Route) Matches(method, path string) bool
+```
+
+Matches reports whether a request with method and a path relative to the mount is on this route.
+
+#### `Route.Overlaps` {#manifest-route-overlaps}
+
+```go
+func (r Route) Overlaps(other Route) bool
+```
+
+Overlaps reports whether one request could be on both routes: the same method, as many segments, and each pair of segments equal or one of them a placeholder that the other could fill. A placeholder never matches an empty segment, so /a/{id} and /a/ do not overlap.
+
+#### `Route.String` {#manifest-route-string}
+
+```go
+func (r Route) String() string
+```
+
+String is the route as one line, such as "POST /hooks/announce/". An install lists a public route in this shape, and ParseRoute reads it back.
+
+### `Routes` {#manifest-routes}
+
+```go
+type Routes struct {
+    // Public is the routes the host sends to the module without resolving a
+    // caller, so the module reads an empty principal there. It is a request
+    // like Permissions: the operator approves each route at install.
+    Public []Route
+    // Staged is the routes whose request body the host writes into the
+    // module's data directory, and the module reads the file instead of the
+    // body. A staged route needs needs.data.
+    Staged []StagedRoute
+    // Headers is the request headers the host passes to the module's routes
+    // beside the ones every module gets (ADR-20261118-nnm). It is a request
+    // like Public: the operator approves each header at install.
+    Headers []RequestHeader
+}
+```
+
+Routes is the routes block: the routes the host treats differently from the module's other routes (ADR-20261120-xys). Every other route is reached as ADR-20260827-wmv rule 13 says, by a caller the host authorized.
 
 ### `Screen` {#manifest-screen}
 
@@ -1232,6 +1495,22 @@ const ScreenPrintDialog Screen = "print-dialog"
 
 ScreenPrintDialog is the dialog that sends one file to the printers a person ticks.
 
+#### `ScreenJobs` {#manifest-screenjobs}
+
+```go
+const ScreenJobs Screen = "jobs"
+```
+
+ScreenJobs is the listing of the prints the printers ran.
+
+#### `ScreenJobDetail` {#manifest-screenjobdetail}
+
+```go
+const ScreenJobDetail Screen = "job-detail"
+```
+
+ScreenJobDetail is the page of one print.
+
 #### `Screens` {#manifest-screens}
 
 ```go
@@ -1262,6 +1541,10 @@ type Section struct {
     // Devices limits an entry of a device slot to the devices it selects. The
     // zero value is every device. Other slots take none.
     Devices DeviceSelector
+    // CrossOriginIsolated asks for the entry's page to be sent cross-origin
+    // isolated, so a device page it frames can use SharedArrayBuffer. Only a
+    // slot that allows it takes it.
+    CrossOriginIsolated bool
 }
 ```
 
@@ -1446,6 +1729,9 @@ type Slot struct {
     // Primary is whether an entry of an action slot may ask to be a button
     // on its subject's own page instead of an item in its menu.
     Primary bool
+    // CrossOriginIsolated is whether an entry may ask for a cross-origin
+    // isolated page.
+    CrossOriginIsolated bool
 }
 ```
 
@@ -1507,6 +1793,14 @@ const SlotDeviceSection SlotName = "device-section"
 
 SlotDeviceSection is a section at the foot of a printer's Status tab.
 
+#### `SlotDeviceInfoSection` {#manifest-slotdeviceinfosection}
+
+```go
+const SlotDeviceInfoSection SlotName = "device-info-section"
+```
+
+SlotDeviceInfoSection is a card on a printer's Printer tab, under its Connection card, where what a person sets up once to reach the printer sits.
+
 #### `SlotDeviceTab` {#manifest-slotdevicetab}
 
 ```go
@@ -1547,6 +1841,22 @@ const SlotPrintSection SlotName = "print-section"
 
 SlotPrintSection is a section in the print dialog of a file in a storage.
 
+#### `SlotDeviceFileAction` {#manifest-slotdevicefileaction}
+
+```go
+const SlotDeviceFileAction SlotName = "device-file-action"
+```
+
+SlotDeviceFileAction is an item in the action menu of a file on a printer, on the printer page's Files tab.
+
+#### `SlotDeviceUploadAction` {#manifest-slotdeviceuploadaction}
+
+```go
+const SlotDeviceUploadAction SlotName = "device-upload-action"
+```
+
+SlotDeviceUploadAction is a choice in the question a file dropped on a printer's page asks. The file is copied to the printer, and the action runs on it as soon as the copy is on its way. On a file sent straight, which the browser sends to a printer that reads it once with no copy kept on this server, it runs once the file has landed.
+
 #### `SlotFileView` {#manifest-slotfileview}
 
 ```go
@@ -1578,6 +1888,46 @@ const SlotCameraView SlotName = "camera-view"
 ```
 
 SlotCameraView is the live view of a camera of a module's type, drawn by that module when a person presses play (ADR-20261106-km2).
+
+#### `SlotCameraOverlay` {#manifest-slotcameraoverlay}
+
+```go
+const SlotCameraOverlay SlotName = "camera-overlay"
+```
+
+SlotCameraOverlay is the controls of a camera of a module's type, drawn by that module over the camera's picture (ADR-20261126-hkw).
+
+#### `SlotDeviceHeader` {#manifest-slotdeviceheader}
+
+```go
+const SlotDeviceHeader SlotName = "device-header"
+```
+
+SlotDeviceHeader is a place on a printer's page under its header and telemetry, above its tabs, drawn only for what a bundle registers (ADR-20261112-62y).
+
+#### `SlotDeviceRow` {#manifest-slotdevicerow}
+
+```go
+const SlotDeviceRow SlotName = "device-row"
+```
+
+SlotDeviceRow is a place at the trailing edge of each printer in every view of the listing, drawn only for what a bundle registers (ADR-20261112-62y).
+
+#### `SlotJobColumn` {#manifest-slotjobcolumn}
+
+```go
+const SlotJobColumn SlotName = "job-column"
+```
+
+SlotJobColumn is a column of the module's own in the Jobs listing, one value for each print. The manifest names its heading.
+
+#### `SlotJobSection` {#manifest-slotjobsection}
+
+```go
+const SlotJobSection SlotName = "job-section"
+```
+
+SlotJobSection is a section of the module's own on a print's page, under the core's details.
 
 #### `SlotName.Field` {#manifest-slotname-field}
 
@@ -1667,6 +2017,25 @@ func (s Stability) String() string
 
 String is the stability as Composer writes it.
 
+### `StagedRoute` {#manifest-stagedroute}
+
+```go
+type StagedRoute struct {
+    Route
+
+    // MaxMiB is the largest body the host accepts on the route, in MiB, from
+    // 1 to MaxStagedMiB.
+    MaxMiB int
+
+    // Title says in words what the route takes, such as "Upload from
+    // PrusaSlicer 2.6 and later". The operator reads it beside the route's
+    // limit. Empty shows the route alone.
+    Title string
+}
+```
+
+StagedRoute is a route whose body the host writes to a file.
+
 ### `Subject` {#manifest-subject}
 
 ```go
@@ -1706,6 +2075,22 @@ const SubjectCamera
 ```
 
 SubjectCamera hands the camera's name, the one its HTTP routes take.
+
+#### `SubjectPrinterFile` {#manifest-subjectprinterfile}
+
+```go
+const SubjectPrinterFile
+```
+
+SubjectPrinterFile hands a printer file reference: the device id, a colon, and the file's path on the printer, such as usb/part.bgcode. A device id never holds a colon, so the first one splits the two, the way it splits a file reference.
+
+#### `SubjectJob` {#manifest-subjectjob}
+
+```go
+const SubjectJob
+```
+
+SubjectJob hands the id of one print, the one the core's jobs routes and the job events carry.
 
 #### `Subject.Doc` {#manifest-subject-doc}
 
@@ -1757,6 +2142,14 @@ type UI struct {
 ```
 
 UI is the browser half of a module: the bundle's entry file, the range of the library it compiled against, and what it contributes to the app.
+
+#### `ParseUI` {#manifest-parseui}
+
+```go
+func ParseUI(name string, document []byte, decode Decode) (*UI, error)
+```
+
+ParseUI reads only the ui block of one module.yaml, and answers nil for a module that draws nothing. A host that serves an installed bundle uses it in place of Parse. Parse checked the whole manifest when the module was installed, and a rule a later version adds for new releases must not stop a module that is already installed. name is what a refusal calls the file.
 
 ### `UIExport` {#manifest-uiexport}
 

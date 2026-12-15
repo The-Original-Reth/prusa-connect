@@ -1,6 +1,6 @@
 <!-- This product's printer page. -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Component, type Snippet, untrack } from 'svelte';
 
   import {
     AccessGrants,
@@ -20,23 +20,38 @@
     readDeviceGrants,
     thumbnailByLanding,
     type Transfers,
+    type PrintEnd,
+    type TakenName,
   } from '@prusa/connect-ui/data';
+  import { t } from '@prusa/connect-ui/i18n';
   import {
+    activeOf,
+    projectCommand,
     STATE_PATH,
+    takesFileStraight,
     textAt,
     uploadBlockOf,
     writableStorageOf,
   } from '@prusa/connect-ui/domain';
   import {
+    ABOVE_ROW_LINK,
+    Card,
+    CardContent,
+    toast,
+  } from '@prusa/connect-ui/primitives';
+  import {
     type CameraFeed,
     type CameraPictures,
     CommandAnnouncer,
     CommandLog,
+    type DropAction,
     DropChoice,
     isPrinterDetailTab,
-    PrinterCommandsPanel,
     PrinterControlsPanel,
     PrinterDetailScreen,
+    PrinterDialog,
+    PrinterTransfers,
+    type PrinterFileEntry,
     PrinterFilesPanel,
     PrinterAccessCard,
     PrinterCamerasPanel,
@@ -51,15 +66,22 @@
   } from '@prusa/connect-ui/shell';
   import {
     getSlotContext,
+    matchesFileType,
     moduleTabs,
+    printerFileRefOf,
+    runSlotAction,
     SlotActions,
     SlotOutlet,
   } from '@prusa/connect-ui/slots';
 
   import { watchCameras } from '../cameras';
   import { client } from '../client';
-  import { jobsOfPrinterHref } from '../routes';
+  import { browserIsolation } from '../isolation';
+  import { homeShapeOf } from '../home';
+  import { jobsOfPrinterHref, PATHS, printersTaggedHref } from '../routes';
   import type { AppContext } from '../screens';
+  import { pendingSendsOf, printFirst } from '../stores/sends.svelte';
+  import CameraWorkspace from './camera-workspace.svelte';
 
   let { ctx }: { ctx: AppContext } = $props();
 
@@ -67,6 +89,17 @@
   const deviceId = $derived(ctx.params.id ?? '');
 
   const slots = getSlotContext();
+  const materialsNamespace = 'com.github.aux.prusa3d.materials';
+  const MaterialsPositions = $derived(
+    slots?.registry.component(materialsNamespace, 'printer-positions') as
+      | Component<{
+          deviceId: string;
+          compact: boolean;
+          toolId?: string;
+          fallback: Snippet;
+        }>
+      | undefined,
+  );
   // A deep link to a module tab never mounts the Status panel, so its own
   // `SlotOutlet` never calls this; this screen must call it itself, or the
   // tab strip would never learn what a module declared.
@@ -103,7 +136,26 @@
       afterWrite: () => fleet.readDevice(deviceId),
     }),
   );
-  const cameras = $derived(new Cameras(client, deviceId));
+  // One store for a printer, kept for as long as the page lives. Svelte reads a
+  // derived again while it tears down what the old tab drew, when something it
+  // depends on was written in the same update, and a live view reads its camera
+  // as it goes. A store made anew by that read has no cameras, and the view
+  // throws. The same read comes from the printer just left on a move to
+  // another one, so the stores are kept by printer and not as one.
+  // The map is a plain one: the derived below writes to it, which a reactive
+  // map refuses (state_unsafe_mutation), and nothing reads the map reactively.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const camerasOfPrinter = new Map<string, Cameras>();
+  const camerasOf = (id: string): Cameras => {
+    const kept = camerasOfPrinter.get(id);
+    if (kept !== undefined) return kept;
+
+    const made = new Cameras(client, id);
+    camerasOfPrinter.set(id, made);
+
+    return made;
+  };
+  const cameras = $derived(camerasOf(deviceId));
   // The declared cameras, read by the Cameras tab for each camera's type and
   // controls. After a write the listing is read until it carries every camera
   // this printer declares, and the save does not wait for it: the tab draws a
@@ -119,12 +171,6 @@
       return Promise.resolve();
     },
   });
-  const cameraPrinters = $derived(
-    fleet.devices.map((row) => ({
-      id: row.id,
-      label: row.name === '' ? row.id : row.name,
-    })),
-  );
   // Who may use this printer, read by the Printer tab's Access card.
   const access = $derived(
     new AccessGrants(client, (grants, signal) =>
@@ -164,12 +210,15 @@
     void fleet.load();
   });
 
-  // What `my-printer` means on the home page: the printer last looked at.
+  // The printer a personal home opens: the one last looked at.
   $effect(() => {
     if (deviceId !== '') ctx.preferences.setPrinter(deviceId);
   });
 
   $effect(() => telemetry.listen());
+  $effect(() => {
+    void ctx.deviceIssues.read();
+  });
 
   $effect(() => {
     void detail.load();
@@ -313,8 +362,16 @@
       ? asked
       : 'status',
   );
+  // Where the browser can isolate and the strip has an isolated tab, a tab
+  // opens only on Enter, Space or a click.
+  const isolating = browserIsolation().capable;
   const tabsForModules = $derived(
-    declaredTabs.map((row) => ({ ...row, panel: moduleTab })),
+    declaredTabs.map((row) => ({
+      id: row.id,
+      label: row.label,
+      loadsPage: row.isolated && isolating,
+      panel: moduleTab,
+    })),
   );
 
   // Only a transfer says which file on this server a file on the printer is.
@@ -363,6 +420,7 @@
   // store's tick.
   const picturesOf = (camera: Camera): CameraPictures => ({
     still: cameras.stillUrl(camera),
+    stillIsEmpty: () => cameras.stillIsEmpty(camera.name),
     live: camera.stream ? cameras.streamUrl(camera.name) : undefined,
   });
 
@@ -388,9 +446,14 @@
   // Exactly two printers is the one shape with a peer.
   const intake = $derived(storage.writable[0]?.name);
 
-  // Whether a dropped file is kept on this server, and where. Off, it goes
-  // up as a temporary copy the server deletes once it is on the printer. The
-  // choice lasts while the page is open, on every tab of it.
+  // A printer that reads a file once from its start takes a file straight
+  // from this browser, and then this server needs no storage for it.
+  const straight = $derived(takesFileStraight(device?.capabilities));
+
+  // Whether a dropped file is kept on this server, and where. Off, it goes up
+  // as a temporary copy the server deletes once it is on the printer, or
+  // straight to a printer that reads a file once. The choice lasts while the
+  // page is open, on every tab of it.
   let keep = $state(false);
   let keptIn = $state<string>();
   let keptFolder = $state('');
@@ -407,6 +470,7 @@
           onKeepChange: (next: boolean) => {
             keep = next;
           },
+          straight,
           storages: storage.writable.map((row) => ({
             name: row.name,
             label: row.display_name,
@@ -431,42 +495,321 @@
 
   // The files dropped here, held while the person says whether to print
   // them or only send them. Nothing goes up before they answer.
+  // `from` is the module's choice when a module sent the files, such as a
+  // queue's Upload: the question opens with it picked, and asks there whether
+  // to keep a copy, since no drop zone is in sight.
+  // `directories` holds the folder each file goes to, in the order of `files`.
   let dropped = $state.raw<
-    { files: readonly File[]; directory: string } | undefined
+    | {
+        files: readonly File[];
+        directories: readonly string[];
+        from?: DropAction;
+      }
+    | undefined
   >(undefined);
 
   const onUpload = $derived(
-    intake === undefined
+    intake === undefined && !straight
       ? undefined
-      : (files: File[], directory: string) => {
-          dropped = { files, directory };
+      : (files: File[], directory: string, directories?: string[]) => {
+          dropped = {
+            files,
+            directories: directories ?? files.map(() => directory),
+          };
         },
   );
 
-  // Sends what was dropped, and prints it once it lands when `print` is set.
-  // The dialog closes, and the files are followed where every send is.
-  const deliver = (print: boolean): void => {
+  // Files a module sent to this printer go the way a dropped file goes. The
+  // request waits until the printer's drives are read. A printer that can take
+  // no file says why here, because the module's tab shows no drop zone to say
+  // it in.
+  $effect(() => slots?.registry.openUploads(deviceId));
+
+  $effect(() => {
+    const request = slots?.registry.uploadFor(deviceId);
+    if (request === undefined) return;
+    const block = uploadBlock;
+    const to = drive;
+    if (block === undefined && to === undefined) return;
+    untrack(() => {
+      slots?.registry.takeUpload(deviceId);
+      if (block !== undefined || to === undefined) {
+        const said = block ?? 'storagesUnknown';
+        toast.error(t(`printerDetail.uploadBlocked.${said}.title`), {
+          description: t(`printerDetail.uploadBlocked.${said}.note`),
+        });
+
+        return;
+      }
+      const from = slots?.registry
+        .declaredActions('device-upload-action')
+        .find(
+          (entry) =>
+            entry.namespace === request.namespace &&
+            entry.id === request.action,
+        );
+      // A choice the module never declared, or one an operator hid, has
+      // nothing to run on the files, so nothing is sent and the person is
+      // told.
+      if (from === undefined) {
+        toast.error(t('app.printerDetail.undeclaredChoice.title'), {
+          description: t('app.printerDetail.undeclaredChoice.note'),
+        });
+
+        return;
+      }
+      if (request.files.length > 0) {
+        dropped = {
+          files: request.files,
+          directories: request.files.map(() => to),
+          from,
+        };
+      }
+      for (const stored of request.stored ?? []) {
+        sendStored(stored.storage, stored.path, to, from);
+      }
+    });
+  });
+
+  // The printer takes one file at a time, and the server refuses a second
+  // send while one runs. So the stored files of one request go one after
+  // another: each waits for the answer to the one before, which comes when
+  // that transfer has ended.
+  let storedSends: Promise<unknown> = Promise.resolve();
+
+  // Copies a stored file to the top of the printer's drive and runs the
+  // module's choice on it while it is on its way, under the name it lands at.
+  // A name the printer holds is asked about by the question below, which runs
+  // the choice once the person's answer sends the file, or on the printer's
+  // own file when they keep it. The printer and its transfers are the ones
+  // the request was made on, also when the answers come after the person
+  // opened another printer.
+  const sendStored = (
+    storage: string,
+    source: string,
+    directory: string,
+    action: DropAction,
+  ): void => {
+    const id = deviceId;
+    const store = transfers;
+    const destination = `${directory}/${source.split('/').pop() ?? source}`;
+    dropPicks.set(pickKey(id, destination), action);
+    ctx.running.whenOnItsWay({ deviceId: id, storage, source }, (path) => {
+      void runSlotAction(
+        slots,
+        'device-upload-action',
+        action,
+        printerFileRefOf(id, path),
+      );
+    });
+    storedSends = storedSends
+      .then(() => store.send(storage, source, destination))
+      .then((sent) => {
+        // A send that started no transfer and asks nothing takes its wait
+        // back, so a later send of the same file does not run the choice.
+        const asked = store.waiting.some(
+          (one) => one.storage === storage && one.source === source,
+        );
+        if (sent === undefined && !asked) {
+          ctx.running.notOnItsWay({ deviceId: id, storage, source });
+        }
+      })
+      // A send that threw takes its wait back too, and the files after it
+      // still go.
+      .catch(() => {
+        ctx.running.notOnItsWay({ deviceId: id, storage, source });
+      });
+  };
+
+  // The module's choice each dropped file was sent with, by where it lands.
+  // The question about a taken name reads it, to hand the printer's own file
+  // to that choice. Nothing draws it. It is kept by printer and path, so one
+  // printer's question never offers a choice made on another.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const dropPicks = new Map<string, DropAction>();
+  const pickKey = (id: string, path: string): string => `${id}\u0000${path}`;
+
+  // Sends what was dropped, and prints the file at `print` once it lands. That
+  // file goes first, so the print starts before the copies. A file not kept
+  // goes straight to a printer that reads a file once. With `action`, each file
+  // is copied to the printer as any other. A module's action runs on a stored
+  // copy as soon as it is on its way, such as a queue that takes the file
+  // before it has landed. On a file sent straight it runs once the file has
+  // landed, because that transfer fails when the page leaves before the last
+  // byte. A name the printer holds asks first. The action then runs once the
+  // person's answer sends a stored copy, or once a file sent straight on that
+  // answer has landed.
+  const deliver = (print: number | undefined, action?: DropAction): void => {
     const held = dropped;
     dropped = undefined;
-    if (held === undefined || intake === undefined) return;
+    if (held === undefined || (intake === undefined && !straight)) return;
+    const id = deviceId;
     const kept = keep && keptStorage !== undefined;
-    for (const file of held.files) {
-      void ctx.sends.send(
-        file,
-        deviceId,
-        printerName,
-        kept ? keptStorage : intake,
-        held.directory,
-        {
-          keep: kept ? keptFolder : undefined,
-          print,
-          onRefused: (ended) => {
-            landings.notPrinted(file.name, ended);
+    const placed = held.files.map((file, at) => ({
+      file,
+      directory: held.directories[at] ?? '',
+    }));
+    for (const one of printFirst(placed, print)) {
+      const key = pickKey(id, `${one.file.directory}/${one.file.file.name}`);
+      if (action === undefined) dropPicks.delete(key);
+      else dropPicks.set(key, action);
+      void ctx.sends
+        .send(
+          one.file.file,
+          id,
+          printerName,
+          kept ? keptStorage : (intake ?? ''),
+          one.file.directory,
+          {
+            keep: kept ? keptFolder : undefined,
+            print: one.print,
+            stream: straight,
+            onRefused: (ended) => {
+              landings.notPrinted(one.file.file.name, ended);
+            },
+            // A copy this server did not take, and a file sent straight that
+            // failed, may have no transfer row, so the page says why the file
+            // was not sent.
+            onFailed: (fault) => {
+              landings.notSent(one.file.file.name, fault);
+            },
+            onItsWay:
+              action === undefined
+                ? undefined
+                : (path) => {
+                    void runSlotAction(
+                      slots,
+                      'device-upload-action',
+                      action,
+                      printerFileRefOf(id, path),
+                    );
+                  },
           },
-        },
-      );
+        )
+        .then((outcome) => {
+          if (outcome === 'folderTaken')
+            landings.folderTaken(one.file.file.name);
+        });
     }
   };
+
+  const FLASH = 'core.command.flash';
+
+  // Whether the printer takes a flash now: it declares the verb, the person
+  // may send it, and its state, the live reading first, is one the server
+  // says accepts a flash. A printer whose server has not said which states
+  // those are is offered no flash, as flashing cannot be undone.
+  const flashAllowed = $derived.by((): boolean => {
+    if (device === undefined || port.sending) return false;
+    const states = ctx.deviceStates;
+    if (!states.asked || states.error !== undefined) return false;
+    const live = telemetry.value(STATE_PATH);
+    const state = typeof live === 'string' ? live : textAt(device, STATE_PATH);
+    const projection = projectCommand(FLASH, {
+      capabilities: device.capabilities,
+      transitions: ctx.deviceStates.transitionsOf([device.kind]),
+      state,
+      permitted: device.verbs,
+    });
+    if (projection.kind !== 'available') return false;
+    const accepting = states.statesAccepting([device.kind], FLASH);
+
+    return state !== undefined && accepting?.includes(state) === true;
+  });
+
+  // Flashes the firmware at `path`. A flash restarts the printer, so it is
+  // not sent while another file is on its way to the printer: the person is
+  // told to flash it from Files once that file is in.
+  const flashAt = (store: typeof commands, id: string, path: string): void => {
+    const name = path.split('/').pop() ?? path;
+    const busy = ctx.sends.rows.some(
+      (row) => row.deviceId === id && row.name !== name,
+    );
+    if (busy) {
+      toast.warning(t('app.printerDetail.notFlashedBusy', { name }));
+
+      return;
+    }
+    void store.send(FLASH, { path });
+  };
+
+  // A printer flashes only a file at the root of a drive, such as usb/. The
+  // Files tab sends a firmware image there from any folder, so the question
+  // offers the flash when some file of the drop goes there.
+  const flashHere = $derived(
+    flashAllowed &&
+      dropped?.directories.some(
+        (directory) => !directory.replace(/^\/+|\/+$/gu, '').includes('/'),
+      ) === true,
+  );
+
+  // Copies the files beside the one firmware image dropped, at place `at`,
+  // and sends the image last, then flashes it once it has landed, under the
+  // name it landed at. The sends are made in one pass, and the sends store
+  // keeps them in that order for one printer, so the flash restarts the printer
+  // only after the other files have gone. A flash the printer refuses
+  // is said as any other command is. A name the printer holds asks first, and
+  // the person's answer flashes the file once it has landed.
+  const deliverFlash = (at: number): void => {
+    const held = dropped;
+    dropped = undefined;
+    const file = held?.files[at];
+    if (
+      held === undefined ||
+      file === undefined ||
+      (intake === undefined && !straight)
+    ) {
+      return;
+    }
+    const id = deviceId;
+    const store = commands;
+    const kept = keep && keptStorage !== undefined;
+    const sendOne = (
+      one: File,
+      directory: string,
+      options?: { flash: boolean },
+    ) => {
+      dropPicks.delete(pickKey(id, `${directory}/${one.name}`));
+
+      return ctx.sends.send(
+        one,
+        id,
+        printerName,
+        kept ? keptStorage : (intake ?? ''),
+        directory,
+        {
+          keep: kept ? keptFolder : undefined,
+          stream: straight,
+          onFailed: (fault) => {
+            landings.notSent(one.name, fault);
+          },
+          ...options,
+        },
+      );
+    };
+    const directory = held.directories[at] ?? '';
+    const destination = `${directory}/${file.name}`;
+    held.files.forEach((one, place) => {
+      if (place !== at) void sendOne(one, held.directories[place] ?? '');
+    });
+    void sendOne(file, directory, { flash: true }).then((outcome) => {
+      // A send that met no name the printer holds lands where it was sent.
+      if (outcome === 'done') flashAt(store, id, destination);
+    });
+  };
+
+  // The choices modules add to the drop question that fit every dropped
+  // file.
+  const dropActions = $derived(
+    dropped === undefined
+      ? []
+      : (slots?.registry.declaredActions('device-upload-action') ?? []).filter(
+          (entry) =>
+            dropped?.files.every((file) =>
+              matchesFileType(entry.fileTypes, file.name),
+            ),
+        ),
+  );
 
   // Whether this printer can start a print now, graded the way the print
   // dialog grades it, while the drop question is open.
@@ -487,16 +830,15 @@
       ? uploadBlockOf(
           { storages: detail.storages, error: detail.storagesError },
           intake,
+          straight,
         )
       : undefined,
   );
 
-  // The files still going from the browser up to this server, for this
-  // printer alone: the shared store also holds every other printer's.
+  // This printer's files still on their way from this tab; the shared store
+  // also holds every other printer's.
   const uploads = $derived(
-    ctx.sends.rows.filter(
-      (row) => row.deviceId === deviceId && row.step === 'uploading',
-    ),
+    pendingSendsOf(ctx.sends.rows, deviceId, transfers.current),
   );
 
   const onCancelUpload = (id: string): void => {
@@ -521,17 +863,116 @@
     void detail.readStorages({ refresh: true });
   };
 
-  // The chip on the Printer tab names a command and the Advanced tab marks it.
-  let picked = $state<string>();
+  // The chip on the Printer tab locates the command panel for this printer.
+  let picked = $state<{ deviceId: string; verb: string }>();
+  const pickedVerb = $derived(
+    picked?.deviceId === deviceId ? picked.verb : undefined,
+  );
 
+  // A retired printer is no longer one to switch to, and its own page
+  // offers no switch.
+  const active = $derived(activeOf(fleet.devices));
   const peer = $derived(
-    fleet.devices.length === 2
-      ? fleet.devices.find((one) => one.id !== deviceId)
+    active.length === 2 && active.some((one) => one.id === deviceId)
+      ? active.find((one) => one.id !== deviceId)
       : undefined,
   );
 
+  // A waiting file that is not sent after all takes back the wait of the
+  // module's choice, so a later send of the same file does not run it.
+  const forgetChoice = (id: string, waiting: TakenName | undefined): void => {
+    if (waiting === undefined) return;
+    ctx.running.notOnItsWay({
+      deviceId: id,
+      storage: waiting.storage,
+      source: waiting.source,
+    });
+  };
+
+  // A file sent again after the person's answer waits for the files dropped
+  // beside it that are on their way to the printer, in the place its send
+  // kept. `replacing` is true when the file deletes the printer's file to make
+  // room, and false when both files are kept, so the row says what is done.
+  const inTurn =
+    (replacing: boolean) =>
+    <T,>(work: () => Promise<T>): Promise<T | undefined> =>
+      ctx.sends.inTurn(deviceId, work, { replacing });
+
+  // Sends the waiting file the way the person answered, and says what no
+  // transfer row will: a start the printer refused, and a send the server
+  // refused before any transfer began, such as a printer still fetching
+  // another file. A transfer that fails says so by its own row.
+  const answerTaken = (answer: () => Promise<PrintEnd | undefined>): void => {
+    const name = takenName ?? '';
+    const id = deviceId;
+    const store = transfers;
+    const waiting = store.taken;
+    // Read now: the flash goes only when the question offered it.
+    const flash = takenFlash ? commands : undefined;
+    // A file sent straight from this browser names no stored file the
+    // running transfers could run the module's choice on, so it runs once the
+    // server says where the file landed.
+    const action = waiting?.body === undefined ? undefined : takenAction;
+    const seen = new Set(store.rows.map((row) => row.transferId));
+    void answer().then((ended) => {
+      const moved = store.rows.some((row) => !seen.has(row.transferId));
+      if (!moved) forgetChoice(id, waiting);
+      // Only a file the server says landed is flashed, at the path it says.
+      if (ended?.landed !== undefined && flash !== undefined) {
+        flashAt(flash, id, ended.landed);
+      }
+      if (ended?.landed !== undefined && action !== undefined) {
+        void runSlotAction(
+          slots,
+          'device-upload-action',
+          action,
+          printerFileRefOf(id, ended.landed),
+        );
+      }
+
+      if (ended?.answer !== undefined) {
+        landings.notPrinted(name, ended);
+
+        return;
+      }
+      const fault = ended?.fault ?? transfers.error;
+      if (fault !== undefined && !moved) landings.notSent(name, fault);
+    });
+  };
+
   // A file sent onto a name the printer holds waits for the person's answer.
   const takenName = $derived(transfers.taken?.path.split('/').pop());
+  // Whether the question offers to flash the waiting file: it was dropped to
+  // be flashed, and the printer took a flash when the question opened. It is
+  // read once a question, so a printer that changes state while it is open
+  // does not change the answers under the person; the server refuses a
+  // flash the printer no longer takes.
+  let askedFlash = $state.raw<
+    { readonly about: TakenName; readonly flash: boolean } | undefined
+  >(undefined);
+  $effect.pre(() => {
+    const about = transfers.taken;
+    if (about === undefined || askedFlash?.about === about) return;
+    askedFlash = {
+      about,
+      flash: about.flash === true && untrack(() => flashAllowed),
+    };
+  });
+  const takenFlash = $derived(
+    askedFlash !== undefined &&
+      askedFlash.about === transfers.taken &&
+      askedFlash.flash,
+  );
+  // The module's choice the waiting file was dropped with, when it had one
+  // and is not a print.
+  const takenAction = $derived(
+    transfers.taken === undefined || transfers.taken.print === true
+      ? undefined
+      : dropPicks.get(pickKey(deviceId, transfers.taken.path)),
+  );
+
+  // A file kept onto a name a file holds in the storage waits for it too.
+  const keptTaken = $derived(ctx.sends.takenIn(deviceId));
 </script>
 
 <!-- Asked for every drop before anything goes up. -->
@@ -539,7 +980,11 @@
   names={dropped?.files.map((file) => file.name)}
   printer={printerName}
   printTarget={dropTarget}
+  actions={dropActions}
+  preset={dropped?.from}
+  keep={dropped?.from === undefined ? undefined : keepChoice}
   onConfirm={deliver}
+  onFlash={flashHere ? deliverFlash : undefined}
   onCancel={() => {
     dropped = undefined;
   }}
@@ -549,32 +994,84 @@
 <ReplaceQuestion
   name={takenName}
   print={transfers.taken?.print}
+  readOnly={transfers.taken?.readOnly === true}
   onPrintHeld={() => {
     // Nothing is sent, so a failed request is said here as well as a refusal.
     const name = takenName ?? '';
+    forgetChoice(deviceId, transfers.taken);
     void transfers.printTaken().then((ended) => {
       if (ended !== undefined) landings.notPrinted(name, ended);
     });
   }}
-  onReplace={() => {
-    // A transfer that fails is said by its own row; only the start is said here.
-    const name = takenName ?? '';
-    void transfers.replaceTaken().then((ended) => {
-      if (ended?.answer !== undefined) landings.notPrinted(name, ended);
-    });
+  flash={takenFlash}
+  onFlashHeld={() => {
+    // Nothing is sent: the firmware the printer holds is flashed.
+    const path = transfers.taken?.path;
+    forgetChoice(deviceId, transfers.taken);
+    transfers.keepTaken();
+    if (path !== undefined) flashAt(commands, deviceId, path);
   }}
+  onReplace={() => {
+    answerTaken(() => transfers.replaceTaken(inTurn(true)));
+  }}
+  onKeepBoth={() => {
+    answerTaken(() => transfers.bothTaken(inTurn(false)));
+  }}
+  onUseHeld={takenAction === undefined
+    ? undefined
+    : () => {
+        // Read before the question closes: both follow the waiting send.
+        const action = takenAction;
+        const path = transfers.taken?.path;
+        forgetChoice(deviceId, transfers.taken);
+        transfers.keepTaken();
+        if (path === undefined) return;
+        void runSlotAction(
+          slots,
+          'device-upload-action',
+          action,
+          printerFileRefOf(deviceId, path),
+        );
+      }}
   onKeep={() => {
+    forgetChoice(deviceId, transfers.taken);
     transfers.keepTaken();
   }}
 />
 
+{#snippet materialHeader(fallback: Snippet)}
+  {#if MaterialsPositions}
+    <svelte:boundary>
+      <div data-module={materialsNamespace} class="contents">
+        <MaterialsPositions {deviceId} compact {fallback} />
+      </div>
+      {#snippet failed()}
+        {@render fallback()}
+      {/snippet}
+    </svelte:boundary>
+  {/if}
+{/snippet}
+
+<!-- Asked for a kept file before the storage's file of its name is replaced. -->
+<ReplaceQuestion
+  name={keptTaken?.name}
+  print={keptTaken?.print}
+  inStorage
+  onReplace={() => {
+    if (keptTaken !== undefined) ctx.sends.answerTaken(keptTaken.id, true);
+  }}
+  onKeep={() => {
+    if (keptTaken !== undefined) ctx.sends.answerTaken(keptTaken.id, false);
+  }}
+/>
+
 <PrinterDetailScreen
+  filamentPositions={MaterialsPositions ? materialHeader : undefined}
   {deviceId}
   {device}
   {telemetry}
-  preference={ctx.preferences.home}
   commands={port}
-  printerCount={fleet.devices.length}
+  printerCount={active.length}
   peer={peer === undefined
     ? undefined
     : {
@@ -588,12 +1085,19 @@
   }}
   {tab}
   onTabChange={(next: string) => {
+    picked = undefined;
     ctx.go(printerHref(deviceId, next));
   }}
   fault={fleet.error ?? (listed === undefined ? detail.recordError : undefined)}
   loading={!fleet.loaded || (listed === undefined && !detail.recordLoaded)}
   administration={administrable}
-  printersHref="/printers"
+  printersHref={PATHS.printers}
+  fleetLinks={homeShapeOf(ctx) === 'personal'
+    ? {
+        addHref: PATHS.printersAdd,
+        retiredHref: printersTaggedHref([], true),
+      }
+    : undefined}
   panels={{
     status,
     controls,
@@ -601,10 +1105,10 @@
     cameras: camerasTab ? camerasPanel : undefined,
     info,
     history: historyPanel,
-    commands: commandsPanel,
   }}
   moduleTabs={tabsForModules}
   actions={headerActions}
+  {belowHeader}
 />
 
 {#snippet status()}
@@ -616,9 +1120,13 @@
         {telemetry}
         commands={port}
         camera={feed}
+        cameraWorkspace={nowCameraWorkspace}
+        issues={ctx.deviceIssues}
+        problemHref={printerHref(deviceId, 'history')}
         history={detail}
         recent={detail.recent}
         files={detail}
+        outlines={detail}
         {transfers}
         {thumbnailFor}
         historyHref={jobsOfPrinterHref(deviceId)}
@@ -642,12 +1150,20 @@
 {/snippet}
 
 {#snippet controls()}
-  <PrinterControlsPanel
-    {device}
-    {telemetry}
-    commands={port}
-    loading={!fleet.loaded}
-  />
+  {#key deviceId}
+    <PrinterControlsPanel
+      {device}
+      {telemetry}
+      commands={port}
+      loading={!fleet.loaded}
+      material={MaterialsPositions ? materialCell : undefined}
+      advanced={{
+        commands,
+        requested: tab === 'commands',
+        highlight: pickedVerb,
+      }}
+    />
+  {/key}
 {/snippet}
 
 {#snippet files()}
@@ -667,6 +1183,7 @@
         onRecheck={recheckStorages}
         {uploads}
         {onCancelUpload}
+        fileActions={deviceFileActions}
       />
     {/key}
   {/if}
@@ -680,19 +1197,56 @@
     {thumbnailFor}
     administration={administrable}
     onRemoved={() => {
-      ctx.go('/printers');
+      // The row goes at once: a read already in flight was started before
+      // the delete and may still list this printer.
+      fleet.withdraw(deviceId);
+      void fleet.load();
+      ctx.go(PATHS.printers);
     }}
     jobsHref={jobsOfPrinterHref(deviceId)}
     onPickCommand={(verb: string) => {
-      picked = verb;
+      picked = { deviceId, verb };
       ctx.go(printerHref(deviceId, 'commands'));
     }}
     access={accessCard}
+    {telemetry}
+    commands={port}
+    material={MaterialsPositions ? materialCell : undefined}
+    {moduleCards}
   />
+{/snippet}
+
+<!-- A module's cards, under the Connection card where the panel draws them. -->
+{#snippet moduleCards()}
+  {#if device}
+    <SlotOutlet
+      screen="printer-detail"
+      name="device-info-section"
+      deviceId={device.id}
+      device={slotDevice}
+    />
+  {/if}
+{/snippet}
+
+<!-- The Tools table assigns a material through the picker of the header chip. -->
+{#snippet materialCell(toolId: string, fallback: Snippet)}
+  {#if MaterialsPositions}
+    <svelte:boundary>
+      <div data-module={materialsNamespace} class="contents">
+        <MaterialsPositions {deviceId} compact {toolId} {fallback} />
+      </div>
+      {#snippet failed()}
+        {@render fallback()}
+      {/snippet}
+    </svelte:boundary>
+  {/if}
 {/snippet}
 
 {#snippet camerasPanel()}
   <PrinterCamerasPanel
+    selectedCamera={ctx.hash.startsWith('#camera-')
+      ? ctx.hash.slice('#camera-'.length)
+      : undefined}
     {deviceId}
     {printerName}
     cameras={cameras.items}
@@ -700,13 +1254,29 @@
     error={cameras.error}
     {picturesOf}
     settings={cameraSettings}
-    printers={cameraPrinters}
     pushUrlOf={(name: string) =>
       new URL(cameras.pushUrl(name), document.baseURI).href}
     {watch}
     foot={cameraFoot}
+    overlay={cameraOverlay}
     {viewOf}
   />
+{/snippet}
+
+{#snippet nowCameraWorkspace(feed: CameraFeed)}
+  {#key feed.camera.name}
+    <div class="relative overflow-hidden rounded-sm">
+      <CameraWorkspace
+        {feed}
+        settings={cameraSettings}
+        pushUrlOf={(name: string) => cameras.pushUrl(name)}
+        go={(path: string) => {
+          ctx.go(path);
+        }}
+        shortcuts
+      />
+    </div>
+  {/key}
 {/snippet}
 
 {#snippet cameraView(camera: Camera)}
@@ -717,6 +1287,20 @@
     namespace={moduleOf(camera.type)}
     class="size-full"
   />
+{/snippet}
+
+{#snippet cameraOverlay(camera: Camera)}
+  <!-- Only the module that offers the camera's type draws over its picture
+       (ADR-20261126-hkw). -->
+  {@const owner = moduleOf(camera.type)}
+  {#if owner !== undefined}
+    <SlotOutlet
+      screen="printer-detail"
+      name="camera-overlay"
+      camera={camera.name}
+      namespace={owner}
+    />
+  {/if}
 {/snippet}
 
 {#snippet cameraFoot(camera: string)}
@@ -771,14 +1355,23 @@
   {/key}
 {/snippet}
 
-{#snippet commandsPanel()}
-  <PrinterCommandsPanel
-    {device}
-    {commands}
-    highlight={picked}
-    loading={!fleet.loaded}
-    readingDrive={detail.readingDrive}
+<!-- A module's device-file-action entries, in each file's menu beside the
+     panel's own items. -->
+{#snippet deviceFileActions(entry: PrinterFileEntry, items: Snippet)}
+  <SlotActions
+    name="device-file-action"
+    printerFileRef={printerFileRefOf(deviceId, entry.path)}
+    label={entry.display_name ?? entry.name}
+    class={ABOVE_ROW_LINK}
+    {items}
   />
+{/snippet}
+
+<!-- A module's control for this printer, under the header and its
+     telemetry, above the tabs (ADR-20261112-62y). It draws nothing until a
+     module registers one. -->
+{#snippet belowHeader()}
+  <SlotOutlet screen="printer-detail" name="device-header" {deviceId} />
 {/snippet}
 
 {#snippet headerActions()}
@@ -791,11 +1384,36 @@
 {/snippet}
 
 {#snippet moduleTab()}
-  <SlotOutlet
-    screen="printer-detail"
-    name="device-tab"
-    {deviceId}
-    device={slotDevice}
-    entry={tab}
-  />
+  {#key deviceId}
+    <!-- A module's tab may start something on the printer, as the queue's
+         start button does, and the printer may answer with a question on its
+         screen. It may send a file to the printer too, as the queue does with a
+         file from a storage. Both are drawn here as on the Now tab, so the
+         person need not go looking for them there. Nothing is drawn while the
+         printer asks nothing and nothing moves. -->
+    <div class="flex flex-col gap-4">
+      {#if device}
+        <PrinterDialog {device} {telemetry} commands={port} />
+      {/if}
+      {#if transfers.inFlight.length > 0 || uploads.length > 0}
+        <Card>
+          <CardContent>
+            <PrinterTransfers
+              {transfers}
+              {uploads}
+              {onCancelUpload}
+              label="text-xs font-medium text-muted-foreground"
+            />
+          </CardContent>
+        </Card>
+      {/if}
+      <SlotOutlet
+        screen="printer-detail"
+        name="device-tab"
+        {deviceId}
+        device={slotDevice}
+        entry={tab}
+      />
+    </div>
+  {/key}
 {/snippet}

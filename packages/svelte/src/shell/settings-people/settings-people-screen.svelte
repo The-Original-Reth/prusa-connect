@@ -1,5 +1,7 @@
 <!-- Who can sign in to this server, and what each of them may do. -->
 <script lang="ts">
+  import { compareValues } from '../../primitives/table/ordering';
+
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import UsersIcon from '@lucide/svelte/icons/users';
@@ -28,7 +30,12 @@
   } from '../../primitives';
   import AddPersonDialog from './add-person-dialog.svelte';
   import PeopleListing from './people-listing.svelte';
-  import { browserStore, matches, personRowsOf } from './presentation';
+  import {
+    browserStore,
+    matches,
+    personRowsOf,
+    roleLabelKey,
+  } from './presentation';
   import type {
     PeopleFieldId,
     PersonRow,
@@ -43,10 +50,23 @@
     subject,
     store = browserStore(),
     personHref,
+    provider,
   }: SettingsPeopleScreenProps = $props();
 
+  // With a sign-in provider, adding, removing and passwords are its own.
+  const local = $derived(provider === undefined);
+
   const FIELDS: ListField[] = [
-    { id: 'person', label: t('settingsPeople.username'), required: true },
+    {
+      id: 'person',
+      // A getter, so the label follows the provider prop rather than its first value.
+      get label() {
+        return provider === undefined
+          ? t('settingsPeople.username')
+          : t('settingsPeople.provider.username');
+      },
+      required: true,
+    },
     { id: 'name', label: t('settingsPeople.name') },
     { id: 'role', label: t('settingsPeople.role') },
     { id: 'added', label: t('settingsPeople.added') },
@@ -59,6 +79,7 @@
   let password = $state('');
 
   let search = $state('');
+  let toolbarRegion = $state<HTMLDivElement>();
 
   const everyone = $derived(personRowsOf(people.items, subject));
 
@@ -66,7 +87,14 @@
     everyone.filter((row) => matches(search, row.username, row.displayName)),
   );
 
-  const listing = new ListingState<PersonRow>({
+  const sortValues = {
+    person: (row: PersonRow) => row.username,
+    name: (row: PersonRow) => row.displayName,
+    role: (row: PersonRow) => t(roleLabelKey(row.role)),
+    added: (row: PersonRow) => Date.parse(row.createdAt),
+  };
+
+  const listing: ListingState<PersonRow> = new ListingState<PersonRow>({
     id: 'settings-people',
     fields: FIELDS,
     views: viewModes(['table', 'rows']),
@@ -76,6 +104,12 @@
       write: (key, value) => store.write(key, value),
     },
     rows: () => rows,
+    compare: (a, b) => {
+      const sort = listing.sort;
+      if (!sort || !Object.hasOwn(sortValues, sort.field)) return 0;
+      const value = sortValues[sort.field as keyof typeof sortValues];
+      return compareValues(value(a), value(b), sort.order);
+    },
   });
 
   const shows = (field: PeopleFieldId): boolean =>
@@ -121,9 +155,9 @@
   };
 </script>
 
-{#snippet addButton()}
+{#snippet addButton(size: 'sm' | 'md')}
   <Button
-    size="md"
+    {size}
     onclick={() => {
       adding = true;
     }}
@@ -133,21 +167,25 @@
   </Button>
 {/snippet}
 
+{#snippet emptyAddButton()}
+  {@render addButton('md')}
+{/snippet}
+
 <div class="flex flex-col gap-4">
   {#if refused !== undefined}
     <FaultAlert fault={refused} />
   {/if}
 
   <!-- The listing sits on a surface of its own. -->
-  <Card>
+  <Card data-settings-panel>
     <CardHeader>
       <CardTitle>
         <h2 class="contents">{t('settingsPeople.title')}</h2>
       </CardTitle>
 
-      {#if !isEmpty && unread === undefined}
+      {#if local && !isEmpty && unread === undefined}
         <CardAction>
-          {@render addButton()}
+          {@render addButton('sm')}
         </CardAction>
       {/if}
     </CardHeader>
@@ -162,21 +200,30 @@
           headingLevel="h3"
           description={unread.detail}
         />
+      {:else if isEmpty && provider !== undefined}
+        <EmptyState
+          icon={UsersIcon}
+          heading={t('settingsPeople.provider.empty.heading')}
+          headingLevel="h3"
+          description={t('settingsPeople.provider.empty.note', { provider })}
+        />
       {:else if isEmpty}
         <EmptyState
           icon={UsersIcon}
           heading={t('settingsPeople.empty.heading')}
           headingLevel="h3"
           description={t('settingsPeople.empty.note')}
-          action={addButton}
+          action={emptyAddButton}
         />
       {:else}
-        <ListingToolbar
-          fields={FIELDS}
-          fieldState={listing.fields}
-          view={listing.view}
-          search={searchBox}
-        />
+        <div bind:this={toolbarRegion}>
+          <ListingToolbar
+            fields={FIELDS}
+            fieldState={listing.fields}
+            view={listing.view}
+            search={searchBox}
+          />
+        </div>
 
         {#if rows.length === 0}
           <ListingNoMatch
@@ -187,23 +234,31 @@
             clearLabel={t('primitives.listing.clearSearch')}
             onClear={() => {
               search = '';
+              listing.setPage(0);
+              toolbarRegion?.querySelector('input')?.focus();
             }}
           />
         {:else}
           <PeopleListing
+            {listing}
             rows={listing.page}
             roles={people.roles}
             view={listing.view.value}
             busy={people.writing}
             {shows}
             onRoleChange={changeRole}
-            onPassword={(row: PersonRow) => {
-              resetting = row;
-            }}
-            onRemove={(row: PersonRow) => {
-              removing = row;
-            }}
+            onPassword={local
+              ? (row: PersonRow) => {
+                  resetting = row;
+                }
+              : undefined}
+            onRemove={local
+              ? (row: PersonRow) => {
+                  removing = row;
+                }
+              : undefined}
             {personHref}
+            {provider}
           />
 
           {#if listing.pager}

@@ -36,6 +36,8 @@ const (
 	sortByState   = "state"
 	sortBySeen    = "last_seen"
 	sortByID      = "id"
+	// sortByCamera puts the printers with a camera the caller may see first.
+	sortByCamera = "camera"
 )
 
 // The issue severities a listing may be narrowed to, the device-issue
@@ -149,7 +151,7 @@ func newDeviceFilter(query httpapi.DeviceQuery, catalogue profile.Catalogue) (de
 	}
 
 	if err = oneOf("query.sort", filter.sort,
-		sortByUrgency, sortByName, sortByModel, sortByState, sortBySeen, sortByID); err != nil {
+		sortByUrgency, sortByName, sortByModel, sortByState, sortBySeen, sortByID, sortByCamera); err != nil {
 		return deviceFilter{}, err
 	}
 
@@ -236,6 +238,21 @@ type deviceFacts struct {
 	// connected is what the row's connected field says. A listing ranks on it
 	// because the last state a departed machine reported is not its state now.
 	connected bool
+}
+
+// offlineState is the state a listing files a machine under while it is not
+// connected. A printer card already reads that way.
+const offlineState = "OFFLINE"
+
+// listedState is the state the state filter, its counts and the state order
+// read. A machine that is not connected is offline, whatever it reported last.
+// The row still carries that last report, because the departure record keeps it.
+func (f deviceFacts) listedState() string {
+	if !f.connected {
+		return offlineState
+	}
+
+	return f.state
 }
 
 // filterFacts reads the values a listing filters and orders by.
@@ -332,6 +349,9 @@ type candidate struct {
 	facts  deviceFacts
 	issues []httpapi.DeviceIssue
 	link   httpapi.DeviceLink
+	// camera is whether the caller may see a camera bound to this printer. It
+	// is read for the camera order alone and is false under every other one.
+	camera bool
 }
 
 // The tiers of the urgency order, worst first. rankSilent is where a machine
@@ -389,7 +409,7 @@ func (f deviceFilter) admitsSeverity(issues []httpapi.DeviceIssue, withIssues bo
 //
 // The sort is stable and two machines equal on the sorted field are ordered by
 // id, ascending in either direction, so a page boundary never moves between
-// two requests.
+// two requests. The camera order puts the name before the id.
 func (f deviceFilter) orderDevices(items []candidate) {
 	descending := f.order == orderDescending
 
@@ -407,6 +427,13 @@ func (f deviceFilter) orderDevices(items []candidate) {
 			return false
 		}
 
+		// Inside each camera group the printers read by name, ascending in
+		// either direction. desc asks for the printers without a camera first,
+		// and a person still reads each group from A to Z.
+		if f.sort == sortByCamera && items[a].facts.name != items[b].facts.name {
+			return foldedLess(items[a].facts.name, items[b].facts.name)
+		}
+
 		return items[a].row.ID < items[b].row.ID
 	})
 }
@@ -421,9 +448,11 @@ func (f deviceFilter) less(a, b candidate) bool {
 	case sortByModel:
 		return foldedLess(a.facts.model, b.facts.model)
 	case sortByState:
-		return foldedLess(a.facts.state, b.facts.state)
+		return foldedLess(a.facts.listedState(), b.facts.listedState())
 	case sortBySeen:
 		return a.facts.lastSeen.Before(b.facts.lastSeen)
+	case sortByCamera:
+		return a.camera && !b.camera
 	default:
 		return a.row.ID < b.row.ID
 	}

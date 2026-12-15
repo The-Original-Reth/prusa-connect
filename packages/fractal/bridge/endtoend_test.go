@@ -16,12 +16,12 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/fractal/shadow"
 )
 
-// The tree of these tests: the node "hq" above, and the node "workshop" under
-// it with the printers.
+// The tree of these tests: the node "hq" above, and under it the node of the
+// one printer, which is named by the printer's identifier.
 const (
 	abovePath fractal.NodePath = "hq"
-	siteID    fractal.NodeID   = "workshop"
-	sitePath  fractal.NodePath = "hq/workshop"
+	siteID    fractal.NodeID   = printerOne
+	sitePath  fractal.NodePath = "hq/" + printerOne
 )
 
 // wait is the longest a test waits for a message to arrive, and poll is how
@@ -33,7 +33,8 @@ const (
 )
 
 // tree is two Fractal nodes on the in-memory transport. The node above has a
-// shadow of every interface under it. The node below has the bridge.
+// shadow of every interface under it. The node below is the node of the
+// printer, which the bridge registers on.
 type tree struct {
 	above  *fractalnode.Node
 	below  *fractalnode.Node
@@ -92,9 +93,9 @@ func stand(t *testing.T, devices ...deviceapi.Device) *tree {
 
 	made, err := bridge.New(bridge.Config{
 		Fleet:     fleet,
-		Node:      engineRegistrar{node: below},
+		Nodes:     engineRegistrar{node: below},
 		Mapping:   mapping(t),
-		Principal: func() string { return "node:hq" },
+		Principal: func(fractal.NodePath) string { return "node:hq" },
 		Now:       fixed(at()),
 	})
 	if err != nil {
@@ -148,11 +149,18 @@ func (c oneChild) Children() iter.Seq[fractal.NodeID] {
 	return func(yield func(fractal.NodeID) bool) { yield(c.id) }
 }
 
-// engineRegistrar adapts a Fractal node to bridge.Registrar, as the registrar
-// type of the main package does.
+// engineRegistrar is the node of the one printer of these tests. It adapts a
+// Fractal node to bridge.Registrar, as the registrar type of the main package
+// does, and it is the node of whichever printer the bridge asks for.
 type engineRegistrar struct {
 	node *fractalnode.Node
 }
+
+func (r engineRegistrar) Node(context.Context, string) (bridge.Registrar, error) { return r, nil }
+
+func (engineRegistrar) Leave(string) {}
+
+func (engineRegistrar) Admitted(string) bool { return true }
 
 func (r engineRegistrar) Register(inst fractalnode.Instance) (bridge.Reporter, error) {
 	handle, err := r.node.Register(inst)
@@ -195,7 +203,7 @@ func TestAPrinterReachesTheServerAbove(t *testing.T) {
 	key := shadow.Key{
 		Node:      sitePath,
 		Interface: "FDMPrinterHead1",
-		Instance:  fractal.InstanceID(printerOne + "_1"),
+		Instance:  instanceOne,
 	}
 
 	snapshot := held(t, built.shadow, key, func(s shadow.Snapshot) bool {
@@ -218,7 +226,7 @@ func TestAPrinterReachesTheServerAbove(t *testing.T) {
 			snapshot.UpdatedAt, fractal.TimestampOf(at()))
 	}
 
-	state := shadow.Key{Node: sitePath, Interface: "Printer1", Instance: fractal.InstanceID(printerOne)}
+	state := shadow.Key{Node: sitePath, Interface: "Printer1", Instance: instanceOne}
 
 	printing := held(t, built.shadow, state, func(s shadow.Snapshot) bool {
 		return string(s.Props["state"]) == `"PRINTING"`
@@ -237,7 +245,7 @@ func TestAChangedReadingTravelsOnItsOwn(t *testing.T) {
 	built := stand(t, printer(printerOne, telemetry()))
 	built.bridge.Flush(t.Context())
 
-	key := shadow.Key{Node: sitePath, Interface: "Printer1", Instance: fractal.InstanceID(printerOne)}
+	key := shadow.Key{Node: sitePath, Interface: "Printer1", Instance: instanceOne}
 	held(t, built.shadow, key, func(s shadow.Snapshot) bool { return s.Status == shadow.StatusOK })
 
 	built.bridge.Sample(t.Context(), printerOne, "/speed", json.RawMessage(`80`), at().Add(time.Second))
@@ -264,7 +272,7 @@ func TestAMethodFromAboveBecomesOneCommand(t *testing.T) {
 	answer, err := built.above.Call(t.Context(), fractalnode.CallRequest{
 		Target:    sitePath,
 		Interface: "Printer1",
-		Instance:  fractal.InstanceID(printerOne),
+		Instance:  instanceOne,
 		Method:    "PauseJob",
 		Expires:   fractal.TimestampOf(time.Now().Add(wait)),
 	})
@@ -299,7 +307,7 @@ func TestARefusedMethodComesBackAsADeliberateRefusal(t *testing.T) {
 	answer, err := built.above.Call(t.Context(), fractalnode.CallRequest{
 		Target:    sitePath,
 		Interface: "Printer1",
-		Instance:  fractal.InstanceID(printerOne),
+		Instance:  instanceOne,
 		Method:    "CancelJob",
 		Expires:   fractal.TimestampOf(time.Now().Add(wait)),
 	})
@@ -324,7 +332,7 @@ func TestAMethodWithBadParametersNeverReachesTheDevice(t *testing.T) {
 	answer, err := built.above.Call(t.Context(), fractalnode.CallRequest{
 		Target:    sitePath,
 		Interface: "FDMPrinter1",
-		Instance:  fractal.InstanceID(printerOne),
+		Instance:  instanceOne,
 		Method:    "Home",
 		Params:    raws(`"X"`, `true`, `true`),
 		Expires:   fractal.TimestampOf(time.Now().Add(wait)),
@@ -354,7 +362,7 @@ func TestAChangeToAReadOnlyPropertyIsRefusedBeforeTheHostIsAsked(t *testing.T) {
 	if err := built.above.Desire(t.Context(), fractalnode.DesireRequest{
 		Target:    sitePath,
 		Interface: "Printer1",
-		Instance:  fractal.InstanceID(printerOne),
+		Instance:  instanceOne,
 		Props:     fractal.Props{"state": json.RawMessage(`"READY"`)},
 	}); err != nil {
 		t.Fatalf("send the desired-properties request: %v", err)
@@ -383,7 +391,7 @@ func TestAChangeFromAboveBecomesOneCommand(t *testing.T) {
 	if err := built.above.Desire(t.Context(), fractalnode.DesireRequest{
 		Target:    sitePath,
 		Interface: "FDMPrinterHead1",
-		Instance:  fractal.InstanceID(printerOne + "_1"),
+		Instance:  instanceOne,
 		Props:     fractal.Props{"targetNozzle": json.RawMessage(`215`)},
 	}); err != nil {
 		t.Fatalf("send the desired-properties request: %v", err)

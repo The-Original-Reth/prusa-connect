@@ -20,9 +20,6 @@ const (
 	DefaultLanguage = "en"
 	// DefaultTheme lets the operating system decide between light and dark.
 	DefaultTheme = ThemeSystem
-	// DefaultSkin is the skin the component library's theme declares without
-	// an attribute.
-	DefaultSkin = "prusa"
 	// MaxTitleBytes bounds core.frontend.title. It is served unauthenticated
 	// and written into a browser tab.
 	MaxTitleBytes = 64
@@ -41,20 +38,25 @@ const (
 	ThemeDark   = "dark"
 )
 
-// languages is the catalogue set the app ships, and skins is the set of brand
-// files beside its theme. Both are copied here because the binary carries
-// neither set of files, and the core must not serve a value the page has no
-// catalogue for.
+// The two values core.frontend.content_security_policy takes. Enforce makes
+// the browser refuse what the policy does not allow. ReportOnly lets it load
+// the resource and report the violation in the browser's console.
+const (
+	CSPEnforce    = "enforce"
+	CSPReportOnly = "report-only"
+)
+
+// languages is the catalogue set the app ships. It is copied here because the
+// binary carries no catalogue, and the core must not serve a value the page has
+// no catalogue for.
 //
-// TestTheLanguagesAreTheCataloguesTheAppShips and
-// TestTheSkinsAreTheFilesTheLibraryShips compare each list with the tree it
+// TestTheLanguagesAreTheCataloguesTheAppShips compares the list with the tree it
 // was copied from.
 //
 //nolint:gochecknoglobals // two closed sets read at validation time, never written.
 var (
 	languages = []string{"en", "cs", "de", "es", "fr", "it", "pl"}
 	themes    = []string{ThemeSystem, ThemeLight, ThemeDark}
-	skins     = []string{DefaultSkin, "slicer", "prusapro"}
 )
 
 // Frontend is the web app served at the origin root, and how it looks before
@@ -62,8 +64,8 @@ var (
 //
 // Every key here reaches the browser through GET /api/v1/ui, which takes no
 // credential, because the page reads it before its first paint. There is
-// nothing private in it: a name, a language, a palette, a brand file and the
-// address every printer is already told to dial.
+// nothing private in it: a name, a language, a palette and the address every
+// printer is already told to dial.
 //
 // Enabled is a pointer so that an operator who wrote `enabled: false` is told
 // apart from one who wrote no block. The default is on: a server nobody
@@ -81,10 +83,6 @@ type Frontend struct {
 	DefaultLanguage string `yaml:"default_language"`
 	// Theme is system, light or dark.
 	Theme string `yaml:"theme"`
-	// Skin is the skin the component library draws in, written onto the root
-	// element as data-skin. "prusa" is the theme's own values and carries no
-	// attribute.
-	Skin string `yaml:"skin"`
 	// PrinterAddress is the origin a printer dials, as the add-printer page
 	// writes it into prusa_printer_settings.ini. Empty means the address the
 	// page was opened on. It is set when printers reach this server by another
@@ -99,15 +97,24 @@ type Frontend struct {
 	// SupportURL is where the footer's Support link points. Empty keeps the
 	// assistant on the beta portal.
 	SupportURL string `yaml:"support_url"`
+	// ContentSecurityPolicy is enforce or report-only. It decides which header
+	// carries the policy of the app's page. The browser reads it from the page's
+	// response and not from GET /api/v1/ui.
+	ContentSecurityPolicy string `yaml:"content_security_policy"`
 }
 
 // On reports whether the app is served. An absent key is on.
 func (f Frontend) On() bool { return f.Enabled == nil || *f.Enabled }
 
 // validate reports the first key the app will not be served on. Each value
-// here is handed to a browser, so a value the page has no file or catalogue
+// here is handed to a browser, so a value the page has no palette or catalogue
 // for is refused at startup.
 func (f Frontend) validate() error {
+	if f.ContentSecurityPolicy != CSPEnforce && f.ContentSecurityPolicy != CSPReportOnly {
+		return fmt.Errorf("%w: core.frontend.content_security_policy is %q, expected %q or %q",
+			ErrInvalid, f.ContentSecurityPolicy, CSPEnforce, CSPReportOnly)
+	}
+
 	if strings.TrimSpace(f.Title) == "" {
 		return fmt.Errorf("%w: core.frontend.title is empty", ErrInvalid)
 	}
@@ -127,12 +134,7 @@ func (f Frontend) validate() error {
 			ErrInvalid, f.Theme, themes)
 	}
 
-	if !slices.Contains(skins, f.Skin) {
-		return fmt.Errorf("%w: core.frontend.skin is %q, expected one of %v",
-			ErrInvalid, f.Skin, skins)
-	}
-
-	if err := validPrinterAddress(f.PrinterAddress); err != nil {
+	if err := ValidPrinterAddress(f.PrinterAddress); err != nil {
 		return err
 	}
 
@@ -156,12 +158,12 @@ func validSupportURL(address string) error {
 	return nil
 }
 
-// validPrinterAddress refuses an address the printer could not dial: one that
+// ValidPrinterAddress refuses an address the printer could not dial: one that
 // is not a bare http or https origin, a loopback or unspecified address that on
 // the printer names the printer itself, and one whose hostname the firmware
 // would cut short. Only names ending in prusa3d.com are shortened by the
 // firmware and may be longer, so those are left to it.
-func validPrinterAddress(address string) error {
+func ValidPrinterAddress(address string) error {
 	if address == "" {
 		return nil
 	}
@@ -181,9 +183,16 @@ func validPrinterAddress(address string) error {
 			ErrInvalid, host)
 	}
 
-	if !strings.HasSuffix(host, "prusa3d.com") && len(host) > MaxPrinterHostBytes {
+	if !validPort(parsed.Port()) {
+		return fmt.Errorf("%w: core.frontend.printer_address port %q is not a number from 1 to 65535",
+			ErrInvalid, parsed.Port())
+	}
+
+	// The printer stores the host as written, so an IPv6 literal counts with its brackets.
+	stored := strings.TrimSuffix(parsed.Host, ":"+parsed.Port())
+	if !strings.HasSuffix(host, "prusa3d.com") && len(stored) > MaxPrinterHostBytes {
 		return fmt.Errorf("%w: core.frontend.printer_address host %q is %d bytes, a printer keeps %d",
-			ErrInvalid, host, len(host), MaxPrinterHostBytes)
+			ErrInvalid, stored, len(stored), MaxPrinterHostBytes)
 	}
 
 	return nil

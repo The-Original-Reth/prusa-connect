@@ -61,8 +61,14 @@ type moduleGrant struct {
 type moduleGrantPlan struct {
 	write []moduleGrant
 	// apart is each action the organization cannot confer on a module's own
-	// principal. A module holds the viewer role on the organization and no role
-	// above it, so an operator writes anything above that on each printer.
+	// principal. A module holds viewer on the organization and no role above
+	// it. Operator on a printer is written per printer through the grant
+	// routes. An action only manager or owner carries is not grantable to a
+	// module (ADR-20261201-qc4).
+	//
+	// operate is left out for a module that offers a camera type. The camera's
+	// type is what authorizes it, so nothing was withheld and there is no grant
+	// for an operator to write (ADR-20261106-km2 rule 7).
 	apart []authz.Action
 	// unplanned is each permission this cannot turn into a grant at all: a name
 	// the authorization graph does not hold, and an action no role reaches.
@@ -93,7 +99,9 @@ type unplannedPermission struct {
 // The error it returns is not a permission at all. It is this server unable to
 // name its own organization or its own instance in the graph, which is a broken
 // deployment rather than a manifest.
-func planModuleGrants(instance ref.Ref, permissions []string) (moduleGrantPlan, error) {
+func planModuleGrants(
+	instance ref.Ref, permissions []string, offersCameraTypes bool,
+) (moduleGrantPlan, error) {
 	principal, err := authz.ParseSubject(sinkPrincipal(instance))
 	if err != nil {
 		return moduleGrantPlan{}, fmt.Errorf(
@@ -139,6 +147,15 @@ func planModuleGrants(instance ref.Ref, permissions []string) (moduleGrantPlan, 
 			if tuple, onStorage := storageGrant(action, relation, principal); onStorage {
 				plan.add(tuple, action)
 
+				continue
+			}
+
+			// A module that offers a camera type is obliged to name operate
+			// (ADR-20261106-km2 rule 1), and the host lets the frames it sends
+			// as itself reach a camera of that type with no grant at all
+			// (rule 7). Reporting it as withheld sent an operator looking for a
+			// grant to write by hand, which that record rejected outright.
+			if offersCameraTypes && action == authz.ActionOperate {
 				continue
 			}
 
@@ -231,15 +248,17 @@ func grantWorkFor(
 	// An approved install records what the module may do as itself, and a
 	// permission recorded with no grant behind it still bounds what the module
 	// asks. checks lets it ask about an action it does not take,
-	// check_absent_people lets it ask about any person, and list_people lets it
-	// list them. All of them are administering the organization, so all need
-	// the same standing a grant needs, even when no tuple is planned.
+	// check_absent_people lets it ask about any person, list_people lets it
+	// list them, and a public route lets anybody reach it. allowed_origins lets
+	// a page of another site call the API in the name of whoever opens it. All
+	// of them are administering the organization, so all need the same standing
+	// a grant needs, even when no tuple is planned.
 	ceiling := install.request.approve &&
 		(len(asking.Permissions) > 0 || len(asking.Checks) > 0 || asking.CheckAbsentPeople || asking.ListPeople ||
-			len(asking.Calls) > 0)
+			len(asking.Calls) > 0 || len(asking.Routes.Public) > 0 || len(asking.AllowedOrigins) > 0)
 
 	if install.request.approve {
-		plan, err := planModuleGrants(instance, asking.Permissions)
+		plan, err := planModuleGrants(instance, asking.Permissions, len(asking.CameraTypes) > 0)
 		if err != nil {
 			return moduleGrantWork{}, err
 		}
@@ -251,7 +270,9 @@ func grantWorkFor(
 		work.plan = plan
 	}
 
-	before, err := planModuleGrants(instance, declaredPermissions(declared))
+	// The camera types are not worked out for the plan already declared. Only
+	// without reads it, and that reads the grants and never the apart list.
+	before, err := planModuleGrants(instance, declaredPermissions(declared), false)
 	if err != nil {
 		return moduleGrantWork{}, err
 	}

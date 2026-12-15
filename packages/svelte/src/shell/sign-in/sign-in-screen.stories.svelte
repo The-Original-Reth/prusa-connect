@@ -53,3 +53,12 @@
     onSignIn: () => undefined,
   }}
 />
+
+<Story
+  name="Session Dropped Over Http"
+  args={{
+    host: 'printer.local',
+    failure: 'cookie',
+    onSignIn: () => undefined,
+  }}
+/>

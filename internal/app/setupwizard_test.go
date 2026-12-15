@@ -16,6 +16,8 @@ import (
 
 	"github.com/prusa3d/prusa-connect/internal/app/config"
 	"github.com/prusa3d/prusa-connect/internal/app/resource"
+	"github.com/prusa3d/prusa-connect/internal/authz"
+	"github.com/prusa3d/prusa-connect/internal/kernel/ref"
 	"github.com/prusa3d/prusa-connect/internal/platform/auth/oidc"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpapi"
 )
@@ -562,4 +564,305 @@ func TestThePortIsLockedWhenTheServerWasStartedWithAddr(t *testing.T) {
 			require.Equal(t, ":8090", key.Value)
 		}
 	}
+}
+
+// mqttSinkViewer is the one grant the wizard may write for the sink it
+// declares: the organization's viewer, the same tuple the grant route writes.
+func mqttSinkViewer(t *testing.T) authz.Tuple {
+	t.Helper()
+
+	org, err := authz.NewObject(authz.TypeOrg, bootstrapOrg)
+	require.NoError(t, err)
+
+	sink, err := authz.ParseSubject("sink:mqtt")
+	require.NoError(t, err)
+
+	tuple, err := authz.NewTuple(org, authz.RelViewer, sink)
+	require.NoError(t, err)
+
+	return tuple
+}
+
+// sinkGrants is every grant on the organization that names the MQTT sink.
+func sinkGrants(t *testing.T, install firstRunSetup) []authz.Tuple {
+	t.Helper()
+
+	who, err := authz.ParseSubject(install.first.principal)
+	require.NoError(t, err)
+
+	want := mqttSinkViewer(t)
+
+	grants, err := install.graph.Grants(t.Context(), who, want.Object())
+	require.NoError(t, err)
+
+	return slices.DeleteFunc(grants, func(grant authz.Tuple) bool { return grant.Subject() != want.Subject() })
+}
+
+// confirmAndRestart answers the wizard with the decision and starts the next
+// process over what it left, as the first start after the page does.
+func confirmAndRestart(t *testing.T, dir string, decision httpapi.SetupDecision) firstRunSetup {
+	t.Helper()
+
+	install, _ := wizardInstall(t, dir)
+
+	_, err := install.first.Record(t.Context(), decision)
+	require.NoError(t, err)
+
+	restarted, _ := wizardInstall(t, dir)
+
+	pending, err := readPendingFirstRun(restarted.first.configPath)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.NoError(t, restarted.first.applyPending(t.Context(), pending))
+
+	return restarted
+}
+
+// TestTheWizardGrantsItsSinkTheFleetOnlyWhenThePersonSaidYes: a sink holds
+// nothing until it is granted, so a sink the wizard declared would connect and
+// send that the server is online and nothing else. The wizard writes the one
+// organization viewer grant when the person allowed it, and nothing when not.
+func TestTheWizardGrantsItsSinkTheFleetOnlyWhenThePersonSaidYes(t *testing.T) {
+	t.Parallel()
+
+	for name, readPrinters := range map[string]bool{"yes": true, "no": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			decision := wizardDecision(dir)
+			decision.MQTT.ReadPrinters = readPrinters
+
+			restarted := confirmAndRestart(t, dir, decision)
+
+			if readPrinters {
+				require.Equal(t, []authz.Tuple{mqttSinkViewer(t)}, sinkGrants(t, restarted),
+					"the person allowed it and the sink was not granted the printers")
+				require.Contains(t, restarted.log.String(), "may read every printer",
+					"a grant that is written is said in the log, so an operator can see why")
+				require.Contains(t, restarted.log.String(), "org:local#viewer@sink:mqtt")
+
+				return
+			}
+
+			require.Empty(t, sinkGrants(t, restarted), "the person did not allow it and the sink was granted")
+			require.NotContains(t, restarted.log.String(), "holds no grant",
+				"the person did not ask for the printers, so there is nothing to warn about")
+		})
+	}
+}
+
+// TestASinkThatWasAlreadyDeclaredIsGrantedNothingByTheWizard: the grant belongs
+// to the run that declared the sink. A sink an administrator already declared,
+// and may have chosen not to grant, is left as it is.
+func TestASinkThatWasAlreadyDeclaredIsGrantedNothingByTheWizard(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	install, _ := wizardInstall(t, dir)
+
+	decision := wizardDecision(dir)
+	decision.MQTT.ReadPrinters = true
+
+	_, err := install.first.Record(t.Context(), decision)
+	require.NoError(t, err)
+
+	restarted, _ := wizardInstall(t, dir)
+
+	sink, err := ref.New(ref.KindSink, mqttSinkName)
+	require.NoError(t, err)
+
+	other := httpapi.ResourceSpec{
+		Type: mqttSinkType, Enabled: true, Config: httpapi.ResourceConfig(`{"url":"tcp://other:1883"}`),
+	}
+
+	_, err = restarted.store.Apply(t.Context(), restarted.first.principal, sink, other,
+		httpapi.Precondition{MustNotExist: true})
+	require.NoError(t, err)
+
+	pending, err := readPendingFirstRun(restarted.first.configPath)
+	require.NoError(t, err)
+	require.NoError(t, restarted.first.applyPending(t.Context(), pending))
+
+	require.Empty(t, sinkGrants(t, restarted))
+	require.Contains(t, restarted.log.String(), "holds no grant",
+		"the person allowed it, so a sink left without a grant is said in the log")
+	require.Contains(t, restarted.log.String(), "POST /api/v1/grants/org/local")
+}
+
+// TestASinkTheFirstRunGrantedIsNotWarnedAboutOnTheRetry: the start goes round
+// twice when a step after the sink fails. The rollback keeps the sink and its
+// grant, the person ticks the box again, and the log must not say the sink
+// holds no grant when it does.
+func TestASinkTheFirstRunGrantedIsNotWarnedAboutOnTheRetry(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	install, _ := wizardInstall(t, dir)
+
+	decision := wizardDecision(dir)
+	decision.MQTT.ReadPrinters = true
+
+	_, err := install.first.Record(t.Context(), decision)
+	require.NoError(t, err)
+
+	first, _ := wizardInstall(t, dir)
+	first.first.importFirst = func(context.Context, string, string) error { return errors.New("the import failed") }
+
+	pending, err := readPendingFirstRun(first.first.configPath)
+	require.NoError(t, err)
+	require.Error(t, first.first.applyPending(t.Context(), pending))
+	require.Len(t, sinkGrants(t, first), 1, "the first run wrote the grant")
+
+	retry, _ := wizardInstall(t, dir)
+	require.NoError(t, retry.first.applyPending(t.Context(), pending))
+
+	require.Len(t, sinkGrants(t, retry), 1)
+	require.NotContains(t, retry.log.String(), "holds no grant",
+		"the sink holds the grant, so there is nothing to warn about")
+}
+
+// TestAChangedAnswerOnTheRetryTakesBackTheGrantTheFirstTryWrote: the first try
+// declares the sink and grants it, then a later step fails and the wizard asks
+// again. The person changes the answer, and the summary then says the sink reads
+// no printer, so it must not go on reading them.
+func TestAChangedAnswerOnTheRetryTakesBackTheGrantTheFirstTryWrote(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		change func(*httpapi.SetupDecision)
+		logged []string
+	}{
+		"the box is left clear": {change: func(d *httpapi.SetupDecision) { d.MQTT.ReadPrinters = false }},
+		"another broker and a clear box": {change: func(d *httpapi.SetupDecision) {
+			d.MQTT.URL = "tcp://second.local:1883"
+			d.MQTT.ReadPrinters = false
+		}},
+		"another broker and the box still ticked": {
+			change: func(d *httpapi.SetupDecision) {
+				d.MQTT.URL = "tcp://second.local:1883"
+				d.MQTT.ReadPrinters = true
+			},
+			logged: []string{"tcp://second.local:1883", "tcp://broker.local:1883"},
+		},
+		"MQTT is switched off": {change: func(d *httpapi.SetupDecision) { d.MQTT = nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			install, _ := wizardInstall(t, dir)
+
+			decision := wizardDecision(dir)
+			decision.MQTT.ReadPrinters = true
+
+			_, err := install.first.Record(t.Context(), decision)
+			require.NoError(t, err)
+
+			first, _ := wizardInstall(t, dir)
+			first.first.importFirst = func(context.Context, string, string) error { return errors.New("the import failed") }
+
+			pending, err := readPendingFirstRun(first.first.configPath)
+			require.NoError(t, err)
+			require.Error(t, first.first.applyPending(t.Context(), pending))
+			require.Len(t, sinkGrants(t, first), 1, "the first try wrote the grant")
+
+			rolledBack, err := RollbackFirstRun(first.first.configPath, errors.New("the import failed"))
+			require.NoError(t, err)
+			require.True(t, rolledBack)
+
+			again, _ := wizardInstall(t, dir)
+			second := wizardDecision(dir)
+			tc.change(&second)
+
+			_, err = again.first.Record(t.Context(), second)
+			require.NoError(t, err)
+
+			pending, err = readPendingFirstRun(again.first.configPath)
+			require.NoError(t, err)
+			require.NoError(t, again.first.applyPending(t.Context(), pending))
+
+			require.Empty(t, sinkGrants(t, again), "the person did not allow it this time")
+			require.Contains(t, again.log.String(), "no longer reads the printers")
+
+			for _, want := range tc.logged {
+				require.Contains(t, again.log.String(), want)
+			}
+		})
+	}
+}
+
+// keepingGraph is a graph that writes and lists grants and withdraws none.
+type keepingGraph struct{ grantWriter }
+
+func (keepingGraph) WithdrawGrant(context.Context, authz.Subject, authz.Tuple) error {
+	return errors.New("the graph is read only")
+}
+
+// TestAWithdrawalTheGraphRefusesNamesTheCallThatTakesTheGrantBack: the log is
+// what an operator copies from, so the call it names is the one the server
+// takes: the relation and the subject are in the query, and there is no body.
+func TestAWithdrawalTheGraphRefusesNamesTheCallThatTakesTheGrantBack(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	install, _ := wizardInstall(t, dir)
+
+	decision := wizardDecision(dir)
+	decision.MQTT.ReadPrinters = true
+
+	_, err := install.first.Record(t.Context(), decision)
+	require.NoError(t, err)
+
+	first, _ := wizardInstall(t, dir)
+	first.first.importFirst = func(context.Context, string, string) error { return errors.New("the import failed") }
+
+	pending, err := readPendingFirstRun(first.first.configPath)
+	require.NoError(t, err)
+	require.Error(t, first.first.applyPending(t.Context(), pending))
+
+	again, _ := wizardInstall(t, dir)
+	again.first.grants = keepingGraph{again.graph}
+
+	pending.MQTT.ReadPrinters = false
+	require.NoError(t, again.first.applyPending(t.Context(), pending))
+
+	require.Len(t, sinkGrants(t, again), 1, "the graph kept the grant")
+	require.Contains(t, again.log.String(), "DELETE /api/v1/grants/org/local?relation=viewer&subject=sink:mqtt")
+}
+
+// refusingGraph is a graph that refuses every grant.
+type refusingGraph struct{ grantWriter }
+
+func (refusingGraph) WriteGrant(context.Context, authz.Subject, authz.Tuple) (bool, error) {
+	return false, errors.New("the graph is read only")
+}
+
+// TestAGrantTheGraphRefusesDoesNotStopTheStart: like a broker that is down, a
+// grant that is not written leaves a server that works. The log says what the
+// sink lacks and the call that gives it, because a sink that sends nothing and
+// says nothing leaves the person no way to find out why.
+func TestAGrantTheGraphRefusesDoesNotStopTheStart(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	install, _ := wizardInstall(t, dir)
+
+	decision := wizardDecision(dir)
+	decision.MQTT.ReadPrinters = true
+
+	_, err := install.first.Record(t.Context(), decision)
+	require.NoError(t, err)
+
+	restarted, _ := wizardInstall(t, dir)
+	restarted.first.grants = refusingGraph{restarted.graph}
+
+	pending, err := readPendingFirstRun(restarted.first.configPath)
+	require.NoError(t, err)
+	require.NoError(t, restarted.first.applyPending(t.Context(), pending))
+	require.False(t, restarted.first.Pending(), "the start did not go on")
+
+	require.Contains(t, restarted.log.String(), "POST /api/v1/grants/org/local")
+	require.Contains(t, restarted.log.String(), `\"subject\":\"sink:mqtt\"`)
+	require.Empty(t, sinkGrants(t, restarted))
 }

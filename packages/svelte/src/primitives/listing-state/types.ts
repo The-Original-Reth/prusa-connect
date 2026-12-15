@@ -37,6 +37,11 @@ export interface ListingStore {
   write: (key: string, value: string) => void;
 }
 
+export interface Sort {
+  field: string;
+  order: 'asc' | 'desc';
+}
+
 export interface ListingStateOptions<Row> {
   /** Names the storage key, so two listings do not share a preference. */
   id: string;
@@ -49,6 +54,8 @@ export interface ListingStateOptions<Row> {
   views: ViewModeOption[];
   /** Where no setting names this listing. The reader's own choice outranks both. */
   initialView: string;
+  /** The order before a reader picks one. A stored choice outranks it. */
+  initialSort?: Sort | undefined;
   rows: () => readonly Row[];
   store: ListingStore;
   /** Applied before paging. Omit to page the rows as they arrive. */
@@ -58,6 +65,4 @@ export interface ListingStateOptions<Row> {
    * server cut it, and the listing neither orders nor slices them.
    */
   total?: () => number;
-  /** `hero` drops the pager, the facets and the sort. */
-  shape?: () => 'hero' | 'fleet';
 }

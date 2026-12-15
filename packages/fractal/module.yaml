@@ -91,6 +91,9 @@ options:
   - key: accept
     type: object
     summary: Lets other servers and printers join this server. A server that accepts nobody does not set it.
+  - key: printers
+    type: object
+    summary: Settings for the nodes of this server's own printers. Only a server that checks join tokens needs it.
   - key: tls
     type: object
     summary: The TLS certificate of this server and the authorities it trusts. Without it, nothing is encrypted.
@@ -137,8 +140,8 @@ options:
     summary: How long a command waits for a disconnected server before the module deletes the command.
   - key: stream_max_bytes
     type: int
-    default: "268435456"
-    summary: The most disk space, in bytes, for the waiting commands of one server. When it is full, a new command fails.
+    default: "33554432"
+    summary: Disk space, in bytes, set aside for the waiting commands of each node that joins. When it is full, a new command fails.
   - key: max_payload
     type: int
     default: "8388608"

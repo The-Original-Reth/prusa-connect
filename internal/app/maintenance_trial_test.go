@@ -15,6 +15,8 @@ type trialModules map[ref.Ref]httpapi.ResourceStatus
 
 func (m trialModules) Stop(ref.Ref) bool { return false }
 
+func (m trialModules) Restart(ref.Ref) bool { return false }
+
 func (m trialModules) Status(instance ref.Ref) (httpapi.ResourceStatus, bool) {
 	status, found := m[instance]
 
@@ -38,7 +40,7 @@ func TestTrialRequiresBundledAndPreviouslyServingExtensions(t *testing.T) {
 		queue:  {Serving: false},
 	}}
 	journal := upgrade.Journal{Extensions: []upgrade.StagedExtension{{
-		BundleExtension: upgrade.BundleExtension{Kind: "sink", Name: "offline"},
+		Kind: "sink", Name: "offline",
 	}}}
 	impacts := []upgrade.ModuleImpact{
 		{Module: spools.String(), Outcome: "ok"},

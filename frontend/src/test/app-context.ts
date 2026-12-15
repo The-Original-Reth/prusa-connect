@@ -14,6 +14,8 @@ import {
   DeviceModels,
   DeviceStates,
   DiscoveryVisibility,
+  AllowedOrigins,
+  PrinterAddressStore,
   TimeServerSwitch,
   Fleet,
   FleetListing,
@@ -36,6 +38,7 @@ import { bind } from 'fractal-client';
 import type { AppContext } from '../lib/screens';
 import { AppVersion } from '../lib/stores/app-version.svelte';
 import { FractalShares } from '../lib/stores/fractal-shares.svelte';
+import { FractalPrinters } from '../lib/stores/fractal-printers.svelte';
 import { FractalStores } from '../lib/stores/fractal-stores.svelte';
 import { Jobs } from '../lib/stores/jobs.svelte';
 import { LeftDatabases } from '../lib/stores/left-databases.svelte';
@@ -72,6 +75,8 @@ export const appContext = (
     nearby: new NearbyPrinters(client),
     discovery: new DiscoveryVisibility(client),
     timeServer: new TimeServerSwitch(client),
+    allowedOrigins: new AllowedOrigins(client),
+    printerAddress: new PrinterAddressStore(client),
     health: new ServerHealth(client),
     maintenance: new Maintenance(client, undefined, {
       upgrades: () => settings.upgrades,
@@ -101,6 +106,7 @@ export const appContext = (
     storage,
     fractalShares: new FractalShares(bind(client)),
     fractalStores: new FractalStores(bind(client)),
+    fractalPrinters: new FractalPrinters(bind(client), undefined, client),
     transfers,
     printerStorages: new PrinterStorages(client),
     running,

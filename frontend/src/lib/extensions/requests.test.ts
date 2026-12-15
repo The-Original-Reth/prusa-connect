@@ -139,6 +139,159 @@ describe('a call to another module', () => {
   });
 });
 
+describe('a public route', () => {
+  it('reads from its line, draws as one request and goes back as expect', () => {
+    const requests = requestsOfLines(
+      ['public POST /hooks/announce/', 'permission write_storage'],
+      undefined,
+    );
+
+    expect(requests.public_routes).toEqual(['POST /hooks/announce/']);
+    expect(listRequests(requests)).toContainEqual({
+      kind: 'public',
+      route: 'POST /hooks/announce/',
+    });
+    expect(
+      requestsOfOffer(offer({ public_routes: ['POST /hooks/announce/'] })),
+    ).toMatchObject({ public_routes: ['POST /hooks/announce/'] });
+    expect(
+      mergeRequests(requests, { public_routes: ['GET /a'] }).public_routes,
+    ).toEqual(['POST /hooks/announce/', 'GET /a']);
+  });
+});
+
+describe('a staged route', () => {
+  const upload = {
+    method: 'PUT',
+    path: '/connect/app/teams/{team}/files/raw',
+    max_mib: 1024,
+  };
+
+  it('reads from its line, draws as one request and goes back as expect', () => {
+    const requests = requestsOfLines(
+      [
+        'upload PUT /connect/app/teams/{team}/files/raw up to 1024 MiB',
+        'permission write_storage',
+      ],
+      undefined,
+    );
+
+    expect(requests.staged_routes).toEqual([upload]);
+    expect(listRequests(requests)).toContainEqual({
+      kind: 'staged',
+      method: 'PUT',
+      path: '/connect/app/teams/{team}/files/raw',
+      mib: 1024,
+    });
+    expect(requestsOfOffer(offer({ staged_routes: [upload] }))).toMatchObject({
+      staged_routes: [upload],
+    });
+    expect('staged_routes' in (requestsOfOffer(offer()) ?? {})).toBe(false);
+  });
+
+  it('holds each route once, with the larger limit, when two sets meet', () => {
+    expect(
+      mergeRequests(
+        { staged_routes: [upload] },
+        {
+          staged_routes: [
+            { ...upload, max_mib: 2048 },
+            { method: 'POST', path: '/a', max_mib: 8 },
+          ],
+        },
+      ).staged_routes,
+    ).toEqual([
+      { ...upload, max_mib: 2048 },
+      { method: 'POST', path: '/a', max_mib: 8 },
+    ]);
+  });
+});
+
+describe('a request header', () => {
+  const printing = {
+    name: 'Print-After-Upload',
+    reason: 'the slicer says whether to print the file (ADR-20261118-nnm)',
+  };
+
+  it('reads from its line with its reason, draws as one request and goes back as expect', () => {
+    const requests = requestsOfLines(
+      [
+        'header Print-After-Upload (the slicer says whether to print the file (ADR-20261118-nnm))',
+      ],
+      undefined,
+    );
+
+    expect(requests.request_headers).toEqual([printing]);
+    expect(listRequests(requests)).toEqual([
+      { kind: 'header', ...printing, required: false },
+    ]);
+    expect(
+      requestsOfOffer(offer({ request_headers: [printing] })),
+    ).toMatchObject({ request_headers: [printing] });
+    expect('request_headers' in (requestsOfOffer(offer()) ?? {})).toBe(false);
+  });
+
+  it('reads a required header from its line and keeps it required', () => {
+    const requests = requestsOfLines(
+      [
+        'header Print-After-Upload, required (the slicer says whether to print)',
+      ],
+      undefined,
+    );
+
+    expect(requests.request_headers).toEqual([
+      {
+        name: 'Print-After-Upload',
+        reason: 'the slicer says whether to print',
+        required: true,
+      },
+    ]);
+    expect(listRequests(requests)).toEqual([
+      {
+        kind: 'header',
+        name: 'Print-After-Upload',
+        reason: 'the slicer says whether to print',
+        required: true,
+      },
+    ]);
+  });
+
+  it('holds each header once, by name, when two sets meet', () => {
+    expect(
+      mergeRequests(
+        { request_headers: [printing] },
+        {
+          request_headers: [
+            { ...printing, reason: 'another' },
+            { name: 'Overwrite', reason: 'replaces a file' },
+          ],
+        },
+      ).request_headers,
+    ).toEqual([printing, { name: 'Overwrite', reason: 'replaces a file' }]);
+  });
+});
+
+describe('a site whose pages may call the server', () => {
+  it('reads from its line, is sent back as expect and draws as one request', () => {
+    const requests = requestsOfLines(
+      ['origin https://slicer.example', 'origin https://slicer.example'],
+      undefined,
+    );
+
+    expect(requests.allowed_origins).toEqual(['https://slicer.example']);
+    expect(listRequests(requests)).toContainEqual({
+      kind: 'origin',
+      origin: 'https://slicer.example',
+    });
+  });
+
+  it('is left out of the expect of a release that asks for none', () => {
+    expect(
+      requestsOfLines(['permission observe'], undefined),
+    ).not.toHaveProperty('allowed_origins');
+  });
+});
+
 describe('two sets of requests together', () => {
   it('hold everything either holds, once', () => {
     expect(
@@ -325,6 +478,10 @@ describe('every kind of ask', () => {
     check_absent_people: true,
     list_people: true,
     calls: ['com.github.aux.other'],
+    public_routes: ['POST /hooks/announce/'],
+    staged_routes: [{ method: 'PUT', path: '/files/{name}', max_mib: 1024 }],
+    request_headers: [{ name: 'Overwrite', reason: 'replaces a file' }],
+    allowed_origins: ['https://slicer.example'],
     records_mib: 16,
     memory_mib: 256,
     data: true,
@@ -350,6 +507,10 @@ describe('every kind of ask', () => {
       'permission check_absent_people',
       'permission list_people',
       'call com.github.aux.other',
+      'public POST /hooks/announce/',
+      'upload PUT /files/{name} up to 1024 MiB',
+      'header Overwrite (replaces a file)',
+      'origin https://slicer.example',
       'records 16 MiB',
       'memory 256 MiB',
       'data directory',

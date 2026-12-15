@@ -37,6 +37,8 @@ export type RegistrationChange =
       readonly code: string;
       readonly fingerprint: string;
       readonly serial?: string | undefined;
+      /** The id of the device this machine is already here as. */
+      readonly replaces?: string | undefined;
     })
   | (Described & {
       readonly kind: 'approved';
@@ -104,6 +106,7 @@ export const registrationChangeOf = (
         code,
         fingerprint: textIn(payload, 'fingerprint') ?? '',
         serial: textIn(payload, 'serial'),
+        replaces: textIn(payload, 'replaces'),
         ...describedBy(payload),
       };
     case APPROVED:

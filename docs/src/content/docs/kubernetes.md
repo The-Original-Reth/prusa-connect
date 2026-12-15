@@ -31,7 +31,7 @@ is the cluster around it.
 | `deploy/kubernetes/configmap.yaml` | ConfigMap | the tenant's `config.yaml` |
 | `deploy/kubernetes/deployment.yaml` | Deployment | one pod, its probes and its security context |
 | `deploy/kubernetes/service.yaml` | Service | ClusterIP on port 8080 |
-| `deploy/kubernetes/pvc.yaml` | two PersistentVolumeClaims | the authorization graph, and the storage root |
+| `deploy/kubernetes/pvc.yaml` | two PersistentVolumeClaims | the state (the authorization graph, the resource overlay and the installed extensions), and the storage root |
 | `deploy/kubernetes/kustomization.yaml` | Kustomization | the four above, so `apply -k` works |
 
 ## Volumes
@@ -39,7 +39,7 @@ is the cluster around it.
 | mount | from | why |
 |---|---|---|
 | `/etc/prusa-connect` | the ConfigMap, read-only | the file `-config` names |
-| `/config/config.d` | claim `prusa-connect-state` | the authorization graph and the resource overlay |
+| `/config/config.d` | claim `prusa-connect-state` | the authorization graph, the resource overlay, and the installed extensions with their data |
 | `/storage` | claim `prusa-connect-storage` | uploaded files |
 | `/tmp` | an `emptyDir` | scratch a read-only root filesystem otherwise denies |
 
@@ -47,8 +47,8 @@ is the cluster around it.
 the core stops at startup with `mkdir config/config.d: read-only file system`.
 
 Both claims are `ReadWriteOnce` and both are created by the default storage class. Name a
-`storageClassName` on a cluster that has no default, and raise the storage claim for a tenant that
-keeps a file library.
+`storageClassName` on a cluster that has no default. Raise the storage claim for a tenant that keeps
+a file library, and the state claim for a tenant that installs large service extensions.
 
 `fsGroup: 10001` is what makes the claims writable. A freshly provisioned volume arrives owned by
 root, and the pod runs as uid 10001 with an empty capability set, so nothing else would let it
@@ -177,8 +177,11 @@ build writes. Replace it with the published image at the release you deploy, on 
 on the init container:
 
 ```yaml
-image: ghcr.io/prusa3d/prusa-connect:0.2.0
+image: ghcr.io/prusa3d/prusa-connect:<version>
 ```
+
+Put a version from the [releases page](https://github.com/prusa3d/prusa-connect/releases) in place
+of `<version>`: the release's tag without its leading `v`.
 
 The image is published for `linux/amd64` and `linux/arm64`, so a node of either kind pulls it with
 no credential. `GET /api/v1/health` on the pod names the version.
@@ -189,8 +192,8 @@ A cluster that cannot reach `ghcr.io` takes an image you build, as
 and name it in the Deployment. `registry.example.com` stands for yours:
 
 ```bash
-docker tag prusa-connect:0.2.0 registry.example.com/prusa-connect:0.2.0
-docker push registry.example.com/prusa-connect:0.2.0
+docker tag prusa-connect:<version> registry.example.com/prusa-connect:<version>
+docker push registry.example.com/prusa-connect:<version>
 ```
 
 ## Troubleshooting
@@ -198,6 +201,7 @@ docker push registry.example.com/prusa-connect:0.2.0
 | Symptom | Cause |
 |---|---|
 | `mkdir config/config.d: read-only file system` | the state claim is not mounted, or `core.overlay` points outside it |
+| installing an extension fails with `read-only file system` | `core.modules` is unset or points outside the state claim, so the core writes the extension beside the ConfigMap's file |
 | the pod is `Running` and never `Ready` | a required instance is not serving. Read `blocked` in the readiness body |
 | a key set in the ConfigMap has no effect | the pod has not restarted since the edit |
 | the rollout hangs with two pods | the strategy is `RollingUpdate` and the claim is `ReadWriteOnce` |

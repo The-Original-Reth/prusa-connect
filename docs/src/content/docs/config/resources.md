@@ -27,8 +27,14 @@ it off, and the MQTT sink only when you switch it on:
   keeps everything, and no value keeps 48 hours.
 - **An MQTT sink** that sends each printer's state to a broker, `sink:mqtt`,
   of type `mqtt`, with the broker's address in `config.url`. The server runs
-  no broker of its own: it sends to one you run. See
-  [MQTT](../mqtt-overview.md).
+  no broker of its own: it sends to one you run. The wizard grants it
+  permission to read the printers only when you tick the box that says so.
+  See [MQTT](../mqtt-overview.md) and
+  [Give the sink permission to read the printers](../mqtt-overview.md#give-the-sink-permission-to-read-the-printers).
+
+The wizard writes these instances through the web app into
+`config/config.d/resources.json`. It does not change `config.yaml`, so the
+commented examples in that file stay commented.
 
 ```yaml
 resources:
@@ -110,6 +116,9 @@ One block per declared instance, keyed by kind and then by the name you choose. 
 | <a id="key-resources-kind-name-service-check-absent-people"></a>`resources.<kind>.<name>.service.check_absent_people` | true or false | - | no | Let this module ask about a person it is not serving, as a queue does after a restart. It gives no permission by itself. |
 | <a id="key-resources-kind-name-service-list-people"></a>`resources.<kind>.<name>.service.list_people` | true or false | - | no | Let this module list the people this server holds, with their names, as a planner does to assign work. It gives no permission by itself. |
 | <a id="key-resources-kind-name-service-calls"></a>`resources.<kind>.<name>.service.calls` | list of text | - | no | The namespaces of the other modules whose routes this module may call. A call in a person's name is held to that person's permissions. When absent, it may call none. |
+| <a id="key-resources-kind-name-service-public-routes"></a>`resources.<kind>.<name>.service.public_routes` | list of text | - | no | The routes anybody may call on this module without signing in, each a method and a path such as POST /hooks/announce/. When absent, there are none. |
+| <a id="key-resources-kind-name-service-staged-routes"></a>`resources.<kind>.<name>.service.staged_routes` | list of text | - | no | The routes whose request body the server writes into the module's data directory, each with a method, a path and the largest body in MiB, from 1 to 4096. |
+| <a id="key-resources-kind-name-service-request-headers"></a>`resources.<kind>.<name>.service.request_headers` | list of text | - | no | The extra request headers the server passes to this module's routes, such as Print-After-Upload. A credential header such as Cookie is refused. When absent, there are none. |
 | <a id="key-resources-kind-name-service-records-mib"></a>`resources.<kind>.<name>.service.records_mib` | number | - | no | The room this module's records may take, in MiB, from 1 to 1024. When absent, the module holds 8 MiB. Its files are in a storage and do not count. |
 | <a id="key-resources-kind-name-service-memory-mib"></a>`resources.<kind>.<name>.service.memory_mib` | number | - | no | The memory budget of this module's process, in MiB, from 16 to 8192. When absent, the module's recommendation applies, or 128 MiB when it makes none. |
 | <a id="key-resources-kind-name-service-on-over-memory"></a>`resources.<kind>.<name>.service.on_over_memory` | text | - | no | What the server does over the memory budget: stop kills the process and counts towards switching the module off, warn keeps it running. When absent, stop. |
@@ -130,7 +139,7 @@ One block per declared instance, keyed by kind and then by the name you choose. 
 | <a id="key-resources-kind-name-module-title"></a>`resources.<kind>.<name>.module.title` | text | - | no | The name a person reads, from the manifest of the module. Listings show the manifest name where it is empty. |
 | <a id="key-resources-kind-name-module-summary"></a>`resources.<kind>.<name>.module.summary` | text | - | no | The one-line description from the manifest of the module, shown in listings. |
 | <a id="key-resources-kind-name-module-author"></a>`resources.<kind>.<name>.module.author` | text | - | no | The publisher of the module, shown in listings. |
-| <a id="key-resources-kind-name-module-requires"></a>`resources.<kind>.<name>.module.requires` | list of text | - | no | The manifest's require: a capability, a constraint on the core, or another module with a constraint on its releases. Each is checked before a start. |
+| <a id="key-resources-kind-name-module-requires"></a>`resources.<kind>.<name>.module.requires` | list of text | - | no | The manifest's require, each checked before a start: a capability, a core range, another module with a range, or a request header the manifest marks required. |
 | <a id="key-resources-kind-name-module-suggests"></a>`resources.<kind>.<name>.module.suggests` | list of text | - | no | The modules this module works better with, each with the reason, from the manifest's suggest. A suggestion installs nothing. |
 | <a id="key-resources-kind-name-module-conflicts"></a>`resources.<kind>.<name>.module.conflicts` | list of text | - | no | The releases of other modules this module refuses to run beside, from the manifest's conflict. |
 | <a id="key-resources-kind-name-module-constraint"></a>`resources.<kind>.<name>.module.constraint` | text | - | no | The constraint the operator asked for when they installed the module, which the lock's content hash covers. |
@@ -141,6 +150,8 @@ One block per declared instance, keyed by kind and then by the name you choose. 
 | <a id="key-resources-kind-name-module-file-types"></a>`resources.<kind>.<name>.module.file_types` | list of text | - | no | The file types the module reads for the server, from its manifest's file_analysis block. The server asks the module about such a file first. |
 | <a id="key-resources-kind-name-module-view-types"></a>`resources.<kind>.<name>.module.view_types` | list of text | - | no | The file types the module's file views draw for, and * for a view of every file. Two enabled modules never share one. |
 | <a id="key-resources-kind-name-module-camera-types"></a>`resources.<kind>.<name>.module.camera_types` | list of text | - | no | The camera types the module offers, from its manifest's camera_types. A camera added as <namespace>/<name> runs on the generic camera, and the module feeds it its pictures. |
+| <a id="key-resources-kind-name-module-driver-dialect"></a>`resources.<kind>.<name>.module.driver.dialect` | list of text | - | no | A driver module's dialect from its manifest: what an endpoint needs and the states its printers report, in connectorapi.Dialect's JSON. The server never asks the process for it. |
+| <a id="key-resources-kind-name-module-driver-baseline"></a>`resources.<kind>.<name>.module.driver.baseline` | list of text | - | no | What the module's driver can do for any printer, as connectorapi.Set spells it in JSON. |
 | <a id="key-resources-kind-name-module-options"></a>`resources.<kind>.<name>.module.options` | list of text | - | no | The settings the module declares, each with its type, its default and its description. A key in the config block replaces the default of that key alone. |
 | <a id="key-resources-kind-name-module-asked-permissions"></a>`resources.<kind>.<name>.module.asked.permissions` | list of text | - | no | The permissions the manifest asked for when the operator approved the install. An approved update leaves out each one the operator removed from the service block. |
 | <a id="key-resources-kind-name-module-asked-checks"></a>`resources.<kind>.<name>.module.asked.checks` | list of text | - | no | The actions the manifest asked to ask about when the operator approved the install. An approved update leaves out each one the operator removed from the service block. |
@@ -148,14 +159,19 @@ One block per declared instance, keyed by kind and then by the name you choose. 
 | <a id="key-resources-kind-name-module-asked-check-absent-people"></a>`resources.<kind>.<name>.module.asked.check_absent_people` | true or false | - | no | Whether the manifest asked to ask about absent people when the operator approved the install. An approved update keeps it off when the operator switched it off. |
 | <a id="key-resources-kind-name-module-asked-list-people"></a>`resources.<kind>.<name>.module.asked.list_people` | true or false | - | no | Whether the manifest asked to list the people when the operator approved the install. An approved update keeps it off when the operator switched it off. |
 | <a id="key-resources-kind-name-module-asked-calls"></a>`resources.<kind>.<name>.module.asked.calls` | list of text | - | no | The modules the manifest asked to call when the operator approved the install. An approved update leaves out each one the operator removed from the service block. |
+| <a id="key-resources-kind-name-module-asked-public-routes"></a>`resources.<kind>.<name>.module.asked.public_routes` | list of text | - | no | The routes the manifest asked to serve without a caller when the operator approved the install. An approved update leaves out each one the operator removed from the service block. |
+| <a id="key-resources-kind-name-module-asked-staged-routes"></a>`resources.<kind>.<name>.module.asked.staged_routes` | list of text | - | no | The staged routes the manifest asked for when the operator approved the install. An approved update leaves out each one the operator removed from the service block. |
+| <a id="key-resources-kind-name-module-asked-request-headers"></a>`resources.<kind>.<name>.module.asked.request_headers` | list of text | - | no | The request headers the manifest asked for when the operator approved the install. An approved update leaves out each one the operator removed from the service block. |
 | <a id="key-resources-kind-name-module-asked-records-mib"></a>`resources.<kind>.<name>.module.asked.records_mib` | number | - | no | The records room the manifest asked for when the operator approved the install. A service records_mib that differs from it is the operator's, and an approved update keeps it. |
 | <a id="key-resources-kind-name-module-asked-memory-mib"></a>`resources.<kind>.<name>.module.asked.memory_mib` | number | - | no | The memory budget the manifest recommended when the operator approved the install. It applies while service memory_mib is absent. |
 | <a id="key-resources-kind-name-module-asked-listen"></a>`resources.<kind>.<name>.module.asked.listen` | list of text | - | no | The ports the manifest asked for when the operator approved the install. An approved update keeps a port grant whose name and network are unchanged. |
 | <a id="key-resources-kind-name-module-asked-data"></a>`resources.<kind>.<name>.module.asked.data` | true or false | - | no | Whether the manifest asked for a data directory when the operator approved the install. |
 | <a id="key-resources-kind-name-module-asked-database"></a>`resources.<kind>.<name>.module.asked.database` | true or false | - | no | Whether the manifest asked for a database of its own when the operator approved the install. |
+| <a id="key-resources-kind-name-module-asked-allowed-origins"></a>`resources.<kind>.<name>.module.asked.allowed_origins` | list of text | - | no | The browser origins the manifest asked the API to answer when the operator approved the install. An approved update leaves out each one the operator removed from the module block. |
+| <a id="key-resources-kind-name-module-allowed-origins"></a>`resources.<kind>.<name>.module.allowed_origins` | list of text | - | no | The browser origins this module adds to the ones the API answers while it is switched on, each an exact https origin. An approved install writes it. |
 | <a id="key-resources-kind-name-module-channel"></a>`resources.<kind>.<name>.module.channel` | text | - | no | The marketplace channel the release came from, stable or beta. Empty reads as stable. The module index never offers a beta as the update of a stable install. |
 | <a id="key-resources-kind-name-reads"></a>`resources.<kind>.<name>.reads` | list of text | - | no | The query verbs this instance answers, where two instances of one kind would both answer them. |
-| <a id="key-resources-kind-name-hidden-contributions"></a>`resources.<kind>.<name>.hidden_contributions` | list of text | none | no | The places of the module's UI hidden from every viewer, as `<slot>/<id>`, such as `file_action/plan` or `pages/<path>`. A hidden page still opens by link. A dashboard card cannot be hidden. |
+| <a id="key-resources-kind-name-hidden-contributions"></a>`resources.<kind>.<name>.hidden_contributions` | list of text | none | no | The places of the module's UI hidden from every viewer, as `<slot>/<id>`. A hidden page still opens by link. Dashboard cards, settings tabs and Printer tab cards cannot be hidden. |
 | <a id="key-resources-kind-name-config"></a>`resources.<kind>.<name>.config` | mapping | - | no | The settings of the implementation. The core passes the block to the implementation and does not read it. |
 
 <!-- end generated -->

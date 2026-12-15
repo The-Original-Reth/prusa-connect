@@ -9,20 +9,26 @@ import {
 } from './services/app-settings';
 
 /**
+ * How long the read may take in all. The first screen waits for it, and the
+ * client's own bound is thirty seconds an attempt with two retries, so a
+ * hung read would leave the page blank for over a minute.
+ */
+export const READ_TIMEOUT_MS = 5000;
+
+/**
  * What the page draws while the read is in flight, and after a read that
- * failed. They are the four values `internal/app/config/ui.go` defaults to,
+ * failed. They are the three values `internal/app/config/ui.go` defaults to,
  * so a server that cannot answer and a server nobody configured look alike.
  */
 export const UI_DEFAULTS = {
   title: 'Prusa Connect',
   defaultLanguage: 'en',
   theme: 'system',
-  skin: 'prusa',
 } as const;
 
 /**
  * A value the server left empty is a value the page cannot use: an empty tab
- * name and a skin with no name would both be drawn as nothing.
+ * name would be drawn as nothing.
  */
 const orDefault = (value: string | undefined, fallback: string): string =>
   value === undefined || value.trim() === '' ? fallback : value;
@@ -32,7 +38,7 @@ const isTheme = (value: string): value is UiTheme =>
 
 /**
  * How this deployment wants its page to look: the name in the tab, the
- * language it starts in, the theme and the brand file.
+ * language it starts in and the theme.
  *
  * A shared store, so a class (svelte-5.md). The client comes in through the
  * constructor, which is what lets a test hand it a fake and what lets the
@@ -40,7 +46,7 @@ const isTheme = (value: string): value is UiTheme =>
  *
  * Every getter answers the server's own default rather than `undefined`, so a
  * page drawn before the read lands, and a page whose read failed, both carry
- * four usable values.
+ * three usable values.
  */
 export class AppSettings {
   readonly #client: AppSettingsClient;
@@ -99,6 +105,14 @@ export class AppSettings {
    */
   get printerAdmission(): 'approval' | 'automatic' | undefined {
     return this.#settings?.printer_admission;
+  }
+
+  /**
+   * The longest file, in bytes, the server's storages take in one upload.
+   * Undefined until the read lands.
+   */
+  get maxUploadBytes(): number | undefined {
+    return this.#settings?.max_upload_bytes;
   }
 
   /**
@@ -187,11 +201,6 @@ export class AppSettings {
     return this.#settings?.support_url;
   }
 
-  /** The brand file, named without its `.css`. `default` loads no file. */
-  get skin(): string {
-    return orDefault(this.#settings?.skin, UI_DEFAULTS.skin);
-  }
-
   /**
    * True once a read has finished, whether it answered or failed. The page
    * waits on this rather than on the values, so a server that cannot answer
@@ -221,10 +230,13 @@ export class AppSettings {
 
   async #read(): Promise<void> {
     try {
-      this.#settings = await readAppSettings(this.#client);
+      this.#settings = await readAppSettings(
+        this.#client,
+        AbortSignal.timeout(READ_TIMEOUT_MS),
+      );
       this.#error = undefined;
     } catch (thrown) {
-      // A server that cannot answer this still serves a page, so the four
+      // A server that cannot answer this still serves a page, so the three
       // defaults stand and the fault is kept for a log rather than shown.
       this.#settings = undefined;
       this.#error =

@@ -2,15 +2,18 @@
   import { untrack } from 'svelte';
 
   import DownloadIcon from '@lucide/svelte/icons/download';
-  import FileIcon from '@lucide/svelte/icons/file';
-  import FileCode2Icon from '@lucide/svelte/icons/file-code-2';
-  import FolderIcon from '@lucide/svelte/icons/folder';
   import FolderInputIcon from '@lucide/svelte/icons/folder-input';
   import FolderPlusIcon from '@lucide/svelte/icons/folder-plus';
   import HardDriveIcon from '@lucide/svelte/icons/hard-drive';
+  import Trash2Icon from '@lucide/svelte/icons/trash-2';
 
-  import { newestFirst } from '../../domain';
-  import { describeFault, t } from '../../i18n';
+  import {
+    STORAGE_FILE_NAME_TAKEN,
+    type MoveResult,
+    type StorageMove,
+  } from '../../data';
+  import { compareFiles } from '../../primitives/table/ordering';
+  import { describeFault, formatList, t } from '../../i18n';
   import {
     BulkBar,
     Button,
@@ -35,6 +38,7 @@
     SelectTrigger,
     SelectValue,
     Skeleton,
+    Slider,
     type ListField,
     toast,
     viewModes,
@@ -42,12 +46,15 @@
   import { PrintDialog, type PrintableFile } from '../print-picker';
   import { browserStore } from '../printers/presentation';
   import {
+    baseName,
     describeInTurn,
     isPrintFile,
     siblingPath,
     splitName,
     trailOf,
   } from './presentation';
+  import rowsIcon from './assets/rows.svg';
+  import tilesIcon from './assets/tiles.svg';
   import StorageListing from './storage-listing.svelte';
   import StorageFolderDialog from './storage-folder-dialog.svelte';
   import StorageUploads from './storage-uploads.svelte';
@@ -60,14 +67,16 @@
   } from './types';
 
   /** The split, at the one tier where both columns fit side by side. */
+  let thumbnailSize = $state(0);
+
   const SPLIT_ROW =
     'flex flex-col @4xl/storage:flex-row @4xl/storage:items-stretch';
 
   const SPLIT_LEADING =
-    'flex flex-col gap-6 border-b border-border pb-6 @4xl/storage:order-first @4xl/storage:w-1/3 @4xl/storage:min-w-64 @4xl/storage:border-b-0 @4xl/storage:pb-0 @4xl/storage:pe-6';
+    'flex flex-col gap-0 border-b border-border pb-6 @4xl/storage:order-first @4xl/storage:w-(--file-upload-pane-width) @4xl/storage:min-w-0 @4xl/storage:max-w-2/5 @4xl/storage:border-b-0 @4xl/storage:pb-0 @4xl/storage:pe-panel-padding';
 
   const SPLIT_TRAILING =
-    'border-border pt-6 @4xl/storage:border-s @4xl/storage:pt-0 @4xl/storage:ps-6';
+    'border-border pt-6 @4xl/storage:border-s @4xl/storage:pt-0 @4xl/storage:ps-panel-padding';
 
   let {
     storage,
@@ -81,11 +90,15 @@
     transitions,
     locked,
     printerStorages,
+    transfers,
     onPrint,
     onPrinted,
   }: StorageScreenProps = $props();
 
-  let pending = $state<StorageRow | undefined>(undefined);
+  /** The rows a confirmed Delete would remove. Empty closes the dialog. */
+  let pending = $state<readonly StorageRow[]>([]);
+  // True when the selection bar asked, which always takes the bulk path.
+  let pendingBulk = $state(false);
   let printing = $state<StorageRow | undefined>(undefined);
   let query = $state('');
   let moving = $state(false);
@@ -95,12 +108,21 @@
   let newName = $state('');
   // The folder waiting for the reader to confirm it is shared.
   let offering = $state<StorageRow | undefined>(undefined);
+  // The moves the core refused as taken, held until the reader says whether
+  // they replace what is there. A rename is one move, asked about in its own
+  // words.
+  let taken = $state<
+    { moves: readonly StorageMove[]; rename: boolean } | undefined
+  >(undefined);
 
   const FIELDS: ListField[] = [
     { id: 'name', label: t('storage.column.name'), required: true },
     { id: 'size', label: t('storage.column.size') },
     { id: 'modified', label: t('storage.column.modified') },
   ];
+  // The table draws Modified only where its pane has room, which the picker
+  // cannot see from its popover, so the table offers no toggle for it.
+  const TABLE_FIELDS = FIELDS.filter((field) => field.id !== 'modified');
 
   // Reads nothing reactive, so it runs once when the screen mounts. The store
   // hands back a read already in flight instead of starting a second one.
@@ -170,7 +192,7 @@
       : storage.entries,
   );
 
-  const listing = new ListingState<StorageRow>({
+  const listing: ListingState<StorageRow> = new ListingState<StorageRow>({
     id: 'storage',
     viewSetting: 'files',
     fields: FIELDS,
@@ -183,9 +205,12 @@
       },
     },
     rows: () => matching,
-    // The core answers in the order the storage walked.
-    compare: newestFirst((row) => row.name),
+    compare: (a, b) => compareFiles(a, b, a.name, b.name, listing.sort),
   });
+
+  const offered = $derived(
+    listing.view.value === 'table' ? TABLE_FIELDS : FIELDS,
+  );
 
   const selection = new Selection<string>({
     rows: () => listing.rows.map((entry) => entry.path),
@@ -193,14 +218,6 @@
 
   const shows = (field: StorageFieldId): boolean =>
     listing.fields.visible.includes(field);
-
-  // The entry says only whether it is a folder, so the name tells a print
-  // file from any other file.
-  const glyphOf = (entry: StorageRow) => {
-    if (entry.folder) return FolderIcon;
-
-    return isPrintFile(entry.name) ? FileCode2Icon : FileIcon;
-  };
 
   const under = (directory: string, name: string): string =>
     directory === '' ? name : `${directory}/${name}`;
@@ -216,6 +233,10 @@
     storage.cancelUpload(upload.storage, upload.path);
   };
 
+  const replaceUpload = (upload: StorageUpload): void => {
+    void storage.replaceUpload(upload.storage, upload.path);
+  };
+
   // A search is a new list, so it starts on its first page with nothing
   // ticked: a tick the person can no longer see is never acted on.
   const search = (next: string): void => {
@@ -225,9 +246,13 @@
   };
 
   // A selection and a search belong to one folder, so walking to another
-  // drops both, and the new folder opens on its first page.
+  // drops both, and the new folder opens on its first page. The Delete and
+  // Move dialogs close too: each acts on the storage on screen when it is
+  // confirmed, which would no longer be the one its rows came from.
   const forget = (): void => {
     search('');
+    pending = [];
+    moving = false;
   };
 
   const walk = (place: StoragePlace): void => {
@@ -262,6 +287,7 @@
 
   const browsable = $derived(chosen?.browse === true);
   const movable = $derived(chosen?.move === true);
+  const deletable = $derived(writable && pickedRows.length > 0);
 
   // No request hands back several files at once, so each file is fetched by a
   // link of its own. They all go out on the one press, which is the gesture a
@@ -283,6 +309,39 @@
     void storage.browseFolders(storage.storage, '');
   };
 
+  // The refusals that are a taken name wait for one question. What is left
+  // is a fault of its own.
+  const holdTaken = (
+    moves: readonly StorageMove[],
+    results: readonly MoveResult[],
+    rename = false,
+  ): readonly MoveResult[] => {
+    const refused = new Set(
+      results
+        .filter((row) => row.fault?.code === STORAGE_FILE_NAME_TAKEN)
+        .map((row) => row.from),
+    );
+    if (refused.size > 0) {
+      taken = { moves: moves.filter((move) => refused.has(move.from)), rename };
+    }
+
+    return results.filter((row) => !refused.has(row.from));
+  };
+
+  // The moved rows leave the folder on screen, so the toast says they went
+  // somewhere. Each refused row is named, and its error stays on the page.
+  const report = (results: readonly MoveResult[]): void => {
+    const moved = results.filter((row) => row.fault === undefined).length;
+    if (moved > 0) toast.success(t('storage.move.done', { count: moved }));
+
+    for (const row of results) {
+      if (row.fault === undefined) continue;
+      toast.error(t('storage.move.failed', { name: baseName(row.from) }), {
+        description: describeFault(row.fault).title,
+      });
+    }
+  };
+
   // The rows are taken first, because the selection is cleared before the
   // first answer arrives.
   const moveTo = async (destination: string): Promise<void> => {
@@ -290,25 +349,26 @@
     moving = false;
     selection.clear();
 
+    const moves = rows.map((entry) => ({
+      from: entry.path,
+      to: under(destination, entry.name),
+    }));
+    report(holdTaken(moves, await storage.moveAll(storage.storage, moves)));
+  };
+
+  const replaceTaken = async (): Promise<void> => {
+    const held = taken;
+    taken = undefined;
+    if (held === undefined) return;
+
     const results = await storage.moveAll(
       storage.storage,
-      rows.map((entry) => ({
-        from: entry.path,
-        to: under(destination, entry.name),
-      })),
+      held.moves.map((move) => ({ ...move, replace: true })),
     );
-
-    // The moved rows leave the folder on screen, so the toast says they went
-    // somewhere. Each refused row is named, and its error stays on the page.
-    const moved = results.filter((row) => row.fault === undefined).length;
-    if (moved > 0) toast.success(t('storage.move.done', { count: moved }));
-
-    for (const row of results) {
-      if (row.fault === undefined) continue;
-      const name = rows.find((entry) => entry.path === row.from)?.name;
-      toast.error(t('storage.move.failed', { name: name ?? row.from }), {
-        description: describeFault(row.fault).title,
-      });
+    if (held.rename) {
+      renameFailed(results[0]);
+    } else {
+      report(results);
     }
   };
 
@@ -348,12 +408,21 @@
     const name = `${stem}${extension}`;
     if (stem === '' || name === entry.name) return;
 
-    const [result] = await storage.moveAll(storage.storage, [
-      { from: entry.path, to: siblingPath(entry.path, name) },
-    ]);
+    const moves = [{ from: entry.path, to: siblingPath(entry.path, name) }];
+    const [result] = holdTaken(
+      moves,
+      await storage.moveAll(storage.storage, moves),
+      true,
+    );
+    renameFailed(result);
+  };
+
+  // A rename that went through shows itself in the list, so only a refusal
+  // is said.
+  const renameFailed = (result: MoveResult | undefined): void => {
     if (result?.fault === undefined) return;
 
-    toast.error(t('storage.rename.failed', { name: entry.name }), {
+    toast.error(t('storage.rename.failed', { name: baseName(result.from) }), {
       description: describeFault(result.fault).title,
     });
   };
@@ -389,12 +458,90 @@
     if (entry !== undefined) void changeShare(entry, true);
   };
 
-  const remove = (): void => {
-    const entry = pending;
-    pending = undefined;
-    if (entry === undefined) return;
+  // A range or "Select all" sweeps folders in with the files, and a folder
+  // goes with everything inside it, so the title counts the two apart.
+  const bulkTitle = (files: number, folders: number): string => {
+    if (folders === 0) {
+      return t('storage.delete.titleFiles', { count: files });
+    }
+    if (files === 0) {
+      return t('storage.delete.titleFolders', { count: folders });
+    }
 
-    void storage.remove(storage.storage, entry.path);
+    return t('storage.delete.titleBoth', { files, folders });
+  };
+
+  const pendingFolders = $derived(pending.filter((row) => row.folder).length);
+
+  const deleteTitle = $derived(
+    pending.length === 1
+      ? t('storage.delete.title', { name: pending[0]?.name ?? '' })
+      : bulkTitle(pending.length - pendingFolders, pendingFolders),
+  );
+
+  // Ticked folders take the folder note, since a folder goes with everything
+  // inside it.
+  const deleteNote = $derived(
+    pendingFolders > 0
+      ? t('storage.delete.folderNote', { count: pendingFolders })
+      : t('storage.delete.fileNote', { count: pending.length }),
+  );
+
+  // A refusal that removes nothing after "Select all" would otherwise put
+  // every name in the folder into one toast.
+  const NAMED = 5;
+
+  // The endpoint names no entry it kept, so the rows that stayed are read from
+  // the listing the store takes after the delete. No row is named when that
+  // listing is of another folder, or when a later listing of this folder
+  // replaced it and is still on its way: the rows on screen may then be the
+  // ones from before the delete.
+  const remove = async (): Promise<void> => {
+    const rows = pending;
+    const bulk = pendingBulk;
+    pending = [];
+    const [first] = rows;
+    if (first === undefined) return;
+    if (!bulk) {
+      void storage.remove(storage.storage, first.path);
+      return;
+    }
+
+    const target = storage.storage;
+    const folder = storage.directory;
+    selection.clear();
+    const outcome = await storage.removeAll(
+      target,
+      rows.map((row) => row.path),
+    );
+    if (outcome.kind === 'stopped') return;
+    if (outcome.kind === 'removed') {
+      toast.success(t('storage.delete.done', { count: rows.length }));
+      return;
+    }
+
+    const here =
+      !storage.filesLoading &&
+      storage.storage === target &&
+      storage.directory === folder;
+    const listed = new Set(storage.entries.map((entry) => entry.path));
+    const stayed = here ? rows.filter((row) => listed.has(row.path)) : [];
+    const said =
+      stayed.length > 0
+        ? t('storage.delete.failed', {
+            count: stayed.length,
+            names: formatList(
+              stayed.length > NAMED
+                ? [
+                    ...stayed.slice(0, NAMED).map((row) => row.name),
+                    t('storage.delete.more', { count: stayed.length - NAMED }),
+                  ]
+                : stayed.map((row) => row.name),
+              'conjunction',
+            ),
+          })
+        : t('storage.delete.incomplete');
+    toast.error(said, { description: describeFault(outcome.fault).title });
   };
 
   /** True where a row may be sent to a printer: a file, and a print call to make. */
@@ -481,11 +628,18 @@
   {:else}
     <FaultAlert {fault} />
 
-    <Card>
-      <CardContent class={SPLIT_ROW}>
+    <Card density="panel">
+      <CardContent
+        class={[SPLIT_ROW, 'pt-section-block pb-panel-padding-mobile']}
+      >
         <div class={SPLIT_LEADING}>
           {#if writable}
-            <FileDropzone {accept} onFiles={receive} />
+            <h2 class="mb-3 text-sm font-medium">
+              {t('storage.upload.heading', {
+                name: chosen?.display_name ?? storage.storage,
+              })}
+            </h2>
+            <FileDropzone {accept} page onFiles={receive} />
           {/if}
 
           <StorageUploads
@@ -494,10 +648,16 @@
               storage.clearUploads();
             }}
             onCancel={cancelUpload}
+            onReplace={replaceUpload}
           />
         </div>
 
-        <div class={[SPLIT_TRAILING, 'flex min-w-0 flex-1 flex-col gap-4']}>
+        <div
+          class={[
+            SPLIT_TRAILING,
+            '@container/storage-files flex min-w-0 flex-1 flex-col gap-section-inline',
+          ]}
+        >
           <BulkBar
             count={pickedRows.length}
             label={t('storage.bulk.selected', { count: pickedRows.length })}
@@ -515,11 +675,36 @@
             {idle}
           />
 
-          <FolderTrail
-            crumbs={trail}
-            label={t('storage.trail.label')}
-            onOpen={openFolder}
-          />
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <FolderTrail
+              crumbs={trail}
+              label={t('storage.trail.label')}
+              onOpen={openFolder}
+            />
+            <!-- Same width as the one that hides a list preview. -->
+            <div
+              class={[
+                'ms-auto flex items-center gap-3',
+                listing.view.value === 'table' &&
+                  '@max-sm/storage-files:hidden',
+              ]}
+            >
+              <span class="text-xs text-muted-foreground"
+                >{t('storage.thumbnail.size')}</span
+              >
+              <div class="w-28 shrink-0">
+                <Slider
+                  type="single"
+                  bind:value={thumbnailSize}
+                  min={0}
+                  max={3}
+                  step={1}
+                  aria-label={t('storage.thumbnail.size')}
+                  class="h-8 [&_[data-slot=slider-track]]:bg-input"
+                />
+              </div>
+            </div>
+          </div>
 
           {#if searching}
             <ListingSearchSummary
@@ -534,6 +719,7 @@
 
           <StorageListing
             {listing}
+            {thumbnailSize}
             {filesFault}
             loading={storage.filesLoading}
             {emptyFolder}
@@ -543,7 +729,6 @@
             {printable}
             {selection}
             {shows}
-            {glyphOf}
             thumbnailOf={(entry: StorageRow) =>
               describedOf(entry)?.thumbnailUrl}
             fileHref={rowHref}
@@ -562,7 +747,8 @@
             }}
             onRename={startRename}
             onDelete={(entry: StorageRow) => {
-              pending = entry;
+              pending = [entry];
+              pendingBulk = false;
             }}
             onClearSearch={() => {
               search('');
@@ -586,22 +772,42 @@
     {transitions}
     {locked}
     {noStorage}
+    {transfers}
     {onPrint}
     {onPrinted}
   />
 {/if}
 
 <ConfirmDialog
-  open={pending !== undefined}
+  open={pending.length > 0}
   onOpenChange={(next) => {
-    if (!next) pending = undefined;
+    if (!next) pending = [];
   }}
-  title={t('storage.delete.title', { name: pending?.name ?? '' })}
-  description={pending?.folder === true
-    ? t('storage.delete.folderNote')
-    : t('storage.delete.fileNote')}
+  title={deleteTitle}
+  description={deleteNote}
   confirmLabel={t('storage.action.delete')}
-  onConfirm={remove}
+  onConfirm={() => void remove()}
+/>
+
+<ConfirmDialog
+  open={taken !== undefined}
+  onOpenChange={(next) => {
+    if (!next) taken = undefined;
+  }}
+  title={t('storage.move.taken.title', { count: taken?.moves.length ?? 0 })}
+  description={t('storage.move.taken.body', {
+    names: formatList(
+      (taken?.moves ?? []).map((move) => baseName(move.to)),
+      'conjunction',
+    ),
+  })}
+  confirmLabel={t(
+    taken?.rename === true
+      ? 'storage.rename.taken.replace'
+      : 'storage.move.taken.replace',
+  )}
+  cancelLabel={t('storage.move.taken.skip')}
+  onConfirm={() => void replaceTaken()}
 />
 
 <ConfirmDialog
@@ -667,18 +873,47 @@
       {t('storage.action.moveTo')}
     </Button>
   {/if}
+  {#if deletable}
+    <Button
+      variant="destructive"
+      size="sm"
+      class="shrink-0"
+      onclick={() => {
+        pending = [...pickedRows];
+        pendingBulk = true;
+      }}
+    >
+      <Trash2Icon aria-hidden="true" />
+      {t('storage.action.delete')}
+    </Button>
+  {/if}
 {/snippet}
 
 {#snippet idle()}
   {@const listed = storage.filesLoaded && filesFault === undefined}
   <ListingToolbar
-    fields={listed ? FIELDS : undefined}
+    class="w-full"
+    fields={listed ? offered : undefined}
     fieldState={listed ? listing.fields : undefined}
-    view={listed ? listing.view : undefined}
-    search={searchBox}
-    {afterFacets}
+    view={listed
+      ? {
+          ...listing.view,
+          options: listing.view.options.map((option) => ({
+            ...option,
+            iconSrc: option.value === 'table' ? rowsIcon : tilesIcon,
+          })),
+        }
+      : undefined}
+    afterFacets={narrowing}
     {trailing}
   />
+{/snippet}
+
+{#snippet narrowing()}
+  {@render afterFacets()}
+  <div class="min-w-0 grow basis-28">
+    {@render searchBox()}
+  </div>
 {/snippet}
 
 {#snippet searchBox()}
@@ -726,7 +961,7 @@
   {#if writable}
     <Button
       variant="secondary"
-      size="sm"
+      size="field"
       class="shrink-0"
       onclick={() => {
         creating = true;

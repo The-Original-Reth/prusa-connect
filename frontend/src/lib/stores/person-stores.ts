@@ -7,6 +7,7 @@
 // with the rest.
 import type { PrusaConnect } from '@prusa/connect';
 import {
+  AllowedOrigins,
   Accounts,
   AppPairingReview,
   Cameras,
@@ -18,6 +19,7 @@ import {
   NearbyPrinters,
   Notices,
   type NoticesOptions,
+  PrinterAddressStore,
   PrinterStorages,
   RunningTransfers,
   ServerHealth,
@@ -27,7 +29,13 @@ import {
 import { announceNotice } from '@prusa/connect-ui/shell';
 import { bind } from 'fractal-client';
 
+import {
+  type BrowserStorages,
+  loadNewPage,
+  type OriginData,
+} from './browser-state';
 import { FractalShares } from './fractal-shares.svelte';
+import { FractalPrinters } from './fractal-printers.svelte';
 import { FractalStores } from './fractal-stores.svelte';
 import { Jobs } from './jobs.svelte';
 import { LeftDatabases } from './left-databases.svelte';
@@ -53,6 +61,8 @@ export interface PersonStores {
   readonly fractalShares: FractalShares;
   /** The folders the Fractal servers above and below share with this one. */
   readonly fractalStores: FractalStores;
+  /** The printers below this server in the Fractal tree, for a print of a shared file. */
+  readonly fractalPrinters: FractalPrinters;
   /** Every printer's transfers, one store each, shared by the pages. */
   readonly transfers: TransferStores;
   /** What each printer said its storages are, read when a picker offers it. */
@@ -88,6 +98,10 @@ export interface PersonStores {
   readonly discovery: DiscoveryVisibility;
   /** Whether this server answers the time on the local network. */
   readonly timeServer: TimeServerSwitch;
+  /** The browser origins that may call this server. */
+  readonly allowedOrigins: AllowedOrigins;
+  /** The address printers dial, with this server's addresses. */
+  readonly printerAddress: PrinterAddressStore;
   /** Whether this server is ready, as far as this person may see. */
   readonly health: ServerHealth;
   /** What the bell lists while the app is open. */
@@ -113,12 +127,14 @@ export const personStores = (
   // module catalogue reads no index and no marketplace.
   modulesOn?: () => boolean,
   safeMode?: () => boolean,
+  // The longest file the server takes in one upload, from its settings.
+  uploadLimit?: () => number | undefined,
 ): PersonStores => {
   const fleet = new Fleet(client);
   const modules = new Modules(client);
   const leftDatabases = new LeftDatabases(client);
-  const storage = new Storage(client);
-  const transfers = transferStores(client, principal);
+  const storage = new Storage(client, uploadLimit);
+  const transfers = transferStores(client, principal, uploadLimit);
   const running = new RunningTransfers(client);
   const fractal = bind(client);
   const stores = {
@@ -128,6 +144,7 @@ export const personStores = (
     storage,
     fractalShares: new FractalShares(fractal),
     fractalStores: new FractalStores(fractal),
+    fractalPrinters: new FractalPrinters(fractal, undefined, client),
     transfers,
     printerStorages: new PrinterStorages(client),
     running,
@@ -155,6 +172,8 @@ export const personStores = (
     nearby: new NearbyPrinters(client),
     discovery: new DiscoveryVisibility(client),
     timeServer: new TimeServerSwitch(client),
+    allowedOrigins: new AllowedOrigins(client),
+    printerAddress: new PrinterAddressStore(client),
     health: new ServerHealth(client),
     notices: new Notices({ onNotice: announceNotice, ...notices }),
   };
@@ -172,24 +191,37 @@ export interface Leaving {
   readonly stores: PersonStores;
   /** The module loader, which admitted modules for the person who left. */
   readonly loader: { reset(): void };
-  /** The router, which still shows the address the person left open. */
-  readonly router: { replace(path: string): void };
   /** Where the next person starts. */
   readonly home: string;
+  /** True when the core ended the session, not the person. */
+  readonly refused?: boolean;
+  /** Loads a new document at the address. Nothing the old page ran survives it. */
+  readonly load: (address: string) => void;
+  readonly storages?: BrowserStorages;
+  readonly origin?: OriginData;
 }
 
 /**
- * Forgets what the person who left could read and the modules admitted for
- * them, and sends the page home. The address they left open may name what
- * only they could see.
+ * Forgets what the person who left could read, then starts a new page at
+ * `home` (see {@link loadNewPage}). The page is a new document, not a route
+ * change, so a module's code, and what it changed in the page, does not run
+ * for the next person. The address they left open may name what only they
+ * could see, so the next page starts at `home`.
  */
-export const forgetThePerson = ({
+export const forgetThePerson = async ({
   stores,
   loader,
-  router,
   home,
-}: Leaving): void => {
-  stores.reset();
-  loader.reset();
-  router.replace(home);
+  refused = false,
+  load,
+  storages,
+  origin,
+}: Leaving): Promise<void> => {
+  try {
+    stores.reset();
+    loader.reset();
+  } finally {
+    // A store that throws on reset must not keep the next person on this page.
+    await loadNewPage({ refused, load, address: home, storages, origin });
+  }
 };

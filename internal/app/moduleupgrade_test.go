@@ -108,7 +108,7 @@ func upgradeReleaseNamed(t *testing.T, name, version, pidFile string) string {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "go.mod"), []byte(strings.Join([]string{
 		"module upgradechild",
 		"",
-		"go 1.26.11",
+		"go 1.27.5",
 		"",
 		"require github.com/prusa3d/prusa-connect/sdk v0.0.0",
 		"",
@@ -208,7 +208,7 @@ func TestAnUpdateStopsTheOldProcessAndRunsTheNewOne(t *testing.T) {
 	instance, err := ref.New(ref.KindSink, "spools")
 	require.NoError(t, err)
 
-	installed, err := deployment.installer.Install(t.Context(), deployment.principal, httpapi.ModuleRelease{
+	installed, err := installAt(t.Context(), deployment.installer, deployment.principal, httpapi.ModuleRelease{
 		Module: releases.Module, Version: releases.From, From: first, Approve: true,
 	})
 	require.NoError(t, err)
@@ -217,7 +217,7 @@ func TestAnUpdateStopsTheOldProcessAndRunsTheNewOne(t *testing.T) {
 	old := pidIn(t, filepath.Join(pids, releases.From))
 	require.False(t, gone(old), "release %s exited on its own", releases.From)
 
-	updated, err := deployment.installer.Install(t.Context(), deployment.principal, httpapi.ModuleRelease{
+	updated, err := installAt(t.Context(), deployment.installer, deployment.principal, httpapi.ModuleRelease{
 		Module: releases.Module, Version: releases.To, From: second, Approve: true,
 	})
 	require.NoError(t, err)

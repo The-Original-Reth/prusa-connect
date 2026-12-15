@@ -56,6 +56,7 @@ func newHarness(t *testing.T, options ...func(*resource.Config)) *harness {
 		},
 		Plane: plane,
 		Graph: graph,
+		Org:   "local",
 	}
 
 	for _, option := range options {

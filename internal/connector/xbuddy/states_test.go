@@ -51,6 +51,9 @@ func TestTheGuardsAreTheFirmwares(t *testing.T) {
 		xbuddy.VerbSetIdle:         {"FINISHED", "STOPPED"},
 		xbuddy.VerbFlash:           {"IDLE", "READY", "STOPPED", "FINISHED"},
 		xbuddy.VerbUpgrade:         {"IDLE", "READY", "STOPPED", "FINISHED"},
+		xbuddy.VerbLoadFilament:    {"IDLE", "READY", "PAUSED", "STOPPED", "FINISHED"},
+		xbuddy.VerbUnloadFilament:  {"IDLE", "READY", "PAUSED", "STOPPED", "FINISHED"},
+		xbuddy.VerbChangeFilament:  {"IDLE", "READY", "STOPPED", "FINISHED"},
 	}
 
 	for verb, want := range cases {

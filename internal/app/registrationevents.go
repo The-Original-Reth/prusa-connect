@@ -33,14 +33,22 @@ import (
 // first write.
 func (d *devices) RegistrationAnnounced(ctx context.Context, record admission.Record) {
 	d.publishRegistration(ctx, record.Connector, event.TypeDeviceRegistrationAnnounced,
-		encoded(event.RegistrationAnnounced{
-			Code:        record.Code,
-			Connector:   record.Connector,
-			Fingerprint: record.Fingerprint,
-			Serial:      record.Serial,
-			Model:       record.Model,
-			Firmware:    record.Firmware,
-		}))
+		encoded(d.announcedOf(record)))
+}
+
+// announcedOf is the announced frame of one stored registration. It names the
+// device the machine is already here as, which is what tells a person that
+// approving the code takes that device's access away.
+func (d *devices) announcedOf(record admission.Record) event.RegistrationAnnounced {
+	return event.RegistrationAnnounced{
+		Code:        record.Code,
+		Connector:   record.Connector,
+		Fingerprint: record.Fingerprint,
+		Serial:      record.Serial,
+		Model:       record.Model,
+		Firmware:    record.Firmware,
+		Replaces:    d.identities.metDevice(record.Fingerprint),
+	}
 }
 
 // registrationDecided puts an approval or a rejection on the bus.

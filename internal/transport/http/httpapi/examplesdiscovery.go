@@ -35,6 +35,23 @@ func discoveryExamples() map[string]operationExample {
 			Response: workshopTimeServer(),
 		},
 
+		"get-printer-address": {Response: workshopPrinterAddress()},
+
+		"set-printer-address": {
+			Request:  map[string]any{"address": "http://192.168.1.10:8080"},
+			Response: workshopPrinterAddress(),
+		},
+
+		"list-allowed-origins": {
+			Response: map[string]any{"items": workshopOrigins(), "version": workshopOriginsVersion},
+		},
+
+		"set-allowed-origins": {
+			Headers:  map[string]string{"If-Match": `"` + workshopOriginsVersion + `"`},
+			Request:  map[string]any{"origins": []string{"https://dashboard.workshop.example"}},
+			Response: map[string]any{"items": workshopOrigins(), "version": workshopOriginsVersion},
+		},
+
 		"set-discovery-visibility": {
 			Request:  map[string]any{"hidden": true},
 			Response: hiddenWorkshopServer(),
@@ -56,8 +73,37 @@ func hiddenWorkshopServer() Visibility {
 	}
 }
 
+// workshopOriginsVersion is the version of the workshop's settings list, which
+// holds its dashboard alone.
+const workshopOriginsVersion = "3eef3b532c284ff2"
+
+// workshopOrigins is the pages the workshop lets call this server: its own
+// dashboard, which a person added in Settings, and the site of a slicer
+// extension that is switched on.
+func workshopOrigins() []AllowedOrigin {
+	return []AllowedOrigin{
+		{Origin: "https://dashboard.workshop.example", Source: OriginFromSettings},
+		{
+			Origin: "https://slicer.example", Source: OriginFromExtension,
+			Extension: "com.github.acme.slicer", Title: "Web slicer",
+		},
+	}
+}
+
 // workshopTimeServer is the workshop's server answering the time, because the
 // workshop network has no internet.
 func workshopTimeServer() TimeServerState {
 	return TimeServerState{Enabled: true, State: "serving", Port: timeServerPort}
+}
+
+// workshopPrinterAddress is the address the workshop's printers dial: the
+// server's own address on the workshop network, stored through Settings.
+func workshopPrinterAddress() PrinterAddressState {
+	return PrinterAddressState{
+		Address: "http://192.168.1.10:8080",
+		Source:  PrinterAddressFromSettings,
+		Hosts: []PrinterAddressHost{{
+			Address: "192.168.1.10", Interface: "eth0", Kind: "network", Origin: "http://192.168.1.10:8080",
+		}},
+	}
 }

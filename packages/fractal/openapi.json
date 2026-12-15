@@ -84,7 +84,7 @@
           },
           "instance": {
             "type": "string",
-            "description": "Which instance of that interface, which is the identifier the owning server gave the printer."
+            "description": "Which instance of that interface. On the node of a printer it is 1, or the number of a print head or a slot."
           },
           "status": {
             "type": "string",
@@ -350,7 +350,7 @@
       "get": {
         "operationId": "list-fractal-nodes",
         "summary": "List the servers and printers below this one",
-        "description": "Answers one page of the nodes the copy of the state below holds interfaces for, with the place of each in the tree and whether the values it reported are current. It reads the copy in memory and sends nothing over the network. A page names the cursor of the page that follows as next. The host takes view_resource on this link before it forwards the request.",
+        "description": "Answers one page of the nodes the copy of the state below holds interfaces for, with the place of each in the tree and whether the values it reported are current. A server on the way to such a node is listed too, with no interface when it reports none of its own, and as connected while a node under it is. It reads the copy in memory and sends nothing over the network. A page names the cursor of the page that follows as next. The host takes view_resource on this link before it forwards the request. A printer of this server is in the answer only for a person who may observe that printer.",
         "responses": {
           "200": {
             "description": "The nodes below this one.",
@@ -392,13 +392,13 @@
       "get": {
         "operationId": "list-fractal-interfaces",
         "summary": "List the interfaces of one node below",
-        "description": "Answers one page of the interfaces the copy holds for the node named and for the nodes below it, each with its instance, its status, when it was last updated and the property values the node reported. A page holds limit entries at most and is never larger than one mebibyte, it says truncated when it left entries out, and it names the cursor of the page that follows as next. One interface whose values alone are larger than a page is answered without them and marked. The host takes view_resource on this link before it forwards the request.",
+        "description": "Answers one page of the interfaces the copy holds for the node named and for the nodes below it, each with its instance, its status, when it was last updated and the property values the node reported. A page holds limit entries at most and is never larger than one mebibyte, it says truncated when it left entries out, and it names the cursor of the page that follows as next. One interface whose values alone are larger than a page is answered without them and marked. The host takes view_resource on this link before it forwards the request. A printer of this server is in the answer only for a person who may observe that printer.",
         "parameters": [
           {
             "name": "path",
             "in": "path",
             "required": true,
-            "description": "The node's place in the tree, such as hq/brno/workshop. It carries slashes.",
+            "description": "The node's place in the tree, such as hq/brno/workshop. A printer is a node under its server, named by the identifier that server gave it. It carries slashes.",
             "schema": {
               "type": "string"
             }
@@ -443,13 +443,13 @@
       "post": {
         "operationId": "call-fractal-method",
         "summary": "Send a command to a node below",
-        "description": "Sends one method call down the tree and waits for the answer. The body is the parameters as a JSON array, in the order the method declares them, and no body is a call with no parameters. The host takes operate_resource on this link before it forwards the request, so a person who may not operate this link never reaches it. The server that receives the call checks its own permissions again, for the principal node:<name of the server directly above it>, and answers an error code when that principal has no grant on the printer. This route waits eight seconds for the answer, which is under the time the host waits, and answers its own error when the node below is silent. A result larger than this route may answer is refused with the size, and the method still ran.",
+        "description": "Sends one method call down the tree and waits for the answer. The body is the parameters as a JSON array, in the order the method declares them, and no body is a call with no parameters. The host takes operate_resource on this link before it forwards the request, so a person who may not operate this link never reaches it. The server that receives the call checks its own permissions again, for the principal node:<name of the server directly above it>, and answers an error code when that principal has no grant on the printer. Before a call to the node of a printer of this server, this server asks whether the person may operate that printer, and answers 403 with CALL_DENIED when not. That call then runs as this module. This route waits eight seconds for the answer, which is under the time the host waits, and answers its own error when the node below is silent. A result larger than this route may answer is refused with the size, and the method still ran.",
         "parameters": [
           {
             "name": "path",
             "in": "path",
             "required": true,
-            "description": "The node's place in the tree, such as hq/brno/workshop. It carries slashes.",
+            "description": "The node's place in the tree, such as hq/brno/workshop. A printer is a node under its server, named by the identifier that server gave it. It carries slashes.",
             "schema": {
               "type": "string"
             }
@@ -467,7 +467,7 @@
             "name": "instance",
             "in": "path",
             "required": true,
-            "description": "Which instance of that interface, which is the identifier the owning server gave the printer.",
+            "description": "Which instance of that interface. On the node of a printer it is 1, or the number of a print head or a slot.",
             "schema": {
               "type": "string"
             }

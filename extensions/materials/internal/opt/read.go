@@ -2,11 +2,13 @@ package opt
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -76,8 +78,54 @@ type yPackage struct {
 	Container  ref      `yaml:"container"`
 	GTIN       string   `yaml:"gtin"` // a bare number in the YAML
 	NetWeightG *float64 `yaml:"nominal_netto_full_weight"`
-	DiameterUM *int     `yaml:"filament_diameter"`
-	LengthMM   *int     `yaml:"nominal_full_length"`
+	// Diameter is in millimetres, as 1.75. A catalogue from before
+	// 2026-11-23 writes micrometres, as 1750.
+	Diameter *float64 `yaml:"filament_diameter"`
+	LengthMM *int     `yaml:"nominal_full_length"`
+}
+
+// directorySignature starts every central directory record.
+var directorySignature = []byte("PK\x01\x02")
+
+// directoryRecords counts the central directory signatures anywhere in the
+// ZIP. zip.NewReader holds a File for each record it reads, until one is not
+// valid, whatever count the archive states, so this count bounds what it
+// would hold. It reads the file once, in blocks, and holds none of it.
+func directoryRecords(r io.ReaderAt, size int64) (int, error) {
+	const block = 64 << 10
+
+	buf := make([]byte, block+len(directorySignature)-1)
+	n, kept := 0, 0
+
+	for off := int64(0); off < size; off += block {
+		got, err := r.ReadAt(buf[kept:kept+block], off)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+
+		seen := buf[:kept+got]
+		n += bytes.Count(seen, directorySignature)
+		// The last bytes go again in front of the next block, so a
+		// signature across two blocks is counted, and none twice.
+		kept = copy(buf, seen[max(0, len(seen)-len(directorySignature)+1):])
+	}
+
+	return n, nil
+}
+
+// fitsEntries refuses a ZIP with more central directory records than most,
+// before zip.NewReader holds them.
+func fitsEntries(r io.ReaderAt, size int64, most int) error {
+	records, err := directoryRecords(r, size)
+	if err != nil {
+		return fmt.Errorf("opt: read zip: %w", err)
+	}
+
+	if records > most {
+		return ErrTooLarge
+	}
+
+	return nil
 }
 
 // Read parses the catalogue ZIP. A YAML file that does not parse or has no
@@ -87,6 +135,9 @@ type yPackage struct {
 // swapping it in would drop materials nobody chose to drop.
 func Read(r io.ReaderAt, size int64, lim Limits) (Snapshot, error) {
 	var s Snapshot
+	if err := fitsEntries(r, size, lim.Entries); err != nil {
+		return s, err
+	}
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return s, fmt.Errorf("opt: open zip: %w", err)
@@ -203,7 +254,7 @@ func (s *Snapshot) add(rest, folder string, b []byte) bool {
 			return false
 		}
 		s.Packages = append(s.Packages, Package{y.UUID, y.Slug, y.Class, y.Material.Slug,
-			y.Container.Slug, y.GTIN, y.NetWeightG, y.DiameterUM, y.LengthMM})
+			y.Container.Slug, y.GTIN, y.NetWeightG, micrometres(y.Diameter), y.LengthMM})
 	}
 	return true
 }
@@ -297,4 +348,36 @@ func (s *Snapshot) derivePackages(brands map[string]uuid.UUID, matBrand map[stri
 		pkgs = append(pkgs, p)
 	}
 	s.Packages = pkgs
+}
+
+// thinnestMicrometres splits the two units of a diameter: no filament is
+// this many millimetres thick, nor this many micrometres thin.
+// thickestMicrometres is a bound no filament reaches.
+const (
+	thinnestMicrometres = 100
+	thickestMicrometres = 10_000
+	micrometresPerMM    = 1000
+)
+
+// micrometres is a filament diameter in micrometres. A value under
+// thinnestMicrometres is in millimetres. A diameter no filament has, as NaN,
+// an infinity, 0 or a negative number, is unknown.
+func micrometres(d *float64) *int {
+	if d == nil {
+		return nil
+	}
+
+	um := *d
+	if um < thinnestMicrometres {
+		um *= micrometresPerMM
+	}
+
+	// Written so that NaN, which fails every comparison, is unknown too.
+	if !(um >= thinnestMicrometres && um <= thickestMicrometres) {
+		return nil
+	}
+
+	n := int(math.Round(um))
+
+	return &n
 }

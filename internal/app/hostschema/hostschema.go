@@ -25,6 +25,14 @@ import (
 // Schema.Floor instead.
 const compat = 9
 
+// floor is the newest migration an older build cannot survive.
+//
+// It lets a registration nobody approved wait beside the approved one of the
+// same printer. A build from before it holds one registration per printer, so
+// it reads the waiting row as the printer's own. Approving that row there
+// leaves the old token working beside the new one.
+const floor = "devicestore/20261201T121205_registration_waiting_beside_approved.sql"
+
 // Schema is the host's schema. authz comes first: a table that references the
 // device directory is migrated after it.
 func Schema() sqlstore.Schema {
@@ -37,6 +45,7 @@ func Schema() sqlstore.Schema {
 			instanceid.Migrations(),
 		},
 		Compat: compat,
+		Floor:  floor,
 	}
 }
 

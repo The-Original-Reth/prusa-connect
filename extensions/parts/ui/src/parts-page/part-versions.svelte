@@ -24,7 +24,12 @@
     Textarea,
   } from '@prusa/connect-ui/primitives';
 
-  import { glyphOf, isPrintable, MAX_NOTE } from '../presentation';
+  import {
+    fileDetailHref,
+    glyphOf,
+    isPrintable,
+    MAX_NOTE,
+  } from '../presentation';
   import type { PartFile, Version } from '../parts';
   import { heldSession } from '../session';
   import { personOf } from './person';
@@ -161,7 +166,15 @@
                 aria-hidden="true"
                 class="size-4 shrink-0 text-muted-foreground"
               />
-              <span class="min-w-0 flex-1 truncate">{file.name}</span>
+              {#if catalogue.allowed.files}
+                <a
+                  href={fileDetailHref(file.storage, file.path)}
+                  class="min-w-0 flex-1 truncate underline-offset-2 hover:underline"
+                  >{file.name}</a
+                >
+              {:else}
+                <span class="min-w-0 flex-1 truncate">{file.name}</span>
+              {/if}
               <span class="font-mono text-xs text-muted-foreground"
                 >{formatBytes(file.size)}</span
               >

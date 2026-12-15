@@ -14,20 +14,18 @@ func (s *Store) project(
 	options, known := s.declaredOptions(declared)
 
 	instance := httpapi.ResourceInstance{
-		ResourceSpec: httpapi.ResourceSpec{
-			Type:     declared.Spec.Type,
-			Enabled:  declared.Spec.Enabled,
-			Required: declared.Spec.Required,
-			Config:   httpapi.ResourceConfig(Redact(options, known, declared.Spec.Config)),
+		Type:     declared.Spec.Type,
+		Enabled:  declared.Spec.Enabled,
+		Required: declared.Spec.Required,
+		Config:   httpapi.ResourceConfig(Redact(options, known, declared.Spec.Config)),
 
-			HiddenContributions: declared.Spec.HiddenContributions,
-		},
-		Kind:       declared.Ref.Kind().String(),
-		Name:       declared.Ref.ID(),
-		Source:     declared.Source.String(),
-		Version:    version,
-		Generation: declared.Generation,
-		Status:     s.declaredStatus(declared),
+		HiddenContributions: keptHidden(declared.Spec.HiddenContributions),
+		Kind:                declared.Ref.Kind().String(),
+		Name:                declared.Ref.ID(),
+		Source:              declared.Source.String(),
+		Version:             version,
+		Generation:          declared.Generation,
+		Status:              s.declaredStatus(declared),
 	}
 
 	if !declared.UID.IsZero() {
@@ -80,6 +78,10 @@ func (s *Store) project(
 	}
 
 	withBudget(&instance, declared.Spec, s.switchOff)
+
+	if declared.Spec.Service != nil {
+		instance.StagedRoutes = StagedRoutesOf(declared.Spec.Service.StagedRoutes)
+	}
 	s.withSwitchOff(&instance, declared)
 
 	return instance

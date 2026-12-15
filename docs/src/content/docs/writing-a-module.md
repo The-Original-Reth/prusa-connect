@@ -51,7 +51,7 @@ Every command below was run in the order it appears, and the output is what it p
 
 | requirement | why |
 | --- | --- |
-| Go as `sdk/go.mod` declares it, 1.26.11 | the sdk module pins it |
+| Go as `sdk/go.mod` declares it, 1.27.5 | the sdk module pins it |
 | a checkout of `prusa-connect` | the sdk module carries no published version, so `go.mod` carries a `replace` pointing at the `sdk` directory of a checkout |
 | a running server | [run the server](./getting-started.md) covers both ways to start one |
 
@@ -78,7 +78,7 @@ Two files. `go.mod` names the sdk and where to find it:
 ```go
 module github.com/acme/spool-tracker
 
-go 1.26.11
+go 1.27.5
 
 require github.com/prusa3d/prusa-connect/sdk v0.0.0
 
@@ -331,6 +331,7 @@ resources:
 | `service.check_absent_people` | whether this instance may ask about a person it is not serving. See [asking about a person who is away](#asking-about-a-person-who-is-away) |
 | `service.list_people` | whether this instance may list the people this server holds. See [listing the people](#listing-the-people) |
 | `service.calls` | the namespaces of the other modules whose routes this instance may call. See [calling another module](#calling-another-module) |
+| `service.public_routes` | the routes anybody may call without signing in, such as `POST /hooks/announce/`. See [a route anybody may call](#a-route-anybody-may-call) |
 | `service.records_mib` | the room this instance's records may take, from 1 to 1024 MiB. Absent means 8 MiB. See [more room for records](#more-room-for-records) |
 | `service.listen` | the ports this instance may listen on, by name, as `udp/<port>` or `tcp/<port>`. See [ports](#ports-and-a-data-directory) |
 | `service.data` | whether this instance gets a writable directory of its own |
@@ -363,9 +364,11 @@ cannot start until an operator writes the key, so a required key has no
 default.
 
 That list is the module's own configuration. An operator can also edit it on the
-module's page, under Settings, Extensions, on the Settings tab. The form checks
-each value against its type (`int`, `number`, `bool`, `list` and so on) before
-it saves. A `secret` shows empty, with a note that a value is stored. Left
+module's page, under Settings, Extensions, on the Settings tab. An option has
+no title field, so the form labels each key by its name with spaces in place of
+the underscores: `shelf_size` is labelled "Shelf size". The form checks each
+value against its type (`int`, `number`, `bool`, `list` and so on) before it
+saves. A `secret` shows empty, with a note that a value is stored. Left
 untouched, the stored value is kept. An operator who writes no `config`
 block gets every default, and `module add` writes no settings into any file.
 
@@ -430,6 +433,31 @@ process listing.
 
 `examples/spools` is a worked module with one setting.
 
+### Giving a setting a label and its value in use
+
+The Settings tab writes a key's name as its label. A module can give a key a
+better label, and can show the value it uses while the field is empty. Call `host.describeSetting` in the setup
+function, for a key that `options:` declares.
+
+```ts
+export default defineModule((host) => {
+  host.describeSetting?.('shelf_size', {
+    title: host.t('settings.shelfSize'),
+    placeholder: async () => (await readShelfSize())?.toString(),
+  });
+});
+```
+
+`readShelfSize` is the module's own read of the number it uses. `placeholder`
+returns a promise of a string, or of `undefined` when there is nothing to show.
+The tab calls it when the module's page opens. A
+`title` goes through `host.t`, like every other text. Both fields are
+optional.
+
+Write `host.describeSetting?.(...)` with the question mark. A core that does
+not have the function leaves the labels as they are, and the module still
+loads.
+
 ### What a module may do as itself
 
 A module calls the host's fleet and event stream in two ways. A call it makes
@@ -439,21 +467,75 @@ nobody behind it, a sync loop or a poll, is its own work.
 
 `service.permissions` is the ceiling on that own work. It lists the actions the
 instance may take as itself. `observe` reads devices and subscribes to the
-stream, and `operate` or `configure` sends a verb of that class.
-`admit_device` approves a registration, and `read_storage` reads a file one of
-the server's storages holds. A call outside the list is refused. A call inside
-it is then decided by the authorization graph for the instance's own principal,
-`sink:spools` here. So the module reaches what it declared and what the operator
-granted, and never more than either. An absent list is an instance that may do
-nothing as itself.
+stream, `operate` sends a verb of that class, and `read_storage` reads a file
+one of the server's storages holds. A call outside the list is refused. A call
+inside it is then decided by the authorization graph for the instance's own
+principal, `sink:spools` here. So the module reaches what it declared and what
+the operator granted, and never more than either. An absent list is an instance
+that may do nothing as itself.
+
+The server gives a module no role above operator on a printer
+(ADR-20261201-qc4). So a module cannot send a `configure` verb or approve a
+registration (`admit_device`) as itself. Manager and owner on a printer are the
+only relations that carry `configure`, and manager on the driver resource kind
+is the only one that carries `admit_device`. The grant routes refuse all three
+for a module with `MODULE_GRANT_TOO_WIDE`. Both still work in a call the module makes for a person
+it is serving, when that person holds the action.
 
 The list takes any action the authorization graph holds, `view_audit` among
-them. That one is a declaration and not yet a gate. What a module receives
-on the event stream is decided by the graph alone. So an instance the operator
-granted `view_audit` on a printer reads that printer's
-`com.prusa.connect.device.command.authorized` frames, whether or not the word
-is in the list. Write it anyway: the install then prints what the module asks
-for, and an operator reads the request before they approve it.
+them. It is a declaration and not a gate. What a module receives on the event
+stream is decided by the graph alone. Manager is the only role that carries
+`view_audit`, and the server refuses manager for a module, so a module cannot be
+granted `view_audit`. Without it the `com.prusa.connect.device.command.authorized`
+frames do not reach the module.
+
+### Letting a person allow the module to operate a printer
+
+A module that acts on a printer with nobody behind the call, such as a queue
+that starts the next file at night, needs `operate` on that printer. The
+install does not give it. A person with `administer` on the printer gives it
+from the module's own page, with a switch. The grant is one record: the
+relation `operator` on that device, to the module's own instance. `host.self`
+names that instance, for example `sink:simple-queue`.
+
+The manifest must also list `operate` under `permissions:`, as the ceiling on
+what the module may do as itself (see [what a module may do as
+itself](#what-a-module-may-do-as-itself)). The ceiling gives nothing by itself.
+The grant gives `operate` on one printer at a time.
+
+```ts
+await host.client.writeGrant({
+  path: { object_type: 'device', object_id: deviceId },
+  body: { relation: 'operator', subject: host.self },
+});
+
+await host.client.withdrawGrant({
+  path: { object_type: 'device', object_id: deviceId },
+  query: { relation: 'operator', subject: host.self },
+});
+```
+
+Draw the switch only when the person may use it. The device's `actions` list
+says so:
+
+```ts
+const device = await host.client.getDevice({ path: { device_id: deviceId } });
+const mayGrant = device.actions?.includes('administer') ?? false;
+```
+
+- a person writes and withdraws the grant, through `host.client`, so the core
+  checks that person. The core refuses anyone without `administer`. The list
+  above only decides what to draw, so show the refusal when a write fails
+- the module never writes a grant, for itself or for anybody. Its process only
+  asks whether it holds it
+- the module asks the core whether it may operate the printer before each
+  action it takes by itself, and does not act without it. See [asking whether
+  somebody may still do something](#asking-whether-somebody-may-still-do-something).
+  A person who presses a button acts with their own rights, with the grant or
+  without
+- withdrawing the grant stops what the module does by itself from the next
+  check. It does not stop a print that is already running
+- keep no second setting that says the same. The grant is the answer
 
 ### Saying what the module needs
 
@@ -489,6 +571,7 @@ serving, and `GET /api/v1/resources/sink/spools` carries the reason in the
 | a module required that is not serving, or out of range | the instance retries, and starts by itself once that module serves | `RESOURCE_DEPENDENCY_MISSING` |
 | a `state.*` capability while no record backend serves | the instance retries, and starts by itself once a backend under `resources.db` serves | `RESOURCE_RECORDS_UNSERVED` |
 | two modules requiring each other | every instance in the ring stays `failed`, and the message names the ring | `RESOURCE_DEPENDENCY_CYCLE` |
+| a request header marked `required` that `service.request_headers` does not grant | the instance stays `failed` until the operator grants the header | `RESOURCE_HEADER_NOT_GRANTED` |
 
 `module add` prints the list, and refuses to install a module asking for a
 capability this build does not serve or a server version this build is not.
@@ -671,7 +754,7 @@ anything refuses, because half a module and half a skeleton compiles.
 
 Before it asks anything else, it checks the tools the module's halves are
 built with. A UI needs Node 22.12.0 or newer and pnpm, and a process needs Go
-1.26.11 or newer. pnpm only has to be installed, at any version. It switches
+1.27.5 or newer. pnpm only has to be installed, at any version. It switches
 itself to the version the generated `ui/package.json` pins. A missing or too-old tool
 stops it before anything is written, with one line per tool saying how to
 get it.
@@ -961,6 +1044,7 @@ Sign in, and the app draws what the manifest declared:
 | `settings` | `settings` | A tab on the module's own page under Settings, Extensions. |
 | `device-card` | `device_card` | One line on each printer's card in the listing, under its status. Text past one line is cut. |
 | `device-section` | `device_section` | A section at the foot of a printer's Status tab, after the core's own. |
+| `device-info-section` | `device_info_section` | A card with its title on a printer's Printer tab, under its Connection card and above Issues. |
 | `device-tab` | `device_tab` | A tab of the module's own on a printer's page, after the core's tabs. |
 | `dashboard-card` | `cards` | A card a person places on a dashboard, sized on its grid and drawn with the settings the person chose. |
 | `device-action` | `device_action` | An item in the action menu at the top of a printer's page. The module runs it with the printer's id. |
@@ -970,6 +1054,13 @@ Sign in, and the app draws what the manifest declared:
 | `file-tab` | `file_tab` | A tab of the module's own on a file's page, after the core's tabs. |
 | `camera-section` | `camera_section` | A section under each camera in a printer's Cameras tab. A module draws nothing for a camera it does not know. |
 | `camera-view` | `camera_view` | The live view of a camera of a type the module offers, drawn over its picture while a person plays it. |
+| `camera-overlay` | `camera_overlay` | The controls of a camera of a type the module offers, drawn over its picture wherever the picture is drawn. |
+| `device-file-action` | `device_file_action` | An item in the action menu of each file on a printer's Files tab. A folder has none. |
+| `device-upload-action` | `device_upload_action` | A choice for a file dropped on a printer's page. It runs once a copy is on its way, or once a file sent straight lands. |
+| `device-header` | `device_header` | A place under a printer's header and telemetry, above its tabs, with no frame or heading of the host's. |
+| `device-row` | `device_row` | A small control at the end of each printer in every view of the listing, with no frame of the host's. |
+| `job-column` | `job_column` | A column of the module's own in the Jobs listing, after the core's. The title is its heading. |
+| `job-section` | `job_section` | A section on a print's page, under the core's details. |
 
 <!-- end generated -->
 
@@ -1025,7 +1116,7 @@ on :8080, so the next start reads it.
 ```
 
 The declaration is written switched off. The keys that are a request rather
-than a grant, `permissions`, `checks`, `check_absent_people`, `list_people`, `calls`, `records_mib` and `events`, are left out
+than a grant, `permissions`, `checks`, `check_absent_people`, `list_people`, `calls`, `allowed_origins`, `records_mib` and `events`, are left out
 until you say yes. `-approve` writes them and switches the instance on.
 
 `-approve` also writes what the module needs to reach a printer. A module reads
@@ -1114,7 +1205,7 @@ reason under `reason` when it did not.
 
 The same admin role is needed whenever `approve` records what the module may
 do as itself. That includes a permission no grant answers, such as operate,
-`checks`, `check_absent_people` and `list_people`. A reinstall that takes a grant back needs it too, and a
+`checks`, `check_absent_people`, `list_people` and `allowed_origins`. A reinstall that takes a grant back needs it too, and a
 caller without it is refused before any file changes.
 
 A reinstall cannot tell a grant it wrote from the same grant an administrator
@@ -1247,6 +1338,20 @@ reads.
 offer, its digest and the permissions it asks for. An installed module carries
 `installed_version`, so a row whose `version` is newer is an update.
 
+`POST /api/v1/modules` installs only a release this server's own catalogue
+names: a row of `index.json`, an entry of `core.modules_local`, or the
+marketplace row for exactly that version. The request names the module and the
+version, and the server takes the release's address and digest from the row.
+`from` and `sha256` are optional in the body, and a value that differs from the
+row is refused with `MODULE_SOURCE_NOT_LISTED`. A row of `index.json` that names
+a release by URL carries its `sha256`. A row that names a local `.tar.gz` may
+carry one, and the archive is checked against it. A row that names a directory
+carries none. A row this server cannot install from is refused with
+`MODULE_NOT_OFFERED`, and an `index.json` that cannot be read fails the install
+as it fails the listing. A release older than the installed one is refused with
+`MODULE_DOWNGRADE_REFUSED` unless the body says `allow_downgrade`.
+`prusa-connect module add -from` is not affected by either rule.
+
 The server reads version 1 of the marketplace's API, at
 `/api/connect/v1/extensions`. That version only grows compatibly, and a
 breaking change gets a new path.
@@ -1265,7 +1370,8 @@ core:
 ```
 
 To read no marketplace, switch it off. The server then fetches nothing from
-it, and an install needs a release path or address in `from`:
+it, and an install takes only a release the local index or
+`core.modules_local` lists:
 
 ```yaml
 core:
@@ -1298,7 +1404,7 @@ except to loopback when the marketplace itself is configured on loopback over
 http, for local development. A failed download answers `MODULE_DOWNLOAD_FAILED`.
 
 An install with `approve` grants only what the operator was shown. The
-release's permissions, `checks`, events, `check_absent_people`, `list_people`, `records_mib` and `memory_mib` must be
+release's permissions, `checks`, events, `check_absent_people`, `list_people`, `allowed_origins`, `records_mib` and `memory_mib` must be
 within what the marketplace lists for it, and within `expect` when the request
 carries it. Anything more is refused with `MODULE_REQUESTS_CHANGED`. A release
 whose name another module already holds is refused with `MODULE_NAME_TAKEN`.
@@ -1492,7 +1598,7 @@ A consumer routes on two things, and the module names neither.
 
 | half | comes from | why not the module |
 | --- | --- | --- |
-| `type` | `com.github.aux.acme.spool-tracker` is the namespace the host derived from the type the operator installed. `spool.changed` is the name the operator wrote under `service.events` | a module that could mint a type could shadow a core type, publish under another module's namespace, or emit something no subscriber can route |
+| `type` | `com.github.aux.acme.spool-tracker` is the namespace the host derived from the type the operator installed. `spool.changed` is the name the operator wrote under `service.events` | a module minting its own type could shadow a core type or another module's, or emit what no subscriber routes |
 | `source` and `subject` | the instance, `sink:spools`, minted by the host from the ref in the operator's file | the hub routes on origin, so this is what decides who receives the frame |
 
 What the module names is the endpoint, `changed`, which selects a row of the operator's table, and the payload. There is no field on the wire for anything else, which is the same rule a script tier sink follows.
@@ -1544,7 +1650,7 @@ Two bounds are worth knowing before writing a producer. One payload is 8 KiB, so
 
 A module that wants to know what the fleet is printing reads two event types instead of polling. `bus.subscribe` with `com.prusa.connect.device.job.started` and `com.prusa.connect.device.job.settled` gives one frame when a print begins on any printer the module may see, and one when it stops. Both carry `job_id`, which is the id of the job row and joins the pair. The settled frame also carries `outcome`, one of `finished`, `failed`, `cancelled` and `unknown`. Beside it are the machine's own last word, the last progress, how long the machine says it printed and how much filament it says the print used. Both are state events, so a module that saved its cursor and was restarted is given the frames it missed, and neither is published twice for one print.
 
-Who started the print is not on either frame. The started frame carries the `command_id` of the instruction that began it, and none for a print somebody made at the machine's own screen. A module that holds `view_audit` reads the person from `com.prusa.connect.device.command.authorized` under the same id.
+Who started the print is not on either frame. The started frame carries the `command_id` of the instruction that began it, and none for a print somebody made at the machine's own screen. The person is on `com.prusa.connect.device.command.authorized` under the same id. Reading that frame takes `view_audit`, which the server does not grant to a module (ADR-20261201-qc4).
 
 ```go
 err := busapi.Subscribe(ctx, conn, busapi.SubscribeParams{
@@ -1631,6 +1737,10 @@ started, err := fleet.Print(ctx, deviceapi.PrintParams{
 A storage this server does not declare and a file it does not hold are one refusal, `deviceapi.ErrNoFile`. A module cannot read the list of storages out of the refusals it collects. A source that climbs out of its storage is `deviceapi.ErrInvalidQuery`, and it reaches neither the storage nor the printer. A path where the printer already holds a file or a folder is `deviceapi.ErrNameTaken`, and nothing is sent. The exception is a copy this server sent there itself from the same, unchanged file, which the printer starts with no transfer. A module may print the file again under another name.
 
 A print that answers with `command_id` has already had the printer's answer to the start command. When the printer refused it, the call fails with `deviceapi.ErrPrintRefused`. Nothing happened, so the module may start it again. When the printer took the command and then failed, the call fails with `deviceapi.ErrPrintFailed`. The printer may have begun, so the module reads its state before it starts the print again. Both messages carry the printer's own reason where it gave one. A print that answers with `transfer_id` sends the start command later, so a refused or failed start reaches the module as `device.command.settled` with `ok` false.
+
+## Landing a file without printing it
+
+`device.send` takes what `device.print` takes, and `storage` is required. It lands the file on the printer and sends no start command. It takes the same permissions, answers when the transfer has started, and keeps `keep_both` and `delete_source` as `device.print` does. The answer carries `transfer_id` and `path`. A printer that already holds the same file answers with `path` alone. A module names `core-device.send: "*"` under `require`, so a server without it refuses the install rather than printing.
 
 ## Reading a file in a storage
 
@@ -1719,7 +1829,7 @@ err := cameras.Accept(ctx, "", "bed-cam", jpeg)
 // errors.Is(err, cameraapi.ErrNoCamera): not declared, not visible, or not a push camera
 ```
 
-It takes `operate` on the camera, which is what the HTTP push route takes. When the module sends as itself, the host checks its `permissions:` list before the graph, so the manifest lists `operate`. Approving the install writes no grant for it. Whoever sets up the camera writes `device:<camera>#operator@sink:<instance>` through the grants API, so a module reaches only the cameras it was given. A frame is a JPEG of at most 8 MiB (ADR-20261106-2er).
+It takes `operate` on the camera, which is what the HTTP push route takes. When the module sends as itself, the host checks its `permissions:` list before the graph, so the manifest lists `operate`. Approving the install writes no grant for it. Whoever sets up the camera writes `device:<camera>#operator@sink:<instance>` through the grants API, so a module reaches only the cameras it was given. The server refuses to write `manager` or `owner` on a device for a module instance, with the code `MODULE_GRANT_TOO_WIDE` (ADR-20261201-qc4). A frame is a JPEG of at most 8 MiB (ADR-20261106-2er).
 
 A module that feeds cameras can show what it knows about each one, such as whether it is connected. It can also offer the settings only it can change. Declare a `camera-section` for that. It is drawn under every camera in a printer's Cameras tab and handed the camera's name, so the section draws nothing for a camera the module does not feed (ADR-20261106-xm4).
 
@@ -1736,6 +1846,15 @@ camera_types:
 A camera of the type is declared as `<namespace>/buddy3d`. The core runs it on its own generic camera, so no code of the module runs in the core. The module can hand it pictures with `camera.accept` at once, with no grant, for as long as the camera has the module's type. The module knows its cameras by their type, which the camera listing names.
 
 To draw a camera's live view, such as a direct WebRTC connection to the camera, declare a `camera-view`. It is drawn over the camera's picture while a person plays it, and only for a camera of a type the module offers (ADR-20261106-km2).
+
+The core turns a camera's picture, and the module's live view with it, by the camera's `rotation` setting: 0, 90, 180 or 270 degrees clockwise. The camera listing answers it as `rotation`. A module that offers its own control for it calls `rotate` on the library's `CameraSettings` store, from `@prusa/connect-ui/data`. The store keeps the camera's other settings, and the write takes the same right as every other change to a camera:
+
+```ts
+const settings = new CameraSettings(host.client);
+await settings.rotate('bed-cam', 90);
+```
+
+A module never turns the frames itself. A control that moves the camera, such as a pan pad, turns its directions back by the rotation, so up on the screen stays up.
 
 ## Checking that a file fits a printer
 
@@ -1846,6 +1965,37 @@ Each row has three fields: `Subject` is `user:<id>`, the same principal `Check` 
 
 The list is what the server holds at the moment of the call. Keep the subject, not the name, and ask `Check` again before you act for that person. The server writes one log line for each listing, naming the module and the number of rows.
 
+### Letting a page of another site call the server
+
+Some modules work with a page that another site serves. A slicer that runs in
+a browser on its own site sends a print to this server from that browser. A
+browser lets such a page read the server's answer only when the server names
+the page's origin, which is its scheme, host and port. So a module may ask for
+the origin in `module.yaml`:
+
+```yaml
+allowed_origins:
+  - https://slicer.example
+```
+
+A module with no process may ask too. Each entry is an exact `https` origin as
+a browser writes it. That is lower case, a host in ASCII, no path, and a port
+only when it is not 443. Write a name in another script in punycode. A
+manifest names at most 8, and a wildcard or an `http` origin is refused when
+the manifest is read.
+
+An older core refuses a manifest that carries `allowed_origins`. Set
+`require.core` to the first release that knows the key, in the way the section
+on [what the module needs](#saying-what-the-module-needs) explains.
+
+The operator sees `origin https://slicer.example` among the requests, and the
+origin is granted only on an approved install. The server then answers pages
+of that origin while the module is switched on. The origin leaves when the
+module is switched off or removed, with no restart. The grant gives the page
+no credential: it still needs one, such as the one the
+[app pairing](./scoped-credentials-and-app-pairing.md#pairing) gives
+(ADR-20261119-6be).
+
 ## Calling another module
 
 A module may call the routes of another module through the host, as a page
@@ -1892,6 +2042,182 @@ starts when the operator approved none of its calls, and each call answers
 
 A `GET` needs `view_resource` on the instance and everything else needs `operate_resource`, decided by the same graph as every other path under `/api/v1`. A caller the graph gives nothing is refused with `core.auth/ACCESS_DENIED` before the module runs. On a fresh server the one subject is administrator of `org:local` and holds both.
 
+A browser that opens your module's address with no credential gets a page
+from the core instead of the 401 problem document. It is answered 200, because
+a web view replaces a page answered 401 with its own error. The page shows your
+manifest's `title` and `summary`, and your module does not run. The rules are
+[ADR-20261125-eeh](../../../decisions/20261125-eeh-a-browser-with-no-credential-gets-a-page-at-a-module-address.md).
+
+### A route anybody may call
+
+Some requests come before a person has a credential, such as a device that
+announces itself before it is paired. A module lists such routes under
+`routes.public` in its manifest, each with a method and a path inside its
+mount:
+
+```yaml
+routes:
+  public:
+    - method: POST
+      path: /hooks/announce/
+    - method: GET
+      path: /devices/{serial}/
+```
+
+A segment written `{name}` matches any one segment. Every other segment
+matches only itself, and a trailing slash counts. On such a route the server
+does not ask who is calling and checks no permission. `routesapi.PrincipalOf`
+answers an empty string, even when the caller is signed in. The server still
+refuses a path with a `.` or `..` segment, passes only the usual headers, and
+holds the body to 1 MiB.
+
+The operator approves each route at install. Without `-approve` the install
+lists it as `public POST /hooks/announce/` among the requests, and the route
+needs a signed-in caller like any other. An approved install writes it to
+`service.public_routes`, and the operator may take one away there. Answer
+nothing on a public route that a person owns. The rules are
+[ADR-20261120-xys](../../../decisions/20261120-xys-a-module-route-may-take-no-caller-or-a-large-body-written.md).
+
+### A request body larger than 1 MiB
+
+A module that takes a file, such as G-code, lists the route under
+`routes.staged` with the largest body it asks for, from 1 to 4096 MiB. A
+staged route needs `needs.data`:
+
+```yaml
+needs:
+  data: true
+routes:
+  staged:
+    - method: PUT
+      path: /files/{name}
+      max_mib: 1024
+      title: Upload a print file
+```
+
+`title` is optional, at most 80 characters of plain text. It says in words
+what the route takes, and the extension's Uploads tab shows it in place of
+the method and path, which it puts under it. A title is not a request: a
+changed one in a new release asks the operator nothing.
+
+Each staged route is a request the operator approves, like a public route.
+An install without `-approve` names it `upload PUT /files/{name} up to 1024 MiB`
+and stages nothing, so the body comes on the request, held to 1 MiB. An approved install writes the route and its limit to
+`service.staged_routes`. The operator may change the limit later, from 1 to
+4096 MiB, on the extension's Uploads tab or with `staged_routes` on
+`PUT /api/v1/resources/{kind}/{name}`. A changed limit restarts the module.
+
+The module reads the limit it was granted from `grants.Staged`, and
+`grants.StagedMiB("PUT", "/files/{name}")` answers it for one route, written
+as the manifest writes it. A module that tells a client the largest file it
+takes reads it there and not from a setting of its own. A route the operator
+did not approve has no limit there.
+
+The server writes the body into `staged/` of the module's data directory
+under a random name, and then calls the module. `routesapi.BodyFileOf(r)`
+answers the file's path relative to the data directory, such as
+`staged/MZXW6YTBOI4DQMZTGQ2TMNZYHE`, and the body on the request is empty.
+Open it with `filepath.Join(dataDir, filepath.FromSlash(routesapi.BodyFileOf(r)))`,
+where `dataDir` is `grants.Data` from `wirerpc.ConfigureGranted`. The server
+deletes the file when the module answers, so move it first to keep it. The
+module has 30 seconds and one second for each MiB of the route's limit to
+answer, as long as the server waits for the body. A
+body over the limit is refused with `BODY_TOO_LARGE` before the module is
+called, and no file is left. A body whose `Content-Length` is over the limit
+is refused before the server reads any of it. An instance the operator granted
+no data directory gets the body on the request, held to 1 MiB.
+
+The server holds at most 4 staged bodies of one module at once, from the
+first byte until the module answers. One more is refused with
+`MODULE_UPLOADS_BUSY`, status 503 and `Retry-After`. A body the disk of the
+data directory has no room for, with 64 MiB to spare, is refused with
+`MODULE_STORAGE_FULL`, status 507, before any of it is read. A body that
+states no length needs room for the route's whole limit. A file the module
+keeps stays until the module removes it, so remove each one once it served
+its purpose. Two calls hand the file to the server without reading it again.
+Move it into `print/` and print it with `deviceapi.PrintParams.DeleteSource`,
+and the server deletes it once the print has settled. Or move it into
+`print/` and call `storageapi.Client.Move`, and the server puts it into a
+storage and deletes it from `print/` (ADR-20261123-vvb).
+
+### A request header the module reads
+
+The host passes a module only the request headers every module gets:
+`Accept`, `Accept-Language`, `Content-Language`, `Content-Type`, the
+`If-*` headers of a conditional request, `Range` and `User-Agent`. A module
+that speaks a protocol with headers of its own lists each one under
+`routes.headers` in its manifest, with a reason the operator reads. It may
+ask only for a header on the list the core keeps, today `Print-After-Upload`:
+
+```yaml
+routes:
+  headers:
+    - name: Print-After-Upload
+      reason: PrusaSlicer 2 says whether to print the file it uploads
+```
+
+A module asks for at most 8 headers, and each reason has at most 200
+characters, with no control or invisible character. The operator approves each header at install. An install
+without `-approve` passes no header and names each one as a request, such as
+`header Print-After-Upload (PrusaSlicer 2 says whether to print the file it uploads)`. An approved install writes
+the name to `service.request_headers`, and the operator may take one away
+there. The module reads a granted header with `r.Header.Get`, under its
+canonical name, on every route, staged ones included. A call from another
+module through `routes.call` carries only the headers every module gets.
+
+A module that cannot work without a header says `required: true` beside
+it. The host then does not start the instance while the operator has not
+granted the header, and the instance's state names it. An install without
+`-approve` lists it as `header Print-After-Upload, required (...)`. Mark a
+header required when answering without it would mislead the client, such as
+a print that is stored and never started.
+
+On a route anybody may call, the value of a granted header comes from an
+anonymous client, so the module trusts it no more than the body.
+
+A header that is not on the list is refused in the manifest. To use another
+one, propose it for the list with a change to the core. The change says
+which program sends the header and why it carries no credential, names no
+person and does not change the request the host authorized. These headers
+never join the list:
+
+| headers | why |
+|---|---|
+| `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`, `DPoP`, `X-Setup-Code` | they carry the caller's credential. With it the module could call the core as that person |
+| `Token`, `Fingerprint`, `Code` | they carry a printer's credential on its connection to this server |
+| `Host`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` | they describe one connection |
+| `Forwarded`, `Via`, `X-Forwarded-*`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` | the client can write them itself, so they say nothing true about it |
+
+Only request headers are granted this way. The headers of the module's answer
+are held to the same list for every module. The rules are
+[ADR-20261118-nnm](../../../decisions/20261118-nnm-a-module-asks-the-operator-for-the-request-headers-it-reads.md).
+
+### What a route may return
+
+A module's answers and the files of its bundle are data for the app and for
+other programs. They are not pages a person opens in a browser. The server
+sends `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'; sandbox` with every one, scripts
+included. A browser that renders an answer of type `text/html`,
+`image/svg+xml` or `application/xml` then shows a document that runs no script.
+A module's own `Content-Security-Policy` and `X-Content-Type-Options` are
+replaced, not merged.
+
+The server answers 403 `MODULE_SERVICE_WORKER_REFUSED` to a request that
+carries the `Service-Worker` header, which a browser sends to fetch a service
+worker script, and the module does not run. `Service-Worker-Allowed` stays out
+of every answer, because the response-header allowlist drops it. A module
+registers no service worker.
+
+A worker started from a module's script runs under the same policy and cannot
+fetch. A page of the app that loads a module's script with `import` or a
+script element runs it under the page's own policy. Return JSON, text, images,
+files or scripts. To show a page, draw it in the module's bundle, which the
+app loads as a script.
+
+The rules are
+[ADR-20261202-776](../../../decisions/20261202-776-a-module-answer-is-an-inert-document.md).
+
 ## Watch it fail
 
 A guide that only shows success proves little. Change one digit of the recorded checksum and restart:
@@ -1918,6 +2244,7 @@ The digest proves the file is the one that was installed. It says nothing about 
 | limit | value |
 | --- | --- |
 | one request or response body through the mount | 1 MiB |
+| one request body on an approved staged route | the limit the operator approved, at most 4096 MiB |
 | one record key | 150 bytes |
 | one record value | 64 KiB |
 | everything one namespace holds | 8 MiB, or what the operator granted |
@@ -1930,7 +2257,7 @@ A store refusal arrives as a typed error the sdk names, which is what `statusFor
 
 ### The headers a route sees
 
-The host passes a route only the headers it needs to answer: `Accept`, `Accept-Language`, `Content-Language`, `Content-Type`, the `If-*` conditions, `Range` and `User-Agent`. The person's `Cookie` and `Authorization` never reach the module, so a module cannot call the server as that person. `routesapi.PrincipalOf` says who is calling. A call from another module passes the same headers.
+The host passes a route only the headers it needs to answer: `Accept`, `Accept-Language`, `Content-Language`, `Content-Type`, the `If-*` conditions, `Range` and `User-Agent`. It also passes the headers the operator granted the module ([A request header the module reads](#a-request-header-the-module-reads)). The person's `Cookie` and `Authorization` never reach the module, so a module cannot call the server as that person. `routesapi.PrincipalOf` says who is calling. A call from another module passes only the headers every module gets, never the ones the operator granted.
 
 An answer reaches the person with these headers only: `Accept-Ranges`, `Cache-Control`, `Content-Disposition`, `Content-Language`, `Content-Range`, `Content-Type`, `ETag`, `Expires`, `Last-Modified`, `Retry-After`, `Vary` and `X-Content-Type-Options`. The host drops every other header. A cookie, a redirect and the security headers of the server's origin are the server's to set. These include the content security policy, HSTS, CORS and framing.
 
@@ -2249,7 +2576,7 @@ go run ./cmd/generate-client-sdk -module -check -document spool-tracker.json \
   -namespace com.github.aux.acme.spool-tracker -name @acme/prusa-connect-spool-tracker -out client
 ```
 
-The package holds `src/generated/operations.ts`, the rebased `openapi.json` that `openapi-typescript` renders `module-api.ts` from, and a `package.json` with a `peerDependencies` entry on `@prusa/connect` at the core's version and no `dependencies`. `src/index.ts`, `tsconfig.json` and `README.md` are written on the first run and are the author's after it. A caller writes `const spools = bind(local)` over a `PrusaConnect` and gets one method per operation, sent with the client's credential. A fragment carries no error registry and no event types, so the package ships none. A refusal is the core's `ApiError` with the module's own code as a string. `examples/service-plugin/client` is the package generated from the example's fragment, and a test in `cmd/generate-client-sdk` regenerates it and compares.
+The package holds `src/generated/operations.ts`, the rebased `openapi.json` that `openapi-typescript` renders `module-api.ts` from, and a `package.json` with a `peerDependencies` entry on `@prusa/connect` at the core's version and no `dependencies`. `src/index.ts`, `tsconfig.json` and `README.md` are written on the first run and are the author's after it. A caller writes `const spools = bind(local)` over a `PrusaConnect` and gets one method per operation, sent with the client's credential. The paths are generated under the namespace you pass to `-namespace`. The namespace a module runs under is set by its install path, and a fork or a local build can differ. A page therefore writes `bind(host.client, host.namespace)`, and each request is sent to the mount the module is installed at. `bind(client)` with no second argument uses the generated namespace. A value that is not a module namespace throws when it is bound. A module namespace is two or more lowercase DNS labels joined by dots, at most 96 bytes in all, which is what a host gives a module. A fragment carries no error registry and no event types, so the package ships none. A refusal is the core's `ApiError` with the module's own code as a string. `examples/service-plugin/client` is the package generated from the example's fragment, and a test in `cmd/generate-client-sdk` regenerates it and compares.
 
 ## Giving a module a page
 
@@ -2342,6 +2669,108 @@ opens, and when the module's page under Settings, Extensions opens. So a page or
 a settings tab opened straight from its address sees the printers too. Check
 `fleet.loaded` and `fleet.error` before you say that no printer has something.
 
+### Keeping a page live
+
+A page that reads its data once shows old numbers after something changes. Do
+not poll with a timer. The server sends an event when something changes, and
+`host.client.events()` gives the page those events as a loop. [Using the API
+from a page](./using-the-api-from-a-page.md#subscribe-to-the-event-stream)
+explains the stream itself.
+
+This example follows an event of the module's own. Its type is the module's
+namespace, then the name the operator wrote under `service.events` (see [where
+the two halves come from](#where-the-two-halves-come-from)). The client knows
+the core's event types only, so the module's own type needs a cast.
+
+```ts
+import { ApiError } from '@prusa/connect';
+import type { ModuleHost } from '@prusa/connect-ui/slots';
+
+interface SpoolChange {
+  spool_id: number;
+  remaining_weight_g: number;
+}
+
+export const follow = (
+  host: ModuleHost,
+  on: (change: SpoolChange | undefined) => void,
+): void => {
+  const own = `${host.namespace}.spool.changed`;
+  const types = [own] as never[];
+
+  void (async () => {
+    try {
+      for await (const event of host.client.events({
+        types,
+        signal: host.signal,
+      })) {
+        on(event.type === own ? (event.payload as SpoolChange) : undefined);
+      }
+    } catch (err) {
+      // The server ended the stream. The page keeps what it has. Anything
+      // else, such as an error thrown by `on`, is a bug and surfaces.
+      if (!(err instanceof ApiError)) throw err;
+    }
+  })();
+};
+```
+
+- pass `signal: host.signal`. The loop then ends when the person signs out, and
+  no stream stays open for the next person
+- handle `com.prusa.connect.stream.continuity.lost`. The server sends it
+  whatever `types` says, when it could not keep every event. The example
+  passes `undefined` to `on` for any event that is not the module's own, and
+  the page then reads its data from the API once
+- catch only the `ApiError` the loop throws. It ends when the server stops the
+  stream, for example when the credential is no longer accepted. Rethrow
+  anything else, or an error in your callback stops the page from updating
+  without a trace
+
+A module's frame is small (see [what a reader
+receives](#what-a-reader-receives)), so put an id in it and read the rest from
+the module's own route.
+
+### Asking before a step that cannot be undone
+
+A button that deletes, revokes or stops something asks first. Use
+`ConfirmDialog` from `@prusa/connect-ui/primitives`, so the question looks like
+every other one in the app. Four props are required: `title`, `description`,
+`confirmLabel` and `onConfirm`.
+
+```svelte
+<script lang="ts">
+  import { Button, ConfirmDialog } from '@prusa/connect-ui/primitives';
+
+  import { heldHost } from './host';
+
+  let { onRemove }: { onRemove: () => void } = $props();
+
+  const t = heldHost().t;
+</script>
+
+{#snippet removeTrigger({ props }: { props: Record<string, unknown> })}
+  <Button {...props} variant="destructive">{t('spools.remove.action')}</Button>
+{/snippet}
+
+<ConfirmDialog
+  trigger={removeTrigger}
+  title={t('spools.remove.title')}
+  description={t('spools.remove.note')}
+  confirmLabel={t('spools.remove.confirm')}
+  onConfirm={onRemove}
+/>
+```
+
+The `trigger` snippet is the button that opens the dialog. A screen that opens
+the dialog from somewhere else, such as a menu item, passes `open` and
+`onOpenChange` instead and leaves `trigger` out.
+
+- `confirmLabel` is the verb, such as "Remove". Never "OK"
+- `description` says what will happen and that it cannot be undone
+- the dialog is red by default. Pass `variant="confirm"` for an act that loses
+  nothing, such as an install
+- pass `confirmDisabled` while what the dialog acts on is still being read
+
 ### Hiding a page while a feature is off
 
 A module with a process can take its own page out of the sidebar while it
@@ -2371,6 +2800,54 @@ off, and again each time it changes. The listing carries the list as
 so an open app takes the page out of its sidebar at once. The page's address
 still opens it, so the page itself says that the feature is off. You cannot
 show an entry the operator hid.
+
+### Showing a page inside PrusaSlicer
+
+PrusaSlicer 3 can open a page of this server in its own window. The slicer
+opens a page session and sets its cookie in the window, so your page signs
+its requests through `host.client` as on any other page. The page never
+receives the slicer's credential. ADR-20261112-2eb rules 4 to 6 hold the
+rules.
+
+Open your page with `?embed=1`, as in `/m/<namespace>/spools?embed=1`. The
+app then draws the page without the sidebar and the header. The person still
+has to be signed in. A core page ignores the parameter.
+
+Your page talks to the slicer through `slicer`, from the library:
+
+```ts
+import { slicer } from '@prusa/connect-ui/slicer';
+
+if (slicer.available) {
+  const stop = slicer.on('requestcompatibleprinter', (params) => {
+    pick(params.printerModel, params.nozzleDiameter);
+  });
+  slicer.post({ action: 'WEBAPP_READY', componentName: 'spools' });
+}
+```
+
+| member | what it does |
+| --- | --- |
+| `available` | true when PrusaSlicer shows the page |
+| `post(message)` | sends a message to the slicer, and answers false outside it |
+| `on(name, listener)` | calls `listener` with the data of each event of that name, and answers a function that stops it |
+
+`post` takes the messages the slicer reads:
+`REQUEST_CONFIG`, `SELECT_PRINTER`, `WEBAPP_READY`,
+`REQUEST_OPEN_IN_BROWSER`, `CLOSE_DIALOG`, `REQUEST_FILE_DOWNLOAD` and
+`PRINT`. The type `SlicerMessage` lists the fields of each.
+
+`on` hears the window events the core app sends for each call of the slicer:
+
+| event | the slicer called | the data |
+| --- | --- | --- |
+| `slicerinit` | `init` | the options: `language`, `clientVersion` and `colorMode` |
+| `logout` | `logout` | `null` |
+| `requestcompatibleprinter` | `requestCompatiblePrinter` | the printer the sliced file needs |
+
+The core app already renews the page session, sets the language and the theme, and
+opens a link with `target="_blank"` in the system browser. Your page does
+not do any of these again.
 
 ## Adding to a printer
 
@@ -2402,17 +2879,35 @@ ui:
 | --- | --- |
 | `contributes.device_card` | one line on the printer's card in the listing's `cards` view, cut to fit |
 | `contributes.device_section` | a section at the foot of the printer's Status tab, after the core's own |
+| `contributes.device_info_section` | a card on the printer's Printer tab, under its Connection card and above Issues. The host draws the card and its title, and the component draws the content |
 | `contributes.device_tab` | a tab of its own after the core's tabs, at `/printers/<id>/<namespace>.<id>` |
 | `contributes.device_action` | an item in the kebab menu at the top of the printer's page |
 
-Every one of the four hands its component, or its `run` function, the
-printer's id as `deviceId`. A `device-card`, `device-section` and
-`device-tab` entry carry an `id` and a `title`, like a settings pane. A
+Every one of the five hands its component, or its `run` function, the
+printer's id as `deviceId`. A `device-card`, `device-section`,
+`device-info-section` and `device-tab` entry carry an `id` and a `title`, like a settings pane. A
 `device-action` entry also carries an `icon` and `destructive`. The bundle
 registers `run(deviceId)` for it instead of a component. The host draws the
 title and icon from the manifest before the bundle loads, disables the item
 while `run` is pending, and shows a rejection as a toast. It asks no
 confirmation of its own.
+
+### A control that shows only sometimes
+
+Two more slots draw a small control of yours and nothing of the host's:
+no frame, no heading and no gap. ADR-20261112-62y holds the rules.
+
+| key | where the component sits |
+| --- | --- |
+| `contributes.device_header` | on the printer's page, under the header and its readings, above the tabs |
+| `contributes.device_row` | at the end of each printer in the listing, in the cards, the camera frames, the rows and the table |
+
+The host draws only what your bundle registers. Declare the entry in the
+manifest, and call `host.register.deviceHeader` or `host.register.deviceRow`
+only when the control applies. A module that registers nothing, or a
+component that draws nothing, leaves the page as it was. On the listing, keep
+the control to one icon button with a `label`: it sits beside the printer's
+state on a card and in the last column of the table.
 
 See the [module slots reference](./reference/module-slots.md) for every
 slot's area, form and a YAML example of its own.
@@ -2460,6 +2955,126 @@ manifest. Name the first release that reads it in `require.core`, as
 No printer of the demo is resident, so on the demo such an entry shows on no
 printer. To see it while you develop, remove `devices`, and add it again
 before you publish the module.
+
+### What a module's page may load
+
+The app's page is sent with a Content-Security-Policy, and a module's code runs
+in that page. A module may:
+
+- load its own files and the core's, from the origin of the server
+- call `eval` or `new Function`, which the page allows for the PrusaSlicer web view
+- call the routes of the core and of its own mount with `host.client`
+- show an image from the same origin, a `data:` address or a `blob:` address
+- inject its stylesheet, and set style attributes
+- show a camera through `srcObject` or a same-origin address
+
+A module may not:
+
+- `import()` or load a script from another origin
+- call `fetch`, open an `EventSource` or a `WebSocket`, or send a beacon to another origin
+- show an image, a font or a media file from another origin
+- run an inline script, or load a script element from another origin
+- frame a page of another origin, which includes a device's own page (see below)
+- submit a form to another origin
+- start a Web Worker, a shared worker or a service worker
+
+A link to another site (`<a href>`) still works, because it is a navigation.
+Data from another origin goes through the module's own server half, which
+reaches it and answers on the module's mount.
+
+The policy is defence in depth. A link, `window.open` or a navigation to
+another site still leaves the origin, and the address it opens can carry data.
+So the policy lowers what a faulty or hostile bundle can do, and it is no
+promise.
+
+A file of the module's bundle, or an answer of the module's route, that a
+browser opens as a document runs no script and loads nothing. The server sends
+it with `default-src 'none'; sandbox`. So a module cannot show its own HTML
+file in a frame or a pop-up. It renders its UI in the app's page.
+
+### Framing a device's own page in a tab
+
+A device may serve a web UI of its own. The app's Content-Security-Policy
+does not yet allow a frame of a device's page, because the server does not
+know the origin of the page. Until it does, link to the device's page and
+let the person open it in a new window. The rest of this section describes the
+isolated page and what the frame needs when it is allowed.
+
+A module's tab can show that page in a frame. Some device pages need `SharedArrayBuffer`. A WebAssembly
+app with threads is one example. The browser gives `SharedArrayBuffer` to
+the page in the frame only when the page around the frame is cross-origin
+isolated too.
+
+A `device_tab` entry asks for that with `cross_origin_isolated: true`:
+
+```yaml
+    device_tab:
+      - id: console
+        title: Device page
+        cross_origin_isolated: true
+```
+
+The server then sends `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp` with the app's page at the tab's
+address, and with no other page. The app opens the tab with a full page
+load, and leaves it the same way. When the app itself runs in a frame of
+another page, the tab opens in a new browser tab instead. A frame inside a
+page that is not isolated is never isolated. On plain HTTP at a
+network address, the app opens the tab like any other, because nothing can
+be isolated there.
+
+What the isolated page costs:
+
+- A resource from another origin, such as an image, a font or a script, loads
+  there only when its server sends `Cross-Origin-Resource-Policy` or allows
+  CORS. That holds for every part of the printer's page while the tab is
+  open, other modules' parts included.
+- Opening or leaving the tab loses a file for a printer while it is still
+  uploading from this browser or waits there to be sent. So the browser asks
+  the person first.
+- Isolation works only on HTTPS or on `localhost`.
+- A frame of the module's own HTML file runs no script and loads nothing,
+  because the server sends it with `default-src 'none'; sandbox`. A worker
+  started from the module's URL is refused on every page, because the app's
+  policy carries `worker-src 'none'`.
+
+What the device's page and the frame need, which the server cannot add:
+
+- The device's page sends `Cross-Origin-Embedder-Policy: require-corp` and
+  `Cross-Origin-Resource-Policy: cross-origin`. With `same-site`, Chrome
+  blocks the frame when the pages are opened at an IP address, even at one
+  address on two ports.
+- The frame carries `allow="cross-origin-isolated"`. Without it, Chrome does
+  not isolate the frame.
+- On HTTPS, the device's page is HTTPS too. A browser blocks a frame served
+  over plain HTTP inside a page served over HTTPS. So the frame works on
+  `localhost`, or with certificates the browser trusts on both sides.
+- A browser blocks a frame whose certificate it has not accepted and offers
+  no way to accept it there. Give the tab a link that opens the device's page
+  in a window of its own, and a way to reload the frame.
+
+The component can say what is missing instead of showing a device page that
+does not work. First check `window.top !== window.self`. It is true when the
+app runs in a frame of another page, whatever the flags below say. When it is
+true, offer a link that opens the tab in a new browser tab. Otherwise read
+`window.crossOriginIsolated` and `window.isSecureContext`:
+
+| `crossOriginIsolated` | `isSecureContext` | what it means |
+| --- | --- | --- |
+| true | true | the page is isolated, and the framed page may use `SharedArrayBuffer` |
+| false | false | the app was opened over plain HTTP at a network address |
+| false | true | a proxy removed the headers, or the browser cannot isolate the page |
+
+The server isolates the tab's address on every printer, even where a
+`devices` block keeps the tab off it. On such a printer the address opens the
+printer's first tab, **Now**, on an isolated page. The server does not isolate a tab that the
+module or the operator hides.
+
+A manifest is refused when an entry of any slot other than `device_tab`
+carries `cross_origin_isolated`, or when the value is not true or false. An
+older core does not know the key and refuses the manifest as well. Put the
+first release that reads it in `require.core`
+([saying what the module needs](#saying-what-the-module-needs)).
 
 ## Adding to a file in storage
 
@@ -2566,6 +3181,69 @@ The call carries a read handle for the one file. Through it the module reads tha
 The core keeps its own reader. When the module is not serving, fails, answers over a bound of `sdk/fileapi` or takes too long, the core reads the file itself and a person sees no error. A listing waits two seconds for the picture, and a file's page waits twenty. A late answer is kept for the next time the file is shown. Answers are kept per file version and per release of the module, so an update of the module asks again.
 
 The stat route of the file carries `analysis`, with the module that answered, the title, the facts and the objects. A `file_view` reads it from there.
+
+## Adding to a job
+
+A module often knows something about a print that the core does not, such as
+the grams each print took from each spool. Two slots show it, one in the Jobs
+listing and one on a print's page:
+
+```yaml
+require:
+  core: ">=0.1.0-beta.3"
+ui:
+  entry: ui/index.js
+  library: ">=0.1.0 <1.0.0"
+  contributes:
+    job_column:
+      - id: grams
+        title: Filament
+    job_section:
+      - id: grams
+        title: Filament used
+```
+
+`require.core` names the first release that has these slots. A core before it refuses
+the manifest, because it does not know the keys `job_column` and `job_section`.
+
+| key | what it does |
+| --- | --- |
+| `contributes.job_column` | a column of the module's own in the Jobs listing, after the core's. The `title` is its heading |
+| `contributes.job_section` | a card on a print's page, under the core's details. The `title` is its heading |
+
+Both hand the component the print's id as `jobId`. It is the id that the
+`/api/v1/jobs` routes and the `com.prusa.connect.device.job.started` and
+`com.prusa.connect.device.job.settled` events carry, so the module can file its
+own data under it. The bundle registers one component for each entry:
+
+```ts
+host.register.jobColumn('grams', GramsCell);
+host.register.jobSection('grams', GramsSection);
+```
+
+```svelte
+<script lang="ts">
+  import { heldHost } from './host';
+
+  let { jobId }: { jobId: string } = $props();
+
+  const t = heldHost().t;
+</script>
+
+<span class="tabular-nums" data-job={jobId}>{t('grams.cell')}</span>
+```
+
+Replace the text with the value the module keeps for that print.
+
+- draw nothing for a print the module knows nothing about. A section whose
+  component draws nothing is hidden with its title, so no empty card shows
+- keep a cell to one short value. The host draws no frame around it, and the
+  column folds away in a narrow table
+- read the values for many prints in one request. The listing draws one cell
+  for each print on the page, so a request in each cell is a request for each
+  row
+- the heading comes from the manifest and not from the bundle. The listing
+  shows the column before the bundle loads
 
 ## Sharing a component with other modules
 
@@ -2706,7 +3384,10 @@ draw no link, because a click there moves the card.
 A card often links to the module's own page. A module does not know the
 namespace it was installed under, so ask the host for the address:
 `host.pageHref('parts')` answers `/m/<namespace>/parts`, and a query such as
-`?part=12` can follow it.
+`?part=12` can follow it. `host.namespace` is the namespace itself, for a
+module that builds the id of its own tab or the address of its own routes.
+`host.self` is the module's own instance as the server's grants name it, such
+as `sink:simple-queue`, for a page that lets the module act by itself.
 
 A few rules keep a wall of cards cheap for the printers and safe for the
 page:
@@ -2920,9 +3601,7 @@ store stops too, and sends nothing more. Your own work is yours to stop:
 let held: ModuleHost | undefined;
 
 export default defineModule((host) => {
-  const timer = setInterval(refresh, 5000);
   host.signal.addEventListener('abort', () => {
-    clearInterval(timer);
     held = undefined;
   });
   if (!host.signal.aborted) held = host;
@@ -2930,7 +3609,52 @@ export default defineModule((host) => {
 });
 ```
 
+A stream opened with `signal: host.signal` ends by itself when the signal
+fires. [Keeping a page live](#keeping-a-page-live) shows one.
+
 `host.store` keeps its records on the server for each person.
+
+The store reads its records from the server once, when your module starts.
+Until that read answers, `host.store.loaded` is `false` and `get` shows only
+what the browser cached. `await host.store.ready()` waits for the answer. It
+also returns when the read failed, and then `host.store.error` says why. A
+refused write sets `error` too, and puts the old value back unless a newer
+write to the same key is still on its way. A successful write clears an error
+that was raised before that write was sent. No write clears the error of a
+failed read, because the module is then drawing the browser cache. A write
+error hides it until that error is cleared. A write made before the first
+read answers keeps its value and its error. `loaded` and `error` are reactive,
+so read them in the component that shows them.
+
+```svelte
+<script lang="ts">
+  const store = heldHost().store;
+</script>
+
+{#if store.loaded}
+  <input
+    value={store.get('unit') ?? 'grams'}
+    onchange={(e) => store.set('unit', e.currentTarget.value)}
+  />
+  {#if store.error}<p role="alert">{store.error.message}</p>{/if}
+{/if}
+```
+
+A store you wrote yourself for a test needs these three members too:
+`loaded`, `error` and `ready`.
+
+What your module holds is for one person. When that person signs out, the
+session expires, or another person signs in, the app loads a new page. Your
+module's code, its variables and anything it changed in the page are gone, and
+the next person's page runs your setup again. The app also removes everything
+in `localStorage` and `sessionStorage` that it does not keep for itself, so a
+key your module wrote there is not there for the next person. The app also
+clears this storage when somebody signs in on a browser that another person
+used last. The new page clears again, so a key written while the page unloads
+is removed too. Do not remove the app's own keys. The same goes for IndexedDB
+databases and Cache API caches, and a service worker your module registers is
+removed. Cookies are not removed, so do not keep a person's data in cookies.
+Keep a module's records in `host.store`, not in raw `localStorage`.
 
 The manifest's `entry` names the built file, relative to the bundle root. With
 the defaults above, and `dist/` as the directory the `asset` declaration

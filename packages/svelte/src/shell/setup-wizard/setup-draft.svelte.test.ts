@@ -30,6 +30,7 @@ describe('the draft', () => {
     first.code = 'K7QD-3M9X-TP2A';
     first.answer('core.site', 'workshop');
     first.mqttOn = true;
+    first.mqttRead = true;
     first.mqttPassword = 'broker secret';
 
     const reloaded = new SetupDraft(local, tab);
@@ -41,6 +42,7 @@ describe('the draft', () => {
     expect(reloaded.code).toBe('K7QD-3M9X-TP2A');
     expect(reloaded.answers).toEqual({ 'core.site': 'workshop' });
     expect(reloaded.mqttOn).toBe(true);
+    expect(reloaded.mqttRead).toBe(true);
     expect(reloaded.mqttPassword).toBe('broker secret');
   });
 

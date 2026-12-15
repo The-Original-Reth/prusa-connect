@@ -1,15 +1,19 @@
 // What the page is told about how it should look, and what it draws when the
-// server cannot say. The four values decide the browser tab, the first theme,
-// the first language and the brand colour, so a wrong fallback is a page a
-// person watches change under them.
+// server cannot say. The three values decide the browser tab, the first theme
+// and the first language, so a wrong fallback is a page a person watches
+// change under them.
 import { flushSync } from 'svelte';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { AppSettings, UI_DEFAULTS } from './app-settings.svelte';
+import {
+  AppSettings,
+  READ_TIMEOUT_MS,
+  UI_DEFAULTS,
+} from './app-settings.svelte';
 import type { AppSettingsClient, UiSettings } from './services/app-settings';
 import { StubApiError } from './stubs';
 
-/** A server that answers the four keys, counting how often it was asked. */
+/** A server that answers the three keys, counting how often it was asked. */
 const stubUi = (
   answer: Partial<UiSettings>,
 ): { client: AppSettingsClient; readonly calls: number } => {
@@ -25,13 +29,13 @@ const stubUi = (
           title: 'Prusa Connect',
           default_language: 'en',
           theme: 'system',
-          skin: 'prusa',
           dashboards: true,
           printer_custom_ca: false,
           printer_admission: 'approval',
           diagnostics: true,
           modules: true,
           upgrades: true,
+          max_upload_bytes: 200 * 1024 * 1024,
           ...answer,
         });
       },
@@ -48,14 +52,13 @@ const refusing = (): AppSettingsClient => ({
 });
 
 describe('before the server has answered', () => {
-  it('draws the same four values a server nobody configured serves', () => {
+  it('draws the same three values a server nobody configured serves', () => {
     const settings = new AppSettings(stubUi({}).client);
 
     expect(settings.asked).toBe(false);
     expect(settings.title).toBe(UI_DEFAULTS.title);
     expect(settings.defaultLanguage).toBe(UI_DEFAULTS.defaultLanguage);
     expect(settings.theme).toBe(UI_DEFAULTS.theme);
-    expect(settings.skin).toBe(UI_DEFAULTS.skin);
   });
 });
 
@@ -112,12 +115,11 @@ describe('how a new printer joins', () => {
 });
 
 describe('what the server said', () => {
-  it('reaches all four getters', async () => {
+  it('reaches all three getters', async () => {
     const stub = stubUi({
       title: 'Workshop floor',
       default_language: 'cs',
       theme: 'dark',
-      skin: 'slicer',
     });
     const settings = new AppSettings(stub.client);
 
@@ -129,17 +131,34 @@ describe('what the server said', () => {
     expect(settings.title).toBe('Workshop floor');
     expect(settings.defaultLanguage).toBe('cs');
     expect(settings.theme).toBe('dark');
-    expect(settings.skin).toBe('slicer');
+  });
+
+  // A server of an older build still names the brand file it was configured
+  // with. The page has one appearance and reads past it.
+  it('reads an answer that still carries skin', async () => {
+    const older = {
+      title: 'Workshop floor',
+      theme: 'dark',
+      skin: 'slicer',
+    } as const;
+    const settings = new AppSettings(stubUi(older).client);
+
+    await settings.read();
+    flushSync();
+
+    expect(settings.error).toBeUndefined();
+    expect(settings.title).toBe('Workshop floor');
+    expect(settings.theme).toBe('dark');
+    expect(settings).not.toHaveProperty('skin');
   });
 
   it('keeps the default for a key it left empty', async () => {
-    const settings = new AppSettings(stubUi({ title: '   ', skin: '' }).client);
+    const settings = new AppSettings(stubUi({ title: '   ' }).client);
 
     await settings.read();
     flushSync();
 
     expect(settings.title).toBe(UI_DEFAULTS.title);
-    expect(settings.skin).toBe(UI_DEFAULTS.skin);
   });
 
   // The server refuses a fourth theme at startup, so this is a server of
@@ -178,6 +197,32 @@ describe('one flight', () => {
 });
 
 describe('a server that cannot answer', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // The first screen waits for the read, so a server that never answers
+  // would leave it blank.
+  it('gives up on a server that does not answer in time, and draws the defaults', async () => {
+    const deadline = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(AbortSignal.abort());
+    const settings = new AppSettings({
+      getUiSettings: (_params, signal) =>
+        new Promise((_resolve, reject) => {
+          if (signal?.aborted === true) reject(signal.reason as Error);
+        }),
+    });
+
+    await settings.read();
+    flushSync();
+
+    expect(deadline).toHaveBeenCalledWith(READ_TIMEOUT_MS);
+    expect(settings.asked).toBe(true);
+    expect(settings.error).toBeInstanceOf(Error);
+    expect(settings.defaultLanguage).toBe(UI_DEFAULTS.defaultLanguage);
+  });
+
   it('answers the question too, keeps the fault, and draws the defaults', async () => {
     const settings = new AppSettings(refusing());
 
@@ -189,7 +234,6 @@ describe('a server that cannot answer', () => {
     expect(settings.title).toBe(UI_DEFAULTS.title);
     expect(settings.defaultLanguage).toBe(UI_DEFAULTS.defaultLanguage);
     expect(settings.theme).toBe(UI_DEFAULTS.theme);
-    expect(settings.skin).toBe(UI_DEFAULTS.skin);
   });
 
   it('says whether the server keeps dashboards, and assumes it does until it answers', async () => {

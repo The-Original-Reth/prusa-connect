@@ -1,6 +1,7 @@
 package simulator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -77,7 +78,9 @@ func isBusyLine(line string) bool {
 // a timer. A test inside a synctest bubble sees the move end on the first
 // telemetry frame past the deadline and never on a goroutine it did not start.
 func (p *Printer) endBusyLocked() {
-	if p.state != stateBusy || time.Now().Before(p.busyUntil) {
+	p.finishFilamentLocked()
+
+	if (p.state != stateBusy && p.busyResume != statePaused) || time.Now().Before(p.busyUntil) {
 		return
 	}
 
@@ -133,9 +136,26 @@ func (p *Printer) telemetryLoop(ctx context.Context) error {
 			return nil
 		}
 
-		payload, finished := p.nextTelemetry()
+		// A stalled start blocks the loop that sends telemetry on a real
+		// printer. See SetStartStall and SetSilent.
+		if p.isQuiet() {
+			timer.Reset(p.period())
 
-		if err := p.writeText(conn, payload); err != nil {
+			continue
+		}
+
+		finished := p.advance()
+
+		if err := p.finishFilament(conn); err != nil {
+			return err
+		}
+
+		if err := p.announceState(conn); err != nil {
+			return err
+		}
+
+		// Built after the STATE_CHANGED, so the frame is never older than it.
+		if err := p.writeText(conn, p.telemetryFrame()); err != nil {
 			return fmt.Errorf("telemetry: %w", err)
 		}
 
@@ -149,15 +169,18 @@ func (p *Printer) telemetryLoop(ctx context.Context) error {
 	}
 }
 
-// nextTelemetry advances the print by one frame and encodes the result.
-// finished is true on the frame that completed the job.
-func (p *Printer) nextTelemetry() (payload []byte, finished bool) {
+// advance moves the print on by one frame, and reports true on the frame that
+// completed the job.
+func (p *Printer) advance() (finished bool) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 
 	p.endBusyLocked()
 
-	if p.state == statePrinting {
+	if p.state == statePrinting && p.filamentOp == nil {
+		before := p.progress()
 		p.job.printed++
+		p.feed(before, p.progress())
 
 		if p.job.frames > 0 && p.job.printed >= p.job.frames {
 			p.state = stateFinished
@@ -169,8 +192,13 @@ func (p *Printer) nextTelemetry() (payload []byte, finished bool) {
 		}
 	}
 
-	frame := p.telemetryFields()
+	return finished
+}
 
+// telemetryFrame encodes one telemetry frame of the state as it stands.
+func (p *Printer) telemetryFrame() []byte {
+	p.mu.Lock()
+	frame := p.telemetryFields()
 	p.mu.Unlock()
 
 	encoded, err := json.Marshal(frame)
@@ -180,7 +208,7 @@ func (p *Printer) nextTelemetry() (payload []byte, finished bool) {
 		encoded = []byte("{}")
 	}
 
-	return encoded, finished
+	return encoded
 }
 
 // telemetryFields builds one frame. The caller holds the lock.
@@ -222,6 +250,19 @@ func (p *Printer) telemetryFields() map[string]any {
 		fields["target_bed"] = 0.0
 		fields["axis_x"] = 0.0
 		fields["axis_y"] = 0.0
+	}
+
+	// A load or unload heats the nozzle, and the firmware names the G frame
+	// running it in every frame until it ends.
+	if target, heating, ok := p.filamentHeat(0); ok {
+		fields["target_nozzle"] = target
+		if !heating {
+			fields["temp_nozzle"] = target
+		}
+	}
+
+	if p.filamentOp != nil {
+		fields["command_id"] = p.filamentOp.id
 	}
 
 	if p.hasChamber() {
@@ -414,6 +455,24 @@ func (p *Printer) progress() int {
 	return p.job.printed * fullProgress / p.job.frames
 }
 
+// announceState sends a STATE_CHANGED when the state moved since the last one,
+// before the telemetry frame that says the same. The firmware sends one on
+// every change of its state, whatever moved it, and the frame after it. It
+// counts a machine that has announced nothing yet as IDLE, so a machine that
+// starts idle sends none.
+func (p *Printer) announceState(conn *websocket.Conn) error {
+	p.mu.Lock()
+	p.endBusyLocked()
+	state, moved := p.state, p.state != cmp.Or(p.announced, stateIdle)
+	p.mu.Unlock()
+
+	if !moved {
+		return nil
+	}
+
+	return p.send(conn, event{Event: eventStateChanged, State: state})
+}
+
 // announceFinished reports the print that just completed, under the id of the
 // command that started it.
 //
@@ -506,7 +565,7 @@ func (p *Printer) startJob(id uint32, path string) bool {
 		p.nextJobID = 0
 	}
 
-	p.job = job{id: id, path: path, frames: frames}
+	p.job = job{id: id, path: path, frames: frames, canceled: make([]bool, labelledObjects)}
 	p.lastJob = p.job
 	p.state = statePrinting
 	p.jobState = statePrinting
@@ -638,9 +697,32 @@ func (p *Printer) jobDataLocked() map[string]any {
 	// to shorten, so a plainly named print reaches a host with a path and no
 	// display name. A simulator that filled the field in would hide the case
 	// the host has to handle.
+	//
+	// No "job_id" either. The firmware puts the number on the envelope, and
+	// only while the machine holds a print: see send.
 	return map[string]any{
-		"state":  state,
-		"path":   reported.path,
-		"job_id": reported.id,
+		"state": state,
+		"path":  reported.path,
 	}
+}
+
+// finishFilament answers each G frame whose load or unload ended with
+// FINISHED, and then volunteers an INFO, because the material changed. The
+// firmware sends INFO whenever the material of a tool changes.
+func (p *Printer) finishFilament(conn *websocket.Conn) error {
+	done := p.takeFilamentDone()
+
+	for _, id := range done {
+		if err := p.send(conn, event{
+			Event: eventFinished, CommandID: &id, State: p.State(), Data: map[string]any{AnswerKey: gcodeOK},
+		}); err != nil {
+			return err
+		}
+	}
+
+	if len(done) > 0 {
+		p.volunteerInfo()
+	}
+
+	return nil
 }

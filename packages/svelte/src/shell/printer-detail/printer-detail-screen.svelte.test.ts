@@ -1,3 +1,4 @@
+import { createRawSnippet } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -73,6 +74,26 @@ describe('PrinterDetailScreen', () => {
       .not.toBeInTheDocument();
   });
 
+  // ADR-20261112-62y: the device-header slot sits under the header and its
+  // telemetry and above the tabs, where a person looks first.
+  it('draws what sits below the header between the header and the tabs', async () => {
+    const belowHeader = createRawSnippet(() => ({
+      render: () => '<p data-testid="below-header">module control</p>',
+    }));
+    await render(PrinterDetailScreen, { props: props({ belowHeader }) });
+
+    const below = page.getByTestId('below-header').element();
+    const heading = page.getByRole('heading', { level: 1 }).element();
+    const tabs = page.getByRole('tablist').element();
+
+    expect(
+      heading.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      below.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it('names the printer as the page heading and the trail leads back', async () => {
     await render(PrinterDetailScreen, { props: props() });
 
@@ -82,7 +103,26 @@ describe('PrinterDetailScreen', () => {
       .toHaveAttribute('href', '/printers');
   });
 
-  it('draws the six tabs and reports the one pressed', async () => {
+  it('swaps the trail for the retired and add links on a personal home', async () => {
+    await render(PrinterDetailScreen, {
+      props: props({
+        fleetLinks: {
+          addHref: '/printers/add',
+          retiredHref: '/printers?retired=1',
+        },
+      }),
+    });
+
+    await expect
+      .element(page.getByRole('link', { name: t('printers.retired.only') }))
+      .toHaveAttribute('href', '/printers?retired=1');
+    await expect
+      .element(page.getByRole('link', { name: t('printers.add') }))
+      .toHaveAttribute('href', '/printers/add');
+    expect(page.getByRole('link', { name: 'Printers' }).query()).toBe(null);
+  });
+
+  it('draws the five tabs and reports the one pressed', async () => {
     const onTabChange = vi.fn();
     const { container } = await render(PrinterDetailScreen, {
       props: props({ onTabChange }),
@@ -91,17 +131,23 @@ describe('PrinterDetailScreen', () => {
     const labels = [
       ...container.querySelectorAll('[data-slot="tabs-trigger"]'),
     ].map((trigger) => trigger.textContent.trim());
-    expect(labels).toEqual([
-      'Now',
-      'Controls',
-      'Files',
-      'Printer',
-      'History',
-      'Advanced',
-    ]);
+    expect(labels).toEqual(['Now', 'Controls', 'Files', 'Printer', 'History']);
 
     await page.getByRole('tab', { name: 'Files' }).click();
     expect(onTabChange).toHaveBeenCalledWith('files');
+  });
+
+  it('selects Controls for a legacy Advanced address', async () => {
+    await render(PrinterDetailScreen, {
+      props: props({ tab: 'commands' }),
+    });
+
+    await expect
+      .element(page.getByRole('tab', { name: 'Controls', exact: true }))
+      .toHaveAttribute('aria-selected', 'true');
+    await expect
+      .element(page.getByRole('tab', { name: 'Advanced', exact: true }))
+      .not.toBeInTheDocument();
   });
 
   // A skeleton that never resolves reads as a broken page.

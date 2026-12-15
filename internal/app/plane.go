@@ -118,6 +118,8 @@ func startPlane(
 	modulesOff, safe bool,
 	switchOff install.SwitchOff,
 	reaper *procgroup.Reaper,
+	refuse func(context.Context, ref.Ref, string, json.RawMessage) error,
+	sampleDelay time.Duration,
 ) (*plane, error) {
 	types, err := builtin.Registry()
 	if err != nil {
@@ -128,7 +130,7 @@ func startPlane(
 
 	feed := newSinkFeed(hub, logger)
 	lists := newCameraLists(hub, logger)
-	past := newHistoryFeed(hub, types, logger)
+	past := newHistoryFeed(hub, types, logger, sampleDelay)
 
 	// The state door is built empty and handed to the host as a function, then
 	// the host is written into it below. This breaks a cycle: the record
@@ -158,6 +160,7 @@ func startPlane(
 	host, err := resourcehost.New(resourcehost.Config{
 		Registry: types,
 		HostKeys: builtin.HostKeys,
+		Refuse:   refuse,
 		Logger:   logger,
 		Metrics:  metrics.binder(),
 		OnStatus: announce(logger, hub, feed, lists, past, metrics, offs),
@@ -176,6 +179,7 @@ func startPlane(
 		// Beside the modules directory and never inside it: an update and a
 		// removal delete a module's folder there.
 		ModuleData: moduleData,
+		FreeSpace:  availableDisk,
 		ModulesOff: modulesOff,
 		SafeMode:   safe,
 		SwitchOff:  switchOff,

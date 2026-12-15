@@ -70,6 +70,7 @@ var generatedVerbs = []generatedVerb{
 	{verb: "core.command.beep", class: ActionOperate},
 	{verb: "core.command.cancel_object", class: ActionOperate},
 	{verb: "core.command.cancel_printer_ready", class: ActionOperate},
+	{verb: "core.command.change_filament", class: ActionOperate},
 	{verb: "core.command.create_folder", class: ActionOperate},
 	{verb: "core.command.delete_file", class: ActionOperate},
 	{verb: "core.command.delete_folder", class: ActionOperate},

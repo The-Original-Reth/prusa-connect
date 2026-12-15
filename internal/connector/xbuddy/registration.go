@@ -147,6 +147,19 @@ type entry struct {
 	// landed, and is nil while none has been taken. It is what orders the
 	// writes: see storeWrite.
 	lastWrite chan struct{}
+	// successor is a registration made for this fingerprint after its printer
+	// collected a token, and nil when there is none. It waits for an operator
+	// while this entry keeps working: see asksAgainLocked.
+	//
+	// It is in byCode and in no other index, and it does not count towards
+	// the limit. One entry has at most one, so the table is at most twice
+	// the limit.
+	successor *entry
+	// replaces is the code of the registration this one took the place of when
+	// an operator approved it, and empty once the store has removed that row.
+	// Until then every write that stores this entry removes that row with it:
+	// see approveInTable.
+	replaces string
 }
 
 // recordOf is this entry as the store keeps it between processes.
@@ -175,22 +188,20 @@ func (e *entry) recordOf(connector, kind string) admission.Record {
 // only its digest: see entry.tokenHash.
 func entryOf(record admission.Record) *entry {
 	return &entry{
-		Registration: Registration{
-			Code:        record.Code,
-			Fingerprint: record.Fingerprint,
-			Serial:      record.Serial,
-			PrinterType: record.Model,
-			Firmware:    record.Firmware,
-			Approved:    record.Approved,
-		},
-		tokenHash:  record.TokenHash,
-		seq:        record.Seq,
-		completed:  record.Completed,
-		endorsed:   record.Endorsed,
-		admittedBy: record.AdmittedBy,
-		admittedAt: record.AdmittedAt,
-		issuedAt:   record.IssuedAt,
-		expiresAt:  record.ExpiresAt,
+		Code:        record.Code,
+		Fingerprint: record.Fingerprint,
+		Serial:      record.Serial,
+		PrinterType: record.Model,
+		Firmware:    record.Firmware,
+		Approved:    record.Approved,
+		tokenHash:   record.TokenHash,
+		seq:         record.Seq,
+		completed:   record.Completed,
+		endorsed:    record.Endorsed,
+		admittedBy:  record.AdmittedBy,
+		admittedAt:  record.AdmittedAt,
+		issuedAt:    record.IssuedAt,
+		expiresAt:   record.ExpiresAt,
 	}
 }
 
@@ -284,66 +295,6 @@ func newRegistrar(mode Mode, limit int) *registrar {
 	}
 }
 
-// restore reads the table this connector left behind and makes it this
-// process's table.
-//
-// Every credential comes back with it, which is the whole point: a printer an
-// operator approved before the restart presents the token it was issued and is
-// admitted, with nobody deciding anything a second time. What does not come
-// back is the plaintext of a token this process did not mint; see
-// entry.tokenHash and complete.
-//
-// A registration nobody approved and whose code has run out is dropped here
-// rather than loaded and ignored, so the table this process serves is the table
-// it would have had if it had never stopped.
-//
-// It is the one path that reaches the store with the table locked, because the
-// host calls it before the handler is mounted and no printer can be waiting for
-// the lock. Every other write is taken under the lock and made without it: see
-// storeWrite.
-func (r *registrar) restore(ctx context.Context, connector, kind string, store admission.Store) error {
-	if store == nil {
-		return nil
-	}
-
-	records, err := store.Load(ctx, connector)
-	if err != nil {
-		return fmt.Errorf("read the registrations of %s: %w", connector, err)
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.store, r.connector, r.kind = store, connector, kind
-
-	now := r.now()
-
-	for _, record := range records {
-		if record.Expired(now) {
-			if err = store.Forget(ctx, connector, record.Code); err != nil {
-				return err
-			}
-
-			continue
-		}
-
-		item := entryOf(record)
-
-		r.byCode[item.Code] = item
-		r.fileLocked(item)
-
-		if item.seq > r.seq {
-			r.seq = item.seq
-		}
-
-		if item.Approved {
-			r.allowLocked(item)
-		}
-	}
-
-	return nil
-}
-
 // begin issues a code for a printer that has just introduced itself. dropped is
 // the fingerprint of a registration forgotten to make room, and is empty when
 // nothing had to be.
@@ -368,6 +319,8 @@ func (r *registrar) begin(ctx context.Context, meta Registration) (code, dropped
 	case err != nil:
 		return "", "", err
 	case stored != nil:
+		r.unissue(ctx, made.waiting)
+
 		return "", "", stored
 	}
 
@@ -413,6 +366,9 @@ type issued struct {
 	code     string
 	dropped  string
 	approved *entry
+	// waiting is the entry this request made to wait beside the one its
+	// printer holds, and nil for any other request. See unissue.
+	waiting *entry
 }
 
 // issue is begin's table half. It reserves the code in memory and hands back
@@ -433,6 +389,10 @@ func (r *registrar) issue(meta Registration) (issued, []storeWrite, error) {
 	// caller who knows sixteen characters the code and the token of the printer
 	// that owns them.
 	if existing, ok := r.byFingerprint[meta.Fingerprint]; ok && !r.expiredLocked(existing) {
+		if r.asksAgainLocked(existing) {
+			return r.registerAgainLocked(existing, meta)
+		}
+
 		existing.Serial = meta.Serial
 		existing.PrinterType = meta.PrinterType
 		existing.Firmware = meta.Firmware
@@ -446,14 +406,32 @@ func (r *registrar) issue(meta Registration) (issued, []storeWrite, error) {
 		return issued{}, writes, err
 	}
 
-	code, err := randomCode()
+	item, err := r.mintLocked(meta)
 	if err != nil {
 		return issued{}, writes, err
 	}
 
+	if r.approvesOnArrival() {
+		r.approveLocked(item)
+	}
+
+	r.fileLocked(item)
+
+	return issued{code: item.Code, dropped: dropped, approved: r.unannouncedLocked(item)},
+		append(writes, r.saveLocked(item)), nil
+}
+
+// mintLocked makes a registration nobody has approved, with a new code and a
+// new token, and puts it in byCode. The caller holds the lock and files it.
+func (r *registrar) mintLocked(meta Registration) (*entry, error) {
+	code, err := randomCode()
+	if err != nil {
+		return nil, err
+	}
+
 	token, err := randomToken()
 	if err != nil {
-		return issued{}, writes, err
+		return nil, err
 	}
 
 	r.seq++
@@ -461,29 +439,21 @@ func (r *registrar) issue(meta Registration) (issued, []storeWrite, error) {
 	minted := r.now()
 
 	item := &entry{
-		Registration: Registration{
-			Code:        code,
-			Fingerprint: meta.Fingerprint,
-			Token:       token,
-			Serial:      meta.Serial,
-			PrinterType: meta.PrinterType,
-			Firmware:    meta.Firmware,
-		},
-		tokenHash: digestOf(token),
-		seq:       r.seq,
-		issuedAt:  minted,
-		expiresAt: minted.Add(r.ttl),
-	}
-
-	if r.approvesOnArrival() {
-		r.approveLocked(item)
+		Code:        code,
+		Fingerprint: meta.Fingerprint,
+		Token:       token,
+		Serial:      meta.Serial,
+		PrinterType: meta.PrinterType,
+		Firmware:    meta.Firmware,
+		tokenHash:   digestOf(token),
+		seq:         r.seq,
+		issuedAt:    minted,
+		expiresAt:   minted.Add(r.ttl),
 	}
 
 	r.byCode[code] = item
-	r.fileLocked(item)
 
-	return issued{code: code, dropped: dropped, approved: r.unannouncedLocked(item)},
-		append(writes, r.saveLocked(item)), nil
+	return item, nil
 }
 
 // approvesOnArrival reports whether this table lets a machine through the
@@ -581,11 +551,30 @@ func (r *registrar) oldestLocked(eligible func(*entry) bool) *entry {
 
 // forgetLocked takes one registration out of every table it appears in, so no
 // credential outlives the entry that owned it. The caller holds the lock.
+//
+// An entry waiting beside the one that owns its fingerprint is only unlinked,
+// and the owner is left alone. When the owner goes, the entry waiting beside
+// it takes the fingerprint and waits for an operator like a first registration.
 func (r *registrar) forgetLocked(item *entry) {
 	delete(r.byCode, item.Code)
-	delete(r.byFingerprint, item.Fingerprint)
 	delete(r.tokens, item.tokenHash)
+
+	owner := r.byFingerprint[item.Fingerprint]
+	if owner != item {
+		if owner != nil && owner.successor == item {
+			owner.successor = nil
+		}
+
+		return
+	}
+
+	delete(r.byFingerprint, item.Fingerprint)
 	delete(r.fingerprints, item.Fingerprint)
+
+	if waiting := item.successor; waiting != nil {
+		item.successor = nil
+		r.byFingerprint[waiting.Fingerprint] = waiting
+	}
 
 	r.reindexPrefixesLocked()
 }
@@ -657,12 +646,23 @@ func (r *registrar) Approve(ctx context.Context, code, by string) (admission.Reg
 		return admission.Registration{}, err
 	}
 
+	r.settle(code)
+
 	return view, nil
 }
 
 // approveInTable is Approve's table half. It hands back what an operator is
-// shown and the write that stores the decision, which the caller makes with the
+// shown and the writes that store the decision, which the caller makes with the
 // lock released.
+//
+// Approving a registration that waits beside the one its printer already
+// holds replaces that one. The old token stops working here, so the printer
+// connects with the new token from now on and nothing else connects as it.
+//
+// The store removes the old row and writes the new one as one change. Made as
+// two writes, a removal that landed before a refused save would leave the
+// printer no registration at all. A write that failed is made again by the
+// next save of the entry, so approving the code a second time repairs it.
 func (r *registrar) approveInTable(code, by string) (admission.Registration, storeWrite, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -670,6 +670,12 @@ func (r *registrar) approveInTable(code, by string) (admission.Registration, sto
 	item, ok := r.byCode[code]
 	if !ok || r.expiredLocked(item) {
 		return admission.Registration{}, storeWrite{}, fmt.Errorf("%w: %s", ErrUnknownCode, code)
+	}
+
+	if held := r.byFingerprint[item.Fingerprint]; held != nil && held.successor == item {
+		r.forgetLocked(held)
+
+		item.replaces = held.Code
 	}
 
 	item.endorsed = true
@@ -746,12 +752,12 @@ func (r *registrar) forgetDevice(ctx context.Context, unitUID string, issuedBefo
 
 	key := strings.TrimSpace(unitUID)
 
-	item, write, found := r.forgetDeviceInTable(key, issuedBefore)
+	item, writes, found := r.forgetDeviceInTable(key, issuedBefore)
 	if !found {
 		return nil
 	}
 
-	if err := write.run(ctx); err != nil {
+	if err := runWrites(ctx, writes); err != nil {
 		r.mu.Lock()
 		r.unforgotten[key] = item
 		r.mu.Unlock()
@@ -771,7 +777,7 @@ func (r *registrar) forgetDevice(ctx context.Context, unitUID string, issuedBefo
 // forgetDeviceInTable is forgetDevice's table half. It hands back the entry it
 // took out and the write that removes it from the store, and found is false
 // when there is nothing to forget.
-func (r *registrar) forgetDeviceInTable(key string, issuedBefore time.Time) (*entry, storeWrite, bool) {
+func (r *registrar) forgetDeviceInTable(key string, issuedBefore time.Time) (*entry, []storeWrite, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -780,21 +786,23 @@ func (r *registrar) forgetDeviceInTable(key string, issuedBefore time.Time) (*en
 		// Gone from the table already, and its row may still be on the disk.
 		owed, failed := r.unforgotten[key]
 		if !failed {
-			return nil, storeWrite{}, false
+			return nil, nil, false
 		}
 
-		return owed, r.forgetStoredLocked(owed), true
+		return owed, []storeWrite{r.forgetStoredLocked(owed)}, true
 	}
 
 	// A row with no issue time comes from before the time was stored, so it is
 	// older than any retirement this host can name.
 	if !item.issuedAt.IsZero() && !item.issuedAt.Before(issuedBefore) {
-		return nil, storeWrite{}, false
+		return nil, nil, false
 	}
+
+	writes := r.forgetWaitingLocked(item, issuedBefore)
 
 	r.forgetLocked(item)
 
-	return item, r.forgetStoredLocked(item), true
+	return item, append(writes, r.forgetStoredLocked(item)), true
 }
 
 // pending returns the registrations waiting for a decision, in code order, so

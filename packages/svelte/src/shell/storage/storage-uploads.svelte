@@ -8,24 +8,28 @@
     cancelled: 'storage.uploads.cancelled',
     done: 'storage.uploads.done',
     failed: 'storage.uploads.failed',
+    folderTaken: 'storage.uploads.folderTaken',
     sending: 'storage.uploads.sending',
+    taken: 'storage.uploads.taken',
   };
 
   let {
     uploads,
     onClear,
     onCancel,
+    onReplace,
   }: {
     uploads: readonly StorageUpload[];
     onClear: () => void;
     onCancel: (upload: StorageUpload) => void;
+    onReplace: (upload: StorageUpload) => void;
   } = $props();
 </script>
 
 {#if uploads.length > 0}
   <section
     aria-label={t('storage.uploads.heading')}
-    class="flex flex-col gap-3 rounded-sm bg-surface p-3"
+    class="flex flex-col gap-3 rounded-md bg-surface p-3"
   >
     <div class="flex items-center justify-between gap-2">
       <h2 class="text-sm font-medium">
@@ -58,7 +62,8 @@
                   ? (sending.sent / sending.total) * 100
                   : null}
                 aria-label={t('storage.uploads.label', { name: sending.path })}
-                class="h-1 flex-1"
+                size="sm"
+                class="flex-1"
               />
               <Button
                 variant="ghost"
@@ -72,6 +77,21 @@
                 }}
               >
                 {t('storage.uploads.cancel')}
+              </Button>
+            </div>
+          {:else if sending.state === 'taken'}
+            <div class="flex justify-end">
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={t('storage.uploads.replaceFor', {
+                  name: sending.path,
+                })}
+                onclick={() => {
+                  onReplace(sending);
+                }}
+              >
+                {t('storage.uploads.replace')}
               </Button>
             </div>
           {/if}

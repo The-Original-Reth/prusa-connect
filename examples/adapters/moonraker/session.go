@@ -398,6 +398,10 @@ func (s *Session) callSync(ctx context.Context, method string, params any, into 
 			return fmt.Errorf("%w: %s: %w", ErrUnreachable, method, err)
 		}
 
+		if frame.Method == notifyKlippyDisconnected {
+			return fmt.Errorf("%w: Klippy disconnected during handshake", ErrUnreachable)
+		}
+
 		if frame.ID == nil || *frame.ID != id {
 			continue
 		}
@@ -473,8 +477,9 @@ func (s *Session) rearm() error {
 	return nil
 }
 
-// dispatch acts on one frame: an answer to a call, a subscription update, or
-// something this dialect has no reading of.
+// dispatch acts on one frame: an answer to a call, a subscription update,
+// Klippy going away (see notifyKlippyDisconnected), or something this dialect
+// has no reading of.
 func (s *Session) dispatch(data []byte) {
 	var frame rpcFrame
 	if err := json.Unmarshal(data, &frame); err != nil {
@@ -489,11 +494,13 @@ func (s *Session) dispatch(data []byte) {
 		return
 	}
 
-	if frame.Method != notifyStatusUpdate {
-		return
+	switch frame.Method {
+	case notifyKlippyDisconnected:
+		s.log.Debug("Klippy disconnected, so the session ends and the host dials again")
+		s.hangUp()
+	case notifyStatusUpdate:
+		s.update(frame.Params)
 	}
-
-	s.update(frame.Params)
 }
 
 // answer hands one reply to the call that is waiting for it. A reply nobody is

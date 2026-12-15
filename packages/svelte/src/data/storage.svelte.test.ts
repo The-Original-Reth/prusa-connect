@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  BODY_TOO_LARGE,
   type ServerStorage,
   type StorageClient,
   type StorageEntry,
   UPLOAD_LIMIT_BYTES,
+  UPLOAD_TOO_LARGE,
 } from './services/storage';
-import { createStorage } from './storage.svelte';
+import { createStorage, Storage } from './storage.svelte';
 import { StubApiError } from './stubs';
 
 const storageOf = (name: string, write = true): ServerStorage => ({
@@ -50,6 +50,7 @@ interface Calls {
   listed: string[];
   uploaded: string[];
   deleted: string[];
+  deletedBatches: string[][];
   moved: string[];
   stated: string[];
 }
@@ -71,6 +72,7 @@ const stubClient = (
     listed: [],
     uploaded: [],
     deleted: [],
+    deletedBatches: [],
     moved: [],
     stated: [],
   };
@@ -82,6 +84,19 @@ const stubClient = (
     statStorageEntry: (request) => {
       const path = request.query.path;
       calls.stated.push(`${request.path.storage}:${path}`);
+
+      // A directory the tree holds answers for its own names, and a name it
+      // does not list is not there. A path under no such directory is a file,
+      // so a test that only describes one needs no tree.
+      const directory = `${request.path.storage}:${path.slice(0, Math.max(path.lastIndexOf('/'), 0))}`;
+      const rows = held[directory];
+      if (rows !== undefined) {
+        const listed = rows.find((row) => row.path === path);
+
+        return listed === undefined
+          ? Promise.reject(new StubApiError('core.storage/FILE_NOT_FOUND', 404))
+          : Promise.resolve(listed);
+      }
 
       if (path.endsWith('.bgcode')) {
         return Promise.resolve({
@@ -147,6 +162,14 @@ const stubClient = (
       held[at] = (held[at] ?? []).filter(
         (row) => row.path !== request.query.path,
       );
+
+      return Promise.resolve();
+    },
+    deleteStorageEntries: (request) => {
+      const at = `${request.path.storage}:`;
+      const paths = request.body.paths;
+      calls.deletedBatches.push([...paths]);
+      held[at] = (held[at] ?? []).filter((row) => !paths.includes(row.path));
 
       return Promise.resolve();
     },
@@ -261,6 +284,114 @@ describe('Storage', () => {
     expect(store.error?.code).toBe('core.storage/WRITE_REFUSED');
   });
 
+  it.each([
+    ['core.storage/FILE_NAME_TAKEN', 'taken'],
+    ['core.storage/FOLDER_NAME_TAKEN', 'folderTaken'],
+  ] as const)('a 409 %s leaves a %s row and no error', async (code, state) => {
+    const { client } = stubClient(
+      [storageOf('local')],
+      { 'local:': [] },
+      new StubApiError(code, 409),
+    );
+    const store = createStorage(client);
+
+    await store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+
+    expect(store.uploads[0]?.state).toBe(state);
+    expect(store.uploads[0]?.fault?.code).toBe(code);
+    expect(store.error).toBeUndefined();
+  });
+
+  it('replaceUpload sends replace and ends done', async () => {
+    const { client } = stubClient([storageOf('local')], { 'local:': [] });
+    const queries: unknown[] = [];
+    const upload = client.uploadStorageObject;
+    client.uploadStorageObject = (request, signal) => {
+      queries.push(request.query);
+      if (queries.length === 1) {
+        throw new StubApiError('core.storage/FILE_NAME_TAKEN', 409);
+      }
+
+      return upload(request, signal);
+    };
+    const store = createStorage(client);
+    await store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+
+    const saved = await store.replaceUpload('local', 'cube.bgcode');
+
+    expect(saved?.path).toBe('cube.bgcode');
+    expect(queries).toEqual([
+      { path: 'cube.bgcode' },
+      { path: 'cube.bgcode', replace: true },
+    ]);
+    expect(store.uploads[0]?.state).toBe('done');
+    expect(await store.replaceUpload('local', 'cube.bgcode')).toBeUndefined();
+  });
+
+  // A refusal the core answers before it reads the body can reach the browser
+  // as a reset connection, so the name is asked about before the bytes go.
+  it('asks before it sends, and sends nothing onto a taken name', async () => {
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': [fileOf('cube.bgcode', 'cube.bgcode')],
+    });
+    const queries: unknown[] = [];
+    const upload = client.uploadStorageObject;
+    client.uploadStorageObject = (request, signal) => {
+      queries.push(request.query);
+
+      return upload(request, signal);
+    };
+    const store = createStorage(client);
+
+    await store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+
+    expect(queries).toEqual([]);
+    expect(store.uploads[0]?.state).toBe('taken');
+    expect(store.error).toBeUndefined();
+
+    await store.replaceUpload('local', 'cube.bgcode');
+
+    expect(queries).toEqual([{ path: 'cube.bgcode', replace: true }]);
+    expect(calls.stated).toEqual(['local:cube.bgcode']);
+    expect(store.uploads[0]?.state).toBe('done');
+  });
+
+  it('decides a taken name from the listed folder without a stat', async () => {
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': [
+        fileOf('cube.bgcode', 'cube.bgcode'),
+        folderOf('parts', 'parts'),
+      ],
+    });
+    const store = createStorage(client);
+    await store.open('local');
+
+    await store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+    await store.upload('local', 'parts', new Blob(['1234567']));
+    await store.upload('local', 'new.bgcode', new Blob(['1234567']));
+
+    expect(calls.stated).toEqual([]);
+    expect(store.uploads.map((row) => [row.path, row.state])).toEqual([
+      ['cube.bgcode', 'taken'],
+      ['parts', 'folderTaken'],
+      ['new.bgcode', 'done'],
+    ]);
+  });
+
+  it('shows a name a folder holds without a replace', async () => {
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': [folderOf('cube.bgcode', 'cube.bgcode')],
+    });
+    const store = createStorage(client);
+
+    await store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+
+    expect(store.uploads[0]?.state).toBe('folderTaken');
+    expect(store.error).toBeUndefined();
+    expect(await store.replaceUpload('local', 'cube.bgcode')).toBeUndefined();
+    expect(calls.uploaded).toEqual([]);
+  });
+
   it('counts the bytes sent while an upload goes up', async () => {
     let report: ((sent: number, total: number) => void) | undefined;
     let finish: (() => void) | undefined;
@@ -280,6 +411,8 @@ describe('Storage', () => {
     const store = createStorage(client);
 
     const saved = store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+    // The bytes go once the core has said the name is free.
+    await expect.poll(() => report).toBeDefined();
     report?.(3, 7);
 
     expect(store.uploads[0]?.state).toBe('sending');
@@ -345,6 +478,7 @@ describe('Storage', () => {
     const store = createStorage(client);
 
     const first = store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+    await expect.poll(() => call).toBe(1);
     const second = store.upload('local', 'cube.bgcode', new Blob(['12']));
 
     expect(await first).toBeUndefined();
@@ -374,7 +508,16 @@ describe('Storage', () => {
     );
     const store = createStorage(client);
 
+    let sending = false;
+    const send = client.uploadStorageObject;
+    client.uploadStorageObject = (request, signal) => {
+      sending = true;
+
+      return send(request, signal);
+    };
+
     const saved = store.upload('local', 'cube.bgcode', new Blob(['1234567']));
+    await expect.poll(() => sending).toBe(true);
     store.reset();
 
     expect(await saved).toBeUndefined();
@@ -389,7 +532,7 @@ describe('Storage', () => {
     const { client, calls } = stubClient([storageOf('local')], {
       'local:': [],
     });
-    const store = createStorage(client);
+    const store = createStorage(client, () => UPLOAD_LIMIT_BYTES);
 
     const saved = await store.upload(
       'local',
@@ -400,18 +543,49 @@ describe('Storage', () => {
     expect(saved).toBeUndefined();
     expect(calls.uploaded).toEqual([]);
     expect(store.uploads[0]?.state).toBe('failed');
-    expect(store.uploads[0]?.fault?.code).toBe(BODY_TOO_LARGE);
+    expect(store.uploads[0]?.fault?.code).toBe(UPLOAD_TOO_LARGE);
     expect(store.uploads[0]?.fault?.params.limit_bytes).toBe(
       UPLOAD_LIMIT_BYTES,
     );
-    expect(store.error?.code).toBe(BODY_TOO_LARGE);
+    expect(store.error?.code).toBe(UPLOAD_TOO_LARGE);
+  });
+
+  // Before the server's settings are read the limit is not known, and a
+  // server raised past the default would take the file, so it is sent and
+  // the server decides.
+  it('sends a file of any size while the limit is not known', async () => {
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': [],
+    });
+    const store = new Storage(client, () => undefined);
+
+    await store.upload('local', 'big.bgcode', sized(UPLOAD_LIMIT_BYTES + 1));
+
+    expect(calls.uploaded).toEqual(['big.bgcode']);
+  });
+
+  // The server's own limit wins over the default, so a server that raised
+  // core.api.max_upload_size takes a file the default would refuse.
+  it('holds a file to the limit the server names', async () => {
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': [],
+    });
+    const raised = UPLOAD_LIMIT_BYTES * 2;
+    const store = new Storage(client, () => raised);
+
+    await store.upload('local', 'big.bgcode', sized(UPLOAD_LIMIT_BYTES + 1));
+    expect(calls.uploaded).toHaveLength(1);
+
+    await store.upload('local', 'huge.bgcode', sized(raised + 1));
+    expect(store.uploads.at(-1)?.fault?.params.limit_bytes).toBe(raised);
+    expect(calls.uploaded).toHaveLength(1);
   });
 
   it('sends a file of exactly the upload limit', async () => {
     const { client, calls } = stubClient([storageOf('local')], {
       'local:': [],
     });
-    const store = createStorage(client);
+    const store = new Storage(client, () => UPLOAD_LIMIT_BYTES);
 
     await store.upload('local', 'wide.bgcode', sized(UPLOAD_LIMIT_BYTES));
 
@@ -482,7 +656,7 @@ describe('Storage', () => {
     const { client, calls } = stubClient([storageOf('local')], {
       'local:': [],
     });
-    const store = createStorage(client);
+    const store = new Storage(client, () => UPLOAD_LIMIT_BYTES);
 
     const answer = await store.uploadTemporary(
       'local',
@@ -490,7 +664,7 @@ describe('Storage', () => {
       sized(UPLOAD_LIMIT_BYTES + 1),
     );
 
-    expect('fault' in answer && answer.fault.code).toBe(BODY_TOO_LARGE);
+    expect('fault' in answer && answer.fault.code).toBe(UPLOAD_TOO_LARGE);
     expect(calls.uploaded).toEqual([]);
   });
 
@@ -505,6 +679,126 @@ describe('Storage', () => {
 
     expect(calls.deleted).toEqual(['cube.bgcode']);
     expect(store.files).toEqual([]);
+  });
+
+  it('removes the entries in one request and lists the directory once', async () => {
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': [
+        fileOf('cube.bgcode', 'cube.bgcode'),
+        fileOf('gear.bgcode', 'gear.bgcode'),
+      ],
+    });
+    const store = createStorage(client);
+    await store.open('local');
+
+    const outcome = await store.removeAll('local', [
+      'cube.bgcode',
+      'gear.bgcode',
+    ]);
+
+    expect(outcome).toEqual({ kind: 'removed' });
+    expect(calls.deletedBatches).toEqual([['cube.bgcode', 'gear.bgcode']]);
+    expect(calls.listed).toEqual(['local:', 'local:']);
+    expect(store.files).toEqual([]);
+    expect(store.error).toBeUndefined();
+  });
+
+  it('sends more than a thousand entries in batches of a thousand', async () => {
+    const paths = Array.from(
+      { length: 2500 },
+      (_, at) => `f${String(at)}.gcode`,
+    );
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': paths.map((path) => fileOf(path, path)),
+    });
+    const store = createStorage(client);
+    await store.open('local');
+
+    await store.removeAll('local', paths);
+
+    expect(calls.deletedBatches.map((batch) => batch.length)).toEqual([
+      1000, 1000, 500,
+    ]);
+    expect(calls.deletedBatches.flat()).toEqual(paths);
+    expect(calls.listed).toEqual(['local:', 'local:']);
+    expect(store.files).toEqual([]);
+  });
+
+  // The endpoint answers a partial delete with one code and no names, so the
+  // store lists the folder again and the caller reads what stayed.
+  it('keeps the refusal and lists what stayed', async () => {
+    const { client } = stubClient([storageOf('local')], {
+      'local:': [
+        fileOf('cube.bgcode', 'cube.bgcode'),
+        fileOf('gear.bgcode', 'gear.bgcode'),
+      ],
+    });
+    const partial: StorageClient = {
+      ...client,
+      deleteStorageEntries: (request) =>
+        client
+          .deleteStorageEntries({
+            ...request,
+            body: { paths: ['gear.bgcode'] },
+          })
+          .then(() =>
+            Promise.reject(
+              new StubApiError('core.storage/DELETE_INCOMPLETE', 500),
+            ),
+          ),
+    };
+    const store = createStorage(partial);
+    await store.open('local');
+
+    const outcome = await store.removeAll('local', [
+      'cube.bgcode',
+      'gear.bgcode',
+    ]);
+
+    expect(outcome.kind === 'refused' && outcome.fault.code).toBe(
+      'core.storage/DELETE_INCOMPLETE',
+    );
+    expect(store.error?.code).toBe('core.storage/DELETE_INCOMPLETE');
+    expect(store.filesLoading).toBe(false);
+    expect(store.files.map((row) => row.path)).toEqual(['cube.bgcode']);
+  });
+
+  // A refused batch followed by ones that went through is still a refusal,
+  // and the batches after it are sent all the same.
+  it('sends every batch and keeps the refusal a later batch would hide', async () => {
+    const paths = Array.from(
+      { length: 2500 },
+      (_, at) => `f${String(at)}.gcode`,
+    );
+    const { client } = stubClient([storageOf('local')], {
+      'local:': paths.map((path) => fileOf(path, path)),
+    });
+    const codes = [
+      'core.storage/DELETE_INCOMPLETE',
+      undefined,
+      'core.storage/INVALID_PATH',
+    ];
+    const sent: number[] = [];
+    const refusing: StorageClient = {
+      ...client,
+      deleteStorageEntries: (request) => {
+        const code = codes[sent.length];
+        sent.push(request.body.paths.length);
+
+        return code === undefined
+          ? client.deleteStorageEntries(request)
+          : Promise.reject(new StubApiError(code, 500));
+      },
+    };
+    const store = createStorage(refusing);
+
+    const outcome = await store.removeAll('local', paths);
+
+    expect(sent).toEqual([1000, 1000, 500]);
+    expect(outcome.kind === 'refused' && outcome.fault.code).toBe(
+      'core.storage/DELETE_INCOMPLETE',
+    );
+    expect(store.error?.code).toBe('core.storage/DELETE_INCOMPLETE');
   });
 
   it('moves each entry and lists the directory once at the end', async () => {
@@ -561,6 +855,38 @@ describe('Storage', () => {
       ['gear.bgcode', undefined],
     ]);
     expect(store.error?.code).toBe('core.storage/EXISTS');
+  });
+
+  // A taken name is the reader's question, not a fault of the page, and a
+  // move sent again with `replace` tells the core so.
+  it('a move carries replace, and a taken name is not an error', async () => {
+    const { client } = stubClient([storageOf('local')], {
+      'local:': [fileOf('cube.bgcode', 'cube.bgcode')],
+    });
+    const bodies: unknown[] = [];
+    const taking: StorageClient = {
+      ...client,
+      moveStorageEntry: (request) => {
+        bodies.push(request.body);
+
+        return request.body.replace === true
+          ? Promise.resolve({ path: request.body.to })
+          : Promise.reject(
+              new StubApiError('core.storage/FILE_NAME_TAKEN', 409),
+            );
+      },
+    };
+    const store = createStorage(taking);
+    await store.open('local');
+    const move = { from: 'cube.bgcode', to: 'models/cube.bgcode' };
+
+    const refused = await store.moveAll('local', [move]);
+    expect(refused[0]?.fault?.code).toBe('core.storage/FILE_NAME_TAKEN');
+    expect(store.error).toBeUndefined();
+
+    const replaced = await store.moveAll('local', [{ ...move, replace: true }]);
+    expect(replaced[0]?.fault).toBeUndefined();
+    expect(bodies).toEqual([move, { ...move, replace: true }]);
   });
 
   // What a destination picker walks: another directory, read while the listing
@@ -716,7 +1042,7 @@ describe('Storage', () => {
     const waiting = () => {
       const reads: { signal: AbortSignal | undefined; answer: () => void }[] =
         [];
-      const { client } = stubClient([storageOf('local')], { 'local:': [] });
+      const { client } = stubClient([storageOf('local')], {});
       const slow: StorageClient = {
         ...client,
         statStorageEntry: (request, signal) =>
@@ -926,5 +1252,143 @@ describe('Storage reset during a move', () => {
 
     expect(calls.moved).toEqual(['cube.bgcode->models/cube.bgcode']);
     expect(calls.listed).toEqual([]);
+  });
+});
+
+describe('Storage reset during a delete', () => {
+  it('sends none of the batches left after a reset', async () => {
+    const paths = Array.from(
+      { length: 2500 },
+      (_, at) => `f${String(at)}.gcode`,
+    );
+    const { client, calls } = stubClient([storageOf('local')], {
+      'local:': paths.map((path) => fileOf(path, path)),
+    });
+    let answer: (() => void) | undefined;
+    // Only the first batch waits, so a batch sent after the reset is counted
+    // and does not hang the test.
+    const deleting: StorageClient = {
+      ...client,
+      deleteStorageEntries: (...args) =>
+        answer === undefined
+          ? new Promise((resolve, reject) => {
+              answer = () => {
+                client.deleteStorageEntries(...args).then(resolve, reject);
+              };
+            })
+          : client.deleteStorageEntries(...args),
+    };
+    const store = createStorage(deleting);
+    const removing = store.removeAll('local', paths);
+
+    store.reset();
+    answer?.();
+
+    expect(await removing).toEqual({ kind: 'stopped' });
+    expect(calls.deletedBatches.map((batch) => batch.length)).toEqual([1000]);
+    expect(calls.listed).toEqual([]);
+  });
+});
+
+describe('Storage description of a changed file', () => {
+  // The stat answer a test sets decides which slicer details a file has now.
+  const withMaterial = (): {
+    client: StorageClient;
+    setMaterial: (material: string) => void;
+  } => {
+    const base = stubClient([storageOf('local')], { 'local:': [] }).client;
+    let material = 'PLA';
+    const client: StorageClient = {
+      ...base,
+      statStorageEntry: async (request, signal) => {
+        const file = await base.statStorageEntry(request, signal);
+
+        return { ...file, print: { ...file.print, material } };
+      },
+    };
+
+    return {
+      client,
+      setMaterial: (next) => {
+        material = next;
+      },
+    };
+  };
+
+  const materialOf = (store: ReturnType<typeof createStorage>, path: string) =>
+    store.describedFile('local', path)?.details?.material;
+
+  it('describes an uploaded-over file again', async () => {
+    const { client, setMaterial } = withMaterial();
+    const store = createStorage(client);
+    await store.describe('local', 'a.bgcode');
+
+    await store.upload('local', 'a.bgcode', sized(7));
+    setMaterial('PETG');
+    await store.describe('local', 'a.bgcode');
+
+    expect(materialOf(store, 'a.bgcode')).toBe('PETG');
+  });
+
+  it('forgets the description of a deleted file and of the files in a deleted folder', async () => {
+    const { client } = withMaterial();
+    const store = createStorage(client);
+    await store.describe('local', 'a.bgcode');
+    await store.describe('local', 'dir/b.bgcode');
+
+    await store.remove('local', 'a.bgcode');
+    await store.remove('local', 'dir');
+
+    expect(store.describedFile('local', 'a.bgcode')).toBeUndefined();
+    expect(store.describedFile('local', 'dir/b.bgcode')).toBeUndefined();
+  });
+
+  it('forgets the descriptions of the files removed together', async () => {
+    const { client } = withMaterial();
+    const store = createStorage(client);
+    await store.describe('local', 'a.bgcode');
+    await store.describe('local', 'dir/b.bgcode');
+
+    await store.removeAll('local', ['a.bgcode', 'dir']);
+
+    expect(store.describedFile('local', 'a.bgcode')).toBeUndefined();
+    expect(store.describedFile('local', 'dir/b.bgcode')).toBeUndefined();
+  });
+
+  it('forgets both ends of a move', async () => {
+    const { client } = withMaterial();
+    const store = createStorage(client);
+    await store.describe('local', 'a.bgcode');
+    await store.describe('local', 'b.bgcode');
+
+    await store.moveAll('local', [{ from: 'a.bgcode', to: 'b.bgcode' }]);
+
+    expect(store.describedFile('local', 'a.bgcode')).toBeUndefined();
+    expect(store.describedFile('local', 'b.bgcode')).toBeUndefined();
+  });
+
+  it('does not record the answer of a read that started before an upload', async () => {
+    const base = stubClient([storageOf('local')], { 'local:': [] }).client;
+    let release: () => void = () => undefined;
+    const client: StorageClient = {
+      ...base,
+      statStorageEntry: async (request, signal) => {
+        const file = await base.statStorageEntry(request, signal);
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+
+        return file;
+      },
+    };
+    const store = createStorage(client);
+    const reading = store.describe('local', 'a.bgcode');
+    await Promise.resolve();
+
+    await store.upload('local', 'a.bgcode', sized(7));
+    release();
+    await reading;
+
+    expect(store.describedFile('local', 'a.bgcode')).toBeUndefined();
   });
 });

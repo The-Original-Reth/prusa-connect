@@ -15,6 +15,13 @@ export type ThemePreference = (typeof THEME_PREFERENCES)[number];
 /** The one `localStorage` key the preference lives under. */
 export const THEME_STORAGE_KEY = 'theme';
 
+/**
+ * The key the API reference page (`/docs`, drawn by Scalar on this origin)
+ * keeps its colour mode under. The page reads it when it opens, so writing it
+ * with the theme makes the reference follow the app.
+ */
+export const REFERENCE_COLOR_MODE_KEY = 'colorMode';
+
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
 export type ThemeStorage = RememberedStorage;
@@ -59,6 +66,8 @@ export class ThemeStore {
   readonly #storage: ThemeStorage | null;
   // Whether a person on this browser has chosen a side.
   #chosen = $state(false);
+  // Whether the program that shows the page asked for a side.
+  #followed = false;
   readonly #dark = $derived(
     this.#preference === 'dark' ||
       (this.#preference === 'system' && this.#systemDark),
@@ -101,7 +110,19 @@ export class ThemeStore {
 
   /** Takes the theme a deployment configured. */
   useDefault(next: ThemePreference): void {
-    if (this.#chosen || !isPreference(next)) return;
+    if (this.#chosen || this.#followed || !isPreference(next)) return;
+    this.#preference = next;
+  }
+
+  /**
+   * Takes the theme the program that shows this page asks for, such as
+   * PrusaSlicer. It wins over a remembered choice, because the page sits
+   * inside that program's window. It is not a choice, so nothing is written.
+   */
+  follow(next: ThemePreference): void {
+    if (!isPreference(next)) return;
+    // The deployment's default, which may arrive later, does not undo it.
+    this.#followed = true;
     this.#preference = next;
   }
 
@@ -118,4 +139,9 @@ export const applyTheme = (dark: boolean): void => {
   // Under SSR there is no document.
   if (typeof document === 'undefined') return;
   document.documentElement.classList.toggle('dark', dark);
+  writeRemembered(
+    browserStorage(),
+    REFERENCE_COLOR_MODE_KEY,
+    dark ? 'dark' : 'light',
+  );
 };

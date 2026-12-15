@@ -151,7 +151,9 @@ POST <mount>/nodes/{path}/interfaces/{interface}/{instance}/methods/{method}
 ```
 
 The first two read the copy `hq` keeps of the state below it. The third sends a
-command down the tree.
+command down the tree. A printer is a node of its own under its server, so the
+path of a printer of `workshop` is `hq/brno/workshop/<printer identifier>` and
+its `Printer1` has the instance `1`.
 
 ## The two grants each server holds
 

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prusa3d/prusa-connect/internal/app/config/install"
 	"github.com/prusa3d/prusa-connect/internal/kernel/buildprofile"
@@ -47,6 +48,18 @@ const (
 	// any of them moves over a slow link, and a stream cut at it costs its
 	// reader one reconnection.
 	DefaultStreamTimeout = 6 * time.Hour
+	// DefaultMaxUploadSize is the largest file one upload to a storage or a
+	// printer may be.
+	// A reverse proxy in front of the server has a body limit of its own, so
+	// a deployment that raises this raises the proxy's too.
+	DefaultMaxUploadSize = 200 << 20
+	// MinMaxUploadSize is the smallest core.api.max_upload_size the core
+	// takes. A smaller value is almost always a size written in MiB where the
+	// key asks for bytes.
+	MinMaxUploadSize int64 = 1 << 20
+	// MaxMaxUploadSize is the largest core.api.max_upload_size the core takes.
+	// A transfer to a printer carries a file's length in 32 bits.
+	MaxMaxUploadSize int64 = 4<<30 - 1
 	// DefaultLogLevel is the slog level the process starts at.
 	DefaultLogLevel = "info"
 	// DefaultLogFormat is the handler the process starts with.
@@ -223,6 +236,10 @@ type Core struct {
 	// the modules this file declares are held off too. The start sets it from
 	// -safe or the one-shot marker, and no file can.
 	SafeMode bool `yaml:"-"`
+	// Ignored are the retired keys the files still set that Load dropped
+	// instead of refusing, for the server to log with their files and lines.
+	// No file can set it.
+	Ignored []IgnoredKey `yaml:"-"`
 	// Marketplace is where the module catalogue is read from.
 	Marketplace Marketplace `yaml:"marketplace"`
 	// Principal is the subject every request is served as while no
@@ -326,8 +343,9 @@ type Upgrade struct {
 	PostgresBackup  string        `yaml:"postgres_backup"`
 	RehearsalDSN    string        `yaml:"rehearsal_dsn"`
 	TrialTimeout    time.Duration `yaml:"trial_timeout"`
-	// ReleaseRepository is the legacy GitHub source. Naming one opts out of
-	// Server's generic machine update API.
+	// ReleaseRepository is a GitHub repository read for releases even while
+	// paired. Empty: a server paired with the Beta Portal reads Server, and any
+	// other server reads the public GitHub releases.
 	ReleaseRepository string `yaml:"release_repository"`
 }
 
@@ -345,9 +363,11 @@ type Listener struct {
 	// a local curl use.
 	TLS TLS `yaml:"tls"`
 	// AllowedOrigins are the browser origins a page may call this API from,
-	// each an exact origin such as https://printers.example. Empty is the default
-	// and sends no CORS header: only a page served from this server's own
-	// origin can call the API from a browser.
+	// each an exact origin such as https://printers.example. The server adds
+	// the list a person keeps in Settings and the origins of the extensions
+	// that are switched on. While all three are empty, which is the default,
+	// it sends no CORS header: only a page served from this server's own origin
+	// can call the API from a browser.
 	//
 	// A wildcard is refused. The API takes a credential, and a browser will
 	// not send one to an origin that answers every page with *, so the key
@@ -367,6 +387,10 @@ type Listener struct {
 	//
 	// It must be at least RequestTimeout.
 	StreamTimeout time.Duration `yaml:"stream_timeout"`
+	// MaxUploadSize is the largest file, in bytes, the storage upload routes
+	// and the upload straight to a printer take. It is a key because what a
+	// print farm sends depends on its printers and models.
+	MaxUploadSize int64 `yaml:"max_upload_size"`
 }
 
 // Auth is the OpenID Connect issuer a human login runs against. The flow is an
@@ -667,6 +691,7 @@ func Default() Core {
 			Addr:           DefaultAPIAddr,
 			RequestTimeout: DefaultRequestTimeout,
 			StreamTimeout:  DefaultStreamTimeout,
+			MaxUploadSize:  DefaultMaxUploadSize,
 		},
 		Log: Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
 		Frontend: Frontend{
@@ -674,7 +699,8 @@ func Default() Core {
 			Title:           DefaultTitle,
 			DefaultLanguage: DefaultLanguage,
 			Theme:           DefaultTheme,
-			Skin:            DefaultSkin,
+
+			ContentSecurityPolicy: CSPEnforce,
 		},
 		Diagnostics: Diagnostics{SendURL: new(DefaultDiagnosticsSendURL)},
 		Auth: Auth{
@@ -975,6 +1001,11 @@ func (l Listener) validate() error {
 		return err
 	}
 
+	if l.MaxUploadSize < MinMaxUploadSize || l.MaxUploadSize > MaxMaxUploadSize {
+		return fmt.Errorf("%w: core.api.max_upload_size is %d, expected a byte count from %d to %d, "+
+			"such as 524288000 for 500 MiB", ErrInvalid, l.MaxUploadSize, MinMaxUploadSize, MaxMaxUploadSize)
+	}
+
 	return validOrigins("core.api.allowed_origins", l.AllowedOrigins)
 }
 
@@ -1097,7 +1128,7 @@ func validOrigins(key string, origins []string) error {
 				ErrInvalid, key)
 		}
 
-		if err := validOrigin(origin); err != nil {
+		if err := CheckOrigin(origin); err != nil {
 			return fmt.Errorf("%w: %s has %q, %w. Expected an exact origin such as https://printers.example",
 				ErrInvalid, key, origin, err)
 		}
@@ -1112,7 +1143,7 @@ const (
 	schemeHTTPS = "https"
 )
 
-// The reasons validOrigin refuses a value, each phrased to follow the value it
+// The reasons CheckOrigin refuses a value, each phrased to follow the value it
 // names.
 var (
 	errOriginScheme      = errors.New("its scheme is not http or https")
@@ -1120,20 +1151,30 @@ var (
 	errOriginCase        = errors.New("a browser writes the scheme and the host in lowercase")
 	errOriginPath        = errors.New("it carries more than a scheme and a host")
 	errOriginDefaultPort = errors.New("a browser writes its origin without the scheme's default port")
+	errOriginWildcard    = errors.New("a wildcard is refused, so name each host")
+	errOriginForm        = errors.New("a browser writes the host in ASCII, an IP address in its shortest form, " +
+		"and a port as a number from 1 to 65535")
 )
 
-func validOrigin(origin string) error {
+// CheckOrigin refuses a value a browser never sends as its Origin header, and
+// says why in words that follow the value. The settings list is held to it as
+// core.api.allowed_origins is.
+func CheckOrigin(origin string) error {
 	parsed, err := url.Parse(origin)
 	if err != nil || (parsed.Scheme != schemeHTTP && parsed.Scheme != schemeHTTPS) {
 		return errOriginScheme
 	}
 
-	if parsed.Host == "" {
+	if parsed.Hostname() == "" {
 		return errOriginHost
 	}
 
 	if strings.ToLower(origin) != origin {
 		return errOriginCase
+	}
+
+	if strings.Contains(parsed.Host, "*") {
+		return errOriginWildcard
 	}
 
 	// The serialized form is only the scheme and the host, so a value with a
@@ -1147,7 +1188,61 @@ func validOrigin(origin string) error {
 		return errOriginDefaultPort
 	}
 
+	if !browserHost(parsed) {
+		return errOriginForm
+	}
+
 	return nil
+}
+
+// validPort reports whether a URL's port is empty or a plain decimal number
+// from 1 to 65535, without a sign or leading zeros.
+func validPort(port string) bool {
+	if port == "" {
+		return true
+	}
+
+	number, err := strconv.Atoi(port)
+
+	return err == nil && number >= 1 && number <= 65535 && strconv.Itoa(number) == port
+}
+
+// browserHost reports whether the host and the port are in the one form a
+// browser writes them in its Origin header: an ASCII host (a browser sends a
+// name in punycode), an IP address in its shortest form, and a port as a plain
+// number from 1 to 65535. sdk/manifest holds a manifest's origins to the same
+// form in IsAllowedOrigin.
+func browserHost(parsed *url.URL) bool {
+	if strings.HasSuffix(parsed.Host, ":") {
+		return false
+	}
+
+	if !validPort(parsed.Port()) {
+		return false
+	}
+
+	host := parsed.Hostname()
+	for i := range len(host) {
+		if host[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	// A browser reads a host whose last label is a number as an IPv4 address,
+	// so 0x7f.1 reaches it as 127.0.0.1.
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	if strings.HasPrefix(parsed.Host, "[") || strings.HasPrefix(last, "0x") || isDigits(last) {
+		addr, err := netip.ParseAddr(host)
+
+		return err == nil && addr.Zone() == "" && addr.String() == host
+	}
+
+	return true
+}
+
+// isDigits reports whether text is one or more ASCII digits.
+func isDigits(text string) bool {
+	return text != "" && strings.Trim(text, "0123456789") == ""
 }
 
 // validateRecords holds the two keys about what the core writes for a module:

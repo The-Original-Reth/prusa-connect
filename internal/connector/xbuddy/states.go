@@ -5,8 +5,8 @@ package xbuddy
 // learns them from the server and not from this file.
 //
 // Every rule below is the firmware's own, read from the public
-// Prusa-Firmware-Buddy source, except the flash row, which says so where it
-// stands. The words are
+// Prusa-Firmware-Buddy source, except the flash and filament rows, which say
+// so where they stand. The words are
 // to_str(DeviceState) in src/state/printer_state.cpp, which this driver passes
 // through unchanged. The guards are where the firmware rejects a command:
 //
@@ -25,6 +25,7 @@ package xbuddy
 
 import (
 	"slices"
+	"time"
 
 	"github.com/prusa3d/prusa-connect/sdk/connectorapi"
 )
@@ -57,6 +58,15 @@ var stateGuards = map[connectorapi.Capability][]connectorapi.StateName{
 	// Prusa Connect. Session.refuseInState holds the two to it.
 	VerbFlash:   {stateIdle, stateReady, stateStopped, stateFinished},
 	VerbUpgrade: {stateIdle, stateReady, stateStopped, stateFinished},
+	// This driver's rule too, and Prusa Connect's: the firmware takes M701 and
+	// M702 in any state, and a load sent while the printer is busy runs
+	// straight after whatever holds it, such as the load before it.
+	VerbLoadFilament:   {stateIdle, stateReady, statePaused, stateStopped, stateFinished},
+	VerbUnloadFilament: {stateIdle, stateReady, statePaused, stateStopped, stateFinished},
+	// A change has no PAUSED: M1600 is "not meant to be used during print"
+	// (M1700_1_parse.cpp), and unlike M701 R it cannot resume one. A paused
+	// print changes filament with an unload and a load.
+	VerbChangeFilament: {stateIdle, stateReady, stateStopped, stateFinished},
 }
 
 // everyState is the guard of a verb the firmware accepts even in ERROR.
@@ -150,4 +160,56 @@ func acceptedIn(verb connectorapi.Capability, state connectorapi.StateName) bool
 	}
 
 	return state != stateError
+}
+
+// frameNow is the frame pending goes out as on this attempt on current. A
+// chamber target of 0 takes its M141 S0 frame only if the printer is quiescent
+// now, not when the command was queued: a printer that was away may be
+// printing. Right after a reconnection it waits for the printer's state first,
+// so an idle printer is not taken for UNKNOWN.
+func (s *Session) frameNow(pending *call, current *link) []byte {
+	if pending.chamberOff == nil {
+		return pending.frame
+	}
+
+	s.awaitState(current)
+
+	pending.gcode = s.quiescent()
+	if pending.gcode {
+		return pending.chamberOff
+	}
+
+	return pending.frame
+}
+
+// heardState is the state the printer reported on its current connection, and
+// UNKNOWN before it has reported one there.
+func (s *Session) heardState() connectorapi.StateName {
+	if now := s.machineState.Load(); now != nil && s.stateHeard.Load() {
+		return connectorapi.StateName(*now)
+	}
+
+	return stateUnknown
+}
+
+// quiescent reports whether the printer is in a state Start print is accepted
+// in: IDLE, READY, STOPPED or FINISHED. No print, load, selftest or recovery
+// runs then, so a G-code line does not wait behind one.
+func (s *Session) quiescent() bool {
+	return acceptedIn(VerbStartPrint, s.heardState())
+}
+
+// awaitState waits until the printer has reported its state on current, for
+// at most the command deadline. A printer sends one in its first telemetry
+// frame, within seconds of connecting.
+func (s *Session) awaitState(current *link) {
+	overdue := time.NewTimer(s.commandDeadline)
+	defer overdue.Stop()
+
+	select {
+	case <-current.stateIn:
+	case <-current.gone:
+	case <-s.done:
+	case <-overdue.C:
+	}
 }

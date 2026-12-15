@@ -108,10 +108,16 @@ func TestMayAssign(t *testing.T) {
 		{"reporter online and loaded", true, "IDLE", reported("PETG"), material("PETG"), Allowed},
 		// Reporting printer (MK4), busy locks every action
 		{"reporter busy", true, "BUSY", reported("PETG"), material("PETG"), WhileBusy},
-		// A spool read off its NFC tag refuses re-assignment
-		{"NFC", true, "IDLE", Tool{Reports: true, Reported: new("PETG"), FromNFC: true}, material("PETG"), ReadOffTag},
+		// A tool that read an NFC tag takes a matching material, as cloud Connect does
+		{"NFC", true, "IDLE", Tool{Reports: true, Reported: new("PETG"), FromNFC: true}, material("PETG"), Allowed},
+		{"NFC another material", true, "IDLE", Tool{Reports: true, Reported: new("PETG"), FromNFC: true}, material("PLA"), ReportedLoaded},
 		{"NFC while busy", true, "BUSY", Tool{Reports: true, Reported: new("PETG"), FromNFC: true}, material("PETG"), WhileBusy},
-		{"NFC offline", false, "", Tool{Reports: true, Reported: new("PETG"), FromNFC: true}, material("PETG"), ReadOffTag},
+		{"NFC offline", false, "", Tool{Reports: true, Reported: new("PETG"), FromNFC: true}, material("PETG"), Allowed},
+		// A tag a spool in stock carries names that spool
+		{"known tag, a material", true, "IDLE", Tool{Reports: true, Reported: new("PETG"), FromNFC: true, TagSpool: new(int64(7))}, material("PETG"), ReadOffTag},
+		{"known tag, another spool", true, "IDLE", Tool{Reports: true, Reported: new("PETG"), FromNFC: true, TagSpool: new(int64(7))}, Candidate{Abbreviation: "PETG", Spool: new(int64(8))}, ReadOffTag},
+		{"known tag, offline", false, "", Tool{Reports: true, Reported: new("PETG"), FromNFC: true, TagSpool: new(int64(7))}, material("PETG"), ReadOffTag},
+		{"known tag, its spool", true, "IDLE", Tool{Reports: true, Reported: new("PETG"), FromNFC: true, TagSpool: new(int64(7))}, Candidate{Abbreviation: "PETG", Spool: new(int64(7))}, Allowed},
 		// Non-reporting printer (MK3), offline, online and busy all allow
 		{"non-reporter offline with no report", false, "", Tool{}, material("PLA"), Allowed},
 		{"non-reporter online", true, "IDLE", Tool{}, material("PLA"), Allowed},
@@ -119,6 +125,28 @@ func TestMayAssign(t *testing.T) {
 	} {
 		if got := MayAssign(StateOf(c.connected, c.state), c.tool, c.candidate); got != c.want {
 			t.Errorf("%s: MayAssign = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMayChoose(t *testing.T) {
+	nfc := Tool{Reports: true, Reported: new("PETG"), FromNFC: true}
+
+	for _, c := range []struct {
+		name      string
+		connected bool
+		state     string
+		tool      Tool
+		want      Reason
+	}{
+		// The tag the load read names the spool, and a choice does not replace it.
+		{"NFC", true, "IDLE", nfc, ReadOffTag},
+		{"NFC while printing", true, "PRINTING", nfc, WhilePrinting},
+		{"no tag", true, "IDLE", reported("PETG"), Allowed},
+		{"no tag, another material", true, "IDLE", reported("PLA"), ReportedLoaded},
+	} {
+		if got := MayChoose(StateOf(c.connected, c.state), c.tool, material("PETG")); got != c.want {
+			t.Errorf("%s: MayChoose = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

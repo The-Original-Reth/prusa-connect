@@ -1,3 +1,6 @@
+import type { components } from '@prusa/connect';
+import type { Snippet } from 'svelte';
+
 import type {
   Device,
   PrintAction,
@@ -23,6 +26,8 @@ export interface JobRecord {
   /** What the machine shows on its screen for the file. */
   display_name: string;
   path: string;
+  /** The file's length in bytes. Absent when the machine reported none. */
+  size?: number;
   /** The machine's own word. Open: the states belong to the device kind. */
   state: string;
   /** Whole percent when the row was last written. */
@@ -31,6 +36,8 @@ export interface JobRecord {
   started: string;
   /** When the print stopped. Absent while it runs, which is what tells them apart. */
   ended?: string;
+  /** The reported outcome of an ended print. */
+  outcome?: components['schemas']['DeviceJob']['outcome'];
 }
 
 /** One printer and what it has printed. */
@@ -56,6 +63,8 @@ export interface JobRow {
   id: string;
   fileName: string;
   path: string;
+  /** The file's length in bytes, which with the name says which file it is. */
+  size: number | undefined;
   state: PrinterState;
   printerId: string;
   printerName: string;
@@ -70,8 +79,9 @@ export interface JobRow {
   printerHref: string;
 }
 
-/** The two columns a reader may order the list by. */
-export type JobSortColumn = 'started' | 'duration';
+/** The columns a reader may order the list by. */
+export type JobSortColumn =
+  'file' | 'printer' | 'state' | 'started' | 'duration' | 'progress';
 
 export interface JobSort {
   column: JobSortColumn;
@@ -82,6 +92,12 @@ export interface JobSort {
 export interface JobFacetSelection {
   state: readonly string[];
   printer: readonly string[];
+}
+
+/** A column a module adds to the listing: its id and the heading it declared. */
+export interface JobColumn {
+  readonly id: string;
+  readonly label: string;
 }
 
 export interface JobsScreenProps {
@@ -99,4 +115,13 @@ export interface JobsScreenProps {
   onPrinted?: ((deviceIds: readonly string[]) => void) | undefined;
   /** Where the picture inside a row's file is served from. Without it every row draws the glyph. */
   thumbnailFor?: ((row: JobRow) => string | undefined) | undefined;
+  /** A line under the heading, such as how much of the list is shown. */
+  notice?: Snippet | undefined;
+  /**
+   * The columns modules declared for the job-column slot, after the core's
+   * own. Each cell is drawn by `cell`.
+   */
+  columns?: readonly JobColumn[] | undefined;
+  /** One module column's value for one print: the job-column slot's outlet. */
+  cell?: Snippet<[columnId: string, jobId: string]> | undefined;
 }

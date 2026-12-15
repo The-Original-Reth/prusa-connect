@@ -28,7 +28,10 @@ func Doc(kind, label string) extension.Doc {
 			"symlink or a Windows junction planted inside it is refused rather than followed. A hardlink " +
 			"and a bind mount are not steps in path resolution and are outside what any confinement can " +
 			"see. Uploads are written to a sibling temporary file and renamed on success, so a transfer " +
-			"that fails partway leaves the existing object alone. The SHA-256 of each object is kept in a " +
+			"that fails partway leaves the existing object alone. A temporary file that an earlier " +
+			"run of the server left behind is removed when the server builds the store. One directory belongs " +
+			"to one running server, because a second server process on it would remove the first one's " +
+			"uploads in progress. The SHA-256 of each object is kept in a " +
 			"reserved directory at the store root, so a later Stat reports the digest the write computed. " +
 			"The label defaults to " + label + ".",
 		Version:   "1.0.0",
@@ -36,9 +39,10 @@ func Doc(kind, label string) extension.Doc {
 		Stability: extension.StabilityStable,
 		Options: []extension.Option{
 			{
-				Key:     "path",
-				Type:    extension.OptionString,
-				Summary: "The directory this instance owns. It is created when it does not exist.",
+				Key:  "path",
+				Type: extension.OptionString,
+				Summary: "The directory this instance owns. It is created when it does not exist. It cannot be a " +
+					"directory the server keeps its own files in, one above it, or one inside it.",
 			},
 			{
 				Key:     "name",
@@ -403,7 +407,7 @@ func (p *Provider) Rename(ctx context.Context, from, to string) error {
 		return err
 	}
 
-	moveSidecar(root, source, destination)
+	moveSidecar(root, source, destination, info.IsDir())
 
 	return nil
 }

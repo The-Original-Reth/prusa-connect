@@ -29,11 +29,26 @@ import (
 	"github.com/prusa3d/materials/internal/stock"
 )
 
+// Sources is where a catalogue can come from.
+type Sources struct {
+	// Download is what POST /catalogue/download runs, which a test replaces.
+	Download importer.Fetch
+	// DataDir is the module's data directory, where the host stages an upload.
+	DataDir string
+	// Uploads is true when the instance holds the staged upload route. A
+	// config that leaves it out of service.staged_routes makes the host send
+	// the body inline, and no ZIP fits there.
+	Uploads bool
+	// Managed is true when the operator's config names the catalogue file.
+	// Nothing else may then load one: the next start would put the file back.
+	Managed bool
+}
+
 // server is what every handler reads.
 type server struct {
 	store    *stock.Store
 	imp      *importer.Importer
-	fetch    importer.Fetch
+	sources  Sources
 	live     *settings.Live
 	fleet    Fleet
 	seen     Seen
@@ -42,22 +57,23 @@ type server struct {
 
 // New is the whole HTTP surface of this module. Every path is relative to the
 // mount the host assigned, so /materials here is
-// /api/v1/modules/<namespace>/materials to a caller. fetch is what a download
-// runs, which a test replaces. fleet is the printers as the follower read
-// them, seen lists the printers a person may observe, and access is whom the
-// routes ask whether a person may operate one.
+// /api/v1/modules/<namespace>/materials to a caller. sources is where a
+// catalogue may come from. fleet is the printers as the follower read them,
+// seen lists the printers a person may observe, and access is whom the routes
+// ask whether a person may operate one.
 func New(
-	store *stock.Store, imp *importer.Importer, fetch importer.Fetch, live *settings.Live, fleet Fleet, seen Seen,
+	store *stock.Store, imp *importer.Importer, sources Sources, live *settings.Live, fleet Fleet, seen Seen,
 	access Access,
 ) http.Handler {
 	s := &server{
-		store: store, imp: imp, fetch: fetch, live: live, fleet: fleet, seen: seen,
+		store: store, imp: imp, sources: sources, live: live, fleet: fleet, seen: seen,
 		operates: &operators{access: access, kept: map[operator]kept{}},
 	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /catalogue", acting(s.catalogue))
 	mux.HandleFunc("POST /catalogue/download", acting(s.download))
+	mux.HandleFunc("POST /catalogue/upload", acting(s.upload))
 	mux.HandleFunc("GET /catalogue/brands", acting(s.brands))
 	mux.HandleFunc("GET /types", acting(s.types))
 	mux.HandleFunc("GET /materials", acting(s.list))
@@ -85,6 +101,7 @@ func New(
 	mux.HandleFunc("PUT /printers/{device}/tools/{tool}", acting(s.operating(s.assign, nil)))
 	mux.HandleFunc("DELETE /printers/{device}/tools/{tool}", acting(s.operating(s.unassign, s.unassignGone)))
 	mux.HandleFunc("POST /printers/{device}/tools/{tool}/spool", acting(s.operating(s.addReported, nil)))
+	mux.HandleFunc("DELETE /printers/{device}/tools/{tool}/pending", acting(s.operating(s.dismiss, nil)))
 	mux.HandleFunc("POST /spools/{id}/merge", acting(s.mergeSpool))
 
 	// Everything else is this module's own 404, and the path it names is what
@@ -126,13 +143,20 @@ type importView struct {
 	Started   time.Time       `json:"started,omitzero"`
 	Finished  time.Time       `json:"finished,omitzero"`
 	Unchanged bool            `json:"unchanged,omitempty"`
+	Step      importer.Step   `json:"step,omitempty"`
+	Done      int64           `json:"done,omitempty"`
+	Total     int64           `json:"total,omitempty"`
 }
 
 // catalogueView is what the database holds and what the importer is doing.
+// It never names the file the config sets: anyone who may read the
+// catalogue reads it.
 type catalogueView struct {
-	Loaded bool                 `json:"loaded"`
-	Meta   *stock.CatalogueMeta `json:"meta,omitempty"`
-	Import importView           `json:"import"`
+	Loaded  bool                 `json:"loaded"`
+	Managed bool                 `json:"managed"`
+	Uploads bool                 `json:"uploads"`
+	Meta    *stock.CatalogueMeta `json:"meta,omitempty"`
+	Import  importView           `json:"import"`
 }
 
 func (s *server) catalogue(w http.ResponseWriter, r *http.Request, _ string) {
@@ -141,13 +165,65 @@ func (s *server) catalogue(w http.ResponseWriter, r *http.Request, _ string) {
 
 // download starts an import on its own goroutine, and answers at once.
 func (s *server) download(w http.ResponseWriter, r *http.Request, _ string) {
-	if err := s.imp.Start(s.fetch); err != nil {
+	if s.managed(w) {
+		return
+	}
+
+	if err := s.imp.Start(s.sources.Download, importer.StepDownload); err != nil {
 		refused(w, r, err, InvalidQuery)
 
 		return
 	}
 
 	s.answerCatalogue(w, r, http.StatusAccepted)
+}
+
+// upload imports the ZIP the host staged as the body, and answers at once.
+// The host removes the staged file once this answers, so it is moved first.
+// A refusal before the move leaves the file to the host.
+func (s *server) upload(w http.ResponseWriter, r *http.Request, _ string) {
+	if s.managed(w) {
+		return
+	}
+
+	if !s.sources.Uploads {
+		refuse(w, UploadNotApproved, "the server's config does not grant the upload route of this module", nil)
+
+		return
+	}
+
+	staged := routesapi.BodyFileOf(r)
+	if staged == "" {
+		refuse(w, InvalidQuery, "the host staged no body for this upload", nil)
+
+		return
+	}
+
+	fetch, discard, err := importer.Adopt(s.sources.DataDir, staged)
+	if err != nil {
+		refused(w, r, err, InvalidQuery)
+
+		return
+	}
+
+	if err = s.imp.Start(fetch, importer.StepRead); err != nil {
+		discard()
+		refused(w, r, err, InvalidQuery)
+
+		return
+	}
+
+	s.answerCatalogue(w, r, http.StatusAccepted)
+}
+
+// managed refuses a request to load a catalogue the config names, and
+// reports whether it did.
+func (s *server) managed(w http.ResponseWriter) bool {
+	if s.sources.Managed {
+		refuse(w, CatalogueManaged, "the server's config names the catalogue file, which loads at each start", nil)
+	}
+
+	return s.sources.Managed
 }
 
 func (s *server) answerCatalogue(w http.ResponseWriter, r *http.Request, status int) {
@@ -159,8 +235,9 @@ func (s *server) answerCatalogue(w http.ResponseWriter, r *http.Request, status 
 	}
 
 	st := s.imp.Status()
-	view := catalogueView{Loaded: loaded, Import: importView{
+	view := catalogueView{Loaded: loaded, Managed: s.sources.Managed, Uploads: s.sources.Uploads, Import: importView{
 		Phase: st.Phase, Reason: st.Reason, Started: st.Started, Finished: st.Finished, Unchanged: st.Unchanged,
+		Step: st.Step, Done: st.Done, Total: st.Total,
 	}}
 
 	if loaded {

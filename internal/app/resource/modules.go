@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/prusa3d/prusa-connect/internal/app/config/install"
 	"github.com/prusa3d/prusa-connect/internal/kernel/atomicfile"
@@ -27,7 +28,8 @@ import (
 // These functions check no version token. The token protects one file from
 // two writers at the same time, and the install command runs while the server
 // does not. A running core reads the overlay at its next start, and the
-// command says so when it finishes.
+// command says so when it finishes. A running server calls them too, from its
+// installer, and overlayWriting keeps them from overlapping its own writes.
 
 // InstallModule writes one module's declaration into the overlay, replacing
 // the declaration under that name, and returns what it wrote.
@@ -79,6 +81,9 @@ func InstallModule(
 		Source: SourceOverlay,
 	}
 
+	overlayWriting.Lock()
+	defer overlayWriting.Unlock()
+
 	overlay, err := readOverlayFile(overlayPath)
 	if err != nil {
 		return Declaration{}, err
@@ -104,6 +109,9 @@ func InstallModule(
 // left is the module's own database that stays after the removal. It is
 // recorded in the same file write, and it is nil for a module granted none.
 func RemoveModule(overlayPath string, instance ref.Ref, left *LeftDatabase) (bool, error) {
+	overlayWriting.Lock()
+	defer overlayWriting.Unlock()
+
 	overlay, err := readOverlayFile(overlayPath)
 	if err != nil {
 		return false, err
@@ -134,6 +142,9 @@ func RemoveModule(overlayPath string, instance ref.Ref, left *LeftDatabase) (boo
 // left is the list of databases left behind as it was before the install. The
 // same write restores it.
 func RestoreModule(overlayPath string, declared Declaration, left []LeftDatabase) error {
+	overlayWriting.Lock()
+	defer overlayWriting.Unlock()
+
 	overlay, err := readOverlayFile(overlayPath)
 	if err != nil {
 		return err
@@ -163,6 +174,33 @@ func Installed(paths Paths) ([]Declaration, error) {
 	}
 
 	return out, nil
+}
+
+// overlayWriting makes one read and the write that follows it a single step
+// for every writer of the overlay in this process. The store holds its own
+// lock as well, but the install functions below run under the installer's
+// lock in a running server, and without this one an install and a settings
+// write that overlap would each write back the file as it was before the
+// other. A version token cannot replace it, because these functions take
+// none.
+var overlayWriting sync.Mutex
+
+// updateOverlay reads the overlay, applies change and writes the result as
+// one step. An error from change writes nothing. The caller holds s.mu.
+func (s *Store) updateOverlay(change func(*overlayFile) error) error {
+	overlayWriting.Lock()
+	defer overlayWriting.Unlock()
+
+	overlay, err := s.readOverlay()
+	if err != nil {
+		return err
+	}
+
+	if err = change(&overlay); err != nil {
+		return err
+	}
+
+	return s.writeOverlay(overlay)
 }
 
 // readOverlayFile reads the machine-owned file, and returns an empty overlay
@@ -213,6 +251,7 @@ func moduleFactsOf(spec Spec) *httpapi.ResourceModule {
 		facts.Asked = &granted
 	}
 
+	facts.AllowedOrigins = slices.Clone(spec.Module.AllowedOrigins)
 	facts.Listening = listeningOf(spec)
 	facts.Database = databaseOf(spec)
 
@@ -223,6 +262,7 @@ func moduleFactsOf(spec Spec) *httpapi.ResourceModule {
 			Module:     required.Module,
 			Version:    required.Version,
 			Since:      required.Since,
+			Header:     required.Header,
 		})
 	}
 
@@ -303,6 +343,9 @@ func serviceEntryOf(service *install.Service, typeName string) *install.ServiceE
 		CheckAbsentPeople: service.CheckAbsentPeople,
 		ListPeople:        service.ListPeople,
 		Calls:             service.Calls,
+		PublicRoutes:      routeLines(service.PublicRoutes),
+		StagedRoutes:      slices.Clone(service.StagedRoutes),
+		RequestHeaders:    slices.Clone(service.RequestHeaders),
 		RecordsMiB:        service.RecordsMiB,
 		MemoryMiB:         service.MemoryMiB,
 		OnOverMemory:      service.OnOverMemory,
@@ -323,6 +366,21 @@ func serviceEntryOf(service *install.Service, typeName string) *install.ServiceE
 	}
 
 	return entry
+}
+
+// routeLines writes each route as the declaration spells it, and nil for
+// none.
+func routeLines(routes []manifest.Route) []string {
+	if len(routes) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(routes))
+	for _, route := range routes {
+		out = append(out, route.String())
+	}
+
+	return out
 }
 
 // assetEntryOf renders a bundle as the overlay carries it, and nil for a
@@ -350,6 +408,55 @@ func listenEntryOf(granted map[string]install.ListenPort) map[string]string {
 	return out
 }
 
+// StagedRoutesOf is each staged route in the API's spelling, and nil for none.
+func StagedRoutesOf(routes []install.StagedRoute) []httpapi.ModuleStagedRoute {
+	var out []httpapi.ModuleStagedRoute
+	for _, route := range routes {
+		out = append(out, httpapi.ModuleStagedRoute{
+			Method: route.Method, Path: route.Path, MaxMiB: route.MaxMiB, Title: route.Title,
+		})
+	}
+
+	return out
+}
+
+// stagedAsksOf is the API's spelling of staged routes read back into the one
+// the declaration records.
+func stagedAsksOf(routes []httpapi.ModuleStagedRoute) []install.StagedRoute {
+	var out []install.StagedRoute
+	for _, route := range routes {
+		out = append(out, install.StagedRoute{
+			Method: route.Method, Path: route.Path, MaxMiB: route.MaxMiB, Title: route.Title,
+		})
+	}
+
+	return out
+}
+
+// RequestHeadersOf is each request header in the API's spelling, and nil for
+// none.
+func RequestHeadersOf(headers []install.RequestHeader) []httpapi.ModuleRequestHeader {
+	var out []httpapi.ModuleRequestHeader
+	for _, header := range headers {
+		out = append(out, httpapi.ModuleRequestHeader{
+			Name: header.Name, Reason: header.Reason, Required: header.Required,
+		})
+	}
+
+	return out
+}
+
+// headerAsksOf is the API's spelling of request headers read back into the
+// one the declaration records.
+func headerAsksOf(headers []httpapi.ModuleRequestHeader) []install.RequestHeader {
+	var out []install.RequestHeader
+	for _, header := range headers {
+		out = append(out, install.RequestHeader{Name: header.Name, Reason: header.Reason, Required: header.Required})
+	}
+
+	return out
+}
+
 // RequestsOf converts a recorded ask to the type the API returns.
 func RequestsOf(asked install.ModuleAsks) httpapi.ModuleRequests {
 	out := httpapi.ModuleRequests{
@@ -359,10 +466,14 @@ func RequestsOf(asked install.ModuleAsks) httpapi.ModuleRequests {
 		CheckAbsentPeople: asked.CheckAbsentPeople,
 		ListPeople:        asked.ListPeople,
 		Calls:             asked.Calls,
+		PublicRoutes:      asked.PublicRoutes,
+		StagedRoutes:      StagedRoutesOf(asked.StagedRoutes),
+		RequestHeaders:    RequestHeadersOf(asked.RequestHeaders),
 		RecordsMiB:        asked.RecordsMiB,
 		MemoryMiB:         asked.MemoryMiB,
 		Data:              asked.Data,
 		Database:          asked.Database,
+		AllowedOrigins:    asked.AllowedOrigins,
 	}
 
 	for _, listen := range asked.Listen {
@@ -384,10 +495,14 @@ func AsksOf(requests httpapi.ModuleRequests) install.ModuleAsks {
 		CheckAbsentPeople: requests.CheckAbsentPeople,
 		ListPeople:        requests.ListPeople,
 		Calls:             requests.Calls,
+		PublicRoutes:      requests.PublicRoutes,
+		StagedRoutes:      stagedAsksOf(requests.StagedRoutes),
+		RequestHeaders:    headerAsksOf(requests.RequestHeaders),
 		RecordsMiB:        requests.RecordsMiB,
 		MemoryMiB:         requests.MemoryMiB,
 		Data:              requests.Data,
 		Database:          requests.Database,
+		AllowedOrigins:    requests.AllowedOrigins,
 	}
 
 	for _, listen := range requests.Listen {

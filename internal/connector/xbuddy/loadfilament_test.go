@@ -31,6 +31,15 @@ func TestLoadFilamentSendsTheFilamentName(t *testing.T) {
 		"no name":          {values: nil, want: "M701 W2"},
 		"an empty name":    {values: map[string]string{"filament": ""}, want: "M701 W2"},
 		"seven characters": {values: map[string]string{"filament": "ABCDEFG"}, want: `M701 S"ABCDEFG" W2`},
+		"an MMU slot":      {values: map[string]string{"filament": "PLA", "slot": "2"}, want: `M701 S"PLA" P2 W2`},
+		"a head":           {values: map[string]string{"tool": "7"}, want: "M701 T7 W2"},
+		"a colour":         {values: map[string]string{"color": "#FF8000"}, want: "M701 O16744448 W2"},
+		"a name and a colour": {
+			values: map[string]string{"filament": "PLA", "color": "#ff8000", "tool": "1"},
+			want:   `M701 S"PLA" O16744448 T1 W2`,
+		},
+		"black":     {values: map[string]string{"color": "#000000"}, want: "M701 O0 W2"},
+		"no colour": {values: map[string]string{"color": ""}, want: "M701 W2"},
 	}
 
 	for name, tc := range cases {
@@ -107,5 +116,97 @@ func TestTheFilamentNameIsBoundedByTheFirmwareBuffer(t *testing.T) {
 
 	if maxFilamentNameLength != 7 {
 		t.Errorf("the name limit is %d, and the firmware keeps seven bytes of a name", maxFilamentNameLength)
+	}
+}
+
+// M702 unloads the head T names, or the active head without one.
+func TestUnloadFilamentSendsTheHead(t *testing.T) {
+	t.Parallel()
+
+	form := wireTable[VerbUnloadFilament]
+
+	for values, want := range map[string]string{"": "M702 W2", "3": "M702 T3 W2"} {
+		args := map[string]string{}
+		if values != "" {
+			args["tool"] = values
+		}
+
+		got, err := form.gcode(arguments{verb: VerbUnloadFilament, declared: form.args, values: args})
+		if err != nil || got != want {
+			t.Errorf("UNLOAD_FILAMENT with %v renders %q (%v), want %q", args, got, err, want)
+		}
+	}
+}
+
+// renderChangeFilament renders CHANGE_FILAMENT through the wire table, as
+// renderLoadFilament does LOAD_FILAMENT.
+func renderChangeFilament(values map[string]string) (string, error) {
+	form := wireTable[VerbChangeFilament]
+
+	return form.gcode(arguments{verb: VerbChangeFilament, declared: form.args, values: values})
+}
+
+// M1600 changes the filament of the head T names, or the active head, to the
+// named type in the given colour. U1 makes the printer ask what to unload when
+// it thinks the head is empty, where the default U0 would do nothing.
+func TestChangeFilamentSendsM1600(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		values map[string]string
+		want   string
+	}{
+		"nothing named": {values: nil, want: "M1600 U1"},
+		"a head":        {values: map[string]string{"tool": "2"}, want: "M1600 T2 U1"},
+		"a name":        {values: map[string]string{"filament": "PLA"}, want: `M1600 S"PLA" U1`},
+		"a colour":      {values: map[string]string{"color": "#FF8000"}, want: "M1600 O16744448 U1"},
+		"everything": {
+			values: map[string]string{"tool": "1", "filament": "PLA", "color": "#00ff00"},
+			want:   `M1600 T1 S"PLA" O65280 U1`,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := renderChangeFilament(tc.values)
+			if err != nil || got != tc.want {
+				t.Errorf("CHANGE_FILAMENT with %v renders %q (%v), want %q", tc.values, got, err, tc.want)
+			}
+		})
+	}
+
+	if _, err := renderChangeFilament(map[string]string{"filament": `PL"A`}); err == nil {
+		t.Error("CHANGE_FILAMENT rendered a name the firmware cannot read")
+	}
+}
+
+// A colour is # and six hex digits. Anything else is refused before it reaches
+// the line: the firmware keeps no alpha, and a word it cannot read as a colour
+// would load the filament with no colour.
+func TestAColourIsRefusedUnlessItIsHashAndSixHexDigits(t *testing.T) {
+	t.Parallel()
+
+	for _, color := range []string{"FF8000", "#FF800", "#FF8000FF", "#GG8000", "#ff 800", `#ff80"0`, "orange", "#"} {
+		for _, render := range []func(map[string]string) (string, error){renderLoadFilament, renderChangeFilament} {
+			got, err := render(map[string]string{"color": color})
+
+			var refusal *fault.Fault
+			if !errors.As(err, &refusal) || refusal.Code() != connectorapi.ArgumentMalformed.Code() {
+				t.Fatalf("the colour %q rendered %q with %v, want %s",
+					color, got, err, connectorapi.ArgumentMalformed.Code())
+			}
+
+			params := map[string]string{}
+			for _, param := range refusal.Params() {
+				params[param.Key] = param.Value.String()
+			}
+
+			if params["argument"] != "color" || params["allowed_characters"] != colorAllowed ||
+				params["limit_characters"] != "7" {
+				t.Errorf("the refusal of %q carries %v", color, params)
+			}
+		}
 	}
 }

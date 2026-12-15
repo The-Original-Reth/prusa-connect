@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -211,4 +212,89 @@ func TestASlowPrinterListingNeverBlocksARequest(t *testing.T) {
 			t.Fatalf("the sent file is not in the listing of %s: %v", benchStorage, paths)
 		}
 	})
+}
+
+// A file uploaded through PrusaLink and then deleted there leaves the held
+// listing. The printer reports the upload in a FILE_INFO and the delete in a
+// FILE_CHANGED that names the file by its short file name path (for example
+// usb/PART~1.GCO) alone.
+func TestAFileDeletedThroughPrusaLinkLeavesTheListing(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+	server.awaitReady(t)
+
+	printer, listed := server.attachPrinterWith(t, simulator.Config{Model: benchModel, Serial: "SIM-LINK-DELETE"})
+	devicePaths(t, server, listed.ID, benchStorage)
+
+	held := func() []string {
+		return decodeListing(t, server.get(t, "/api/v1/devices/"+listed.ID+"/files?path="+benchStorage)).paths()
+	}
+
+	const uploaded = benchStorage + "/new part.gcode"
+
+	if !printer.AddFileFromLink(simulator.File{Path: "/" + uploaded, Size: 4096, Modified: 1_767_225_600}) {
+		t.Fatal("the printer did not take the PrusaLink upload")
+	}
+
+	eventually(t, "the uploaded file joined the held listing", func() bool {
+		return slices.Contains(held(), uploaded)
+	})
+
+	if !printer.DeleteFileFromLink("/usb/NEWPAR~1.GCO") {
+		t.Fatal("the printer did not take the PrusaLink delete")
+	}
+
+	eventually(t, "the deleted file left the held listing", func() bool {
+		return !slices.Contains(held(), uploaded)
+	})
+}
+
+// A folder made from this server and then deleted through PrusaLink leaves the
+// held listing. The printer answers the create with a FILE_CHANGED that names
+// the folder by its short file name path (for example usb/ALPHAF~1), and names
+// it so again when it is deleted. That FILE_CHANGED and the server's own patch
+// for the create can land in either order. Here the report mostly lands first,
+// and several folders are made so a regression in that order is met; the app
+// test TestAWrittenEntryKeepsTheShortNameThePrinterReported is what guards both
+// orders.
+func TestAFolderMadeHereAndDeletedThroughPrusaLinkLeavesTheListing(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+	server.awaitReady(t)
+
+	printer, listed := server.attachPrinterWith(t, simulator.Config{Model: benchModel, Serial: "SIM-LINK-RMDIR"})
+	held := func() []string {
+		return decodeListing(t, server.get(t, "/api/v1/devices/"+listed.ID+"/files?path="+benchStorage)).paths()
+	}
+
+	// The first read is what makes the server hold the folder's listing.
+	held()
+
+	for _, folder := range []struct{ long, short string }{
+		{"Alpha folder", "ALPHAF~1"}, {"Bravo folder", "BRAVOF~1"}, {"Charlie folder", "CHARLI~1"},
+		{"Delta folder", "DELTAF~1"}, {"Echo folder", "ECHOFO~1"}, {"Foxtrot folder", "FOXTRO~1"},
+		{"Golf folder", "GOLFFO~1"}, {"Hotel folder", "HOTELF~1"},
+	} {
+		made := benchStorage + "/" + folder.long
+
+		answer := server.do(t, http.MethodPost, "/api/v1/devices/"+listed.ID+"/folders",
+			fmt.Sprintf(`{"path":%q}`, made), nil)
+		if answer.status != http.StatusOK {
+			t.Fatalf("POST %s answered %d: %s", made, answer.status, answer.body)
+		}
+
+		eventually(t, made+" joined the held listing", func() bool {
+			return slices.Contains(held(), made)
+		})
+
+		if !printer.DeleteFolderFromLink("/usb/" + folder.short) {
+			t.Fatalf("the printer did not take the PrusaLink delete of %s", folder.short)
+		}
+
+		eventually(t, made+" left the held listing", func() bool {
+			return !slices.Contains(held(), made)
+		})
+	}
 }

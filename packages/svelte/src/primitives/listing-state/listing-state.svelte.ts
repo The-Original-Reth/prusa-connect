@@ -1,5 +1,5 @@
 // What a listing holds on the reader's behalf.
-import type { VisibleFields } from '../field-picker/types';
+import type { ListField, VisibleFields } from '../field-picker/types';
 import type { ListingView } from '../listing-controls/types';
 import { PAGE_SIZES, type PageSize } from '../pager/sizes';
 import type { PagerControls } from '../pager/types';
@@ -8,25 +8,34 @@ import type {
   FacetDimension,
   ListingStateOptions,
   ListingStore,
+  Sort,
 } from './types';
 
 export type {
   FacetDimension,
   ListingStateOptions,
   ListingStore,
+  Sort,
 } from './types';
 
 /** What survives a reload. A filter does not: see the spec. */
 interface Held {
   fields?: string[];
+  /**
+   * Every field the listing had when `fields` was written. A field missing
+   * from it came later, so the reader never hid it. A choice written before
+   * this key existed has none, and its missing fields stay hidden.
+   */
+  known?: string[];
+  /**
+   * Set by every write that holds only the reader's own picks in `view` and
+   * `pageSize`. A store without it was written by a build that saved the view
+   * and size whatever the reader had touched, so both are ignored.
+   */
+  picks?: boolean;
   view?: string;
   pageSize?: number;
   sort?: Sort;
-}
-
-export interface Sort {
-  field: string;
-  order: 'asc' | 'desc';
 }
 
 const isSort = (value: unknown): value is Sort =>
@@ -54,11 +63,19 @@ const readHeld = (store: ListingStore, key: string): Held => {
   }
 };
 
+/** What every saved listing view's `localStorage` key starts with. */
+export const LISTING_KEY_PREFIX = 'listing.';
+
 export class ListingState<Row> {
   #page = $state(0);
   #pageSize = $state<PageSize>(viewPreferences.rowsPerPage);
   #visible = $state.raw<readonly string[]>([]);
   #view = $state('');
+  // What the reader picked on the list, as against what the settings gave.
+  // Only a pick is stored, so a sort or a column change leaves the settings in
+  // force for the view and the page size.
+  #pickedView: string | undefined;
+  #pickedPageSize: PageSize | undefined;
   #sort = $state.raw<Sort | undefined>();
   #selection: readonly string[] = [];
   #facets = $state.raw<readonly FacetDimension[]>([]);
@@ -68,17 +85,25 @@ export class ListingState<Row> {
 
   constructor(options: ListingStateOptions<Row>) {
     this.#options = options;
-    this.#key = `listing.${options.id}`;
+    this.#key = `${LISTING_KEY_PREFIX}${options.id}`;
 
     const held = readHeld(options.store, this.#key);
 
+    const { fields, known } = held;
     this.#visible =
-      held.fields?.filter((id) =>
-        options.fields.some((field) => field.id === id),
-      ) ?? this.#defaults();
+      fields === undefined
+        ? this.#defaults()
+        : options.fields
+            .filter(
+              (field) =>
+                fields.includes(field.id) ||
+                (known?.includes(field.id) === false &&
+                  this.#shownByDefault(field)),
+            )
+            .map((field) => field.id);
 
-    // The setting is where this listing opens; `held.view` is where this
-    // reader last left it, which outranks it.
+    // The setting is where this listing opens; `held.view` is the one this
+    // reader picked on the list, which outranks it.
     const preferred = viewPreferences.defaultView(
       options.viewSetting ?? options.id,
     );
@@ -86,14 +111,17 @@ export class ListingState<Row> {
       ? (preferred ?? options.initialView)
       : options.initialView;
 
-    this.#view = options.views.some((view) => view.value === held.view)
-      ? (held.view ?? opening)
-      : opening;
+    const picked = held.picks === true;
+    this.#pickedView =
+      picked && options.views.some((view) => view.value === held.view)
+        ? held.view
+        : undefined;
+    this.#view = this.#pickedView ?? opening;
 
-    // A listing this reader has already paged keeps its own size.
-    this.#pageSize = isPageSize(held.pageSize)
-      ? held.pageSize
-      : viewPreferences.rowsPerPage;
+    // A listing this reader has already given a size keeps it.
+    this.#pickedPageSize =
+      picked && isPageSize(held.pageSize) ? held.pageSize : undefined;
+    this.#pageSize = this.#pickedPageSize ?? viewPreferences.rowsPerPage;
 
     this.#sort = isSort(held.sort) ? held.sort : undefined;
   }
@@ -101,10 +129,12 @@ export class ListingState<Row> {
   /** Every field but the ones a reader has to ask for. */
   #defaults(): string[] {
     return this.#options.fields
-      .filter(
-        (field) => field.required === true || field.hiddenByDefault !== true,
-      )
+      .filter((field) => this.#shownByDefault(field))
       .map((field) => field.id);
+  }
+
+  #shownByDefault(field: ListField): boolean {
+    return field.required === true || field.hiddenByDefault !== true;
   }
 
   #remember(): void {
@@ -113,8 +143,10 @@ export class ListingState<Row> {
         this.#key,
         JSON.stringify({
           fields: [...this.#visible],
-          view: this.#view,
-          pageSize: this.#pageSize,
+          known: this.#options.fields.map((field) => field.id),
+          picks: true,
+          view: this.#pickedView,
+          pageSize: this.#pickedPageSize,
           sort: this.#sort,
         }),
       );
@@ -129,13 +161,9 @@ export class ListingState<Row> {
 
     const compare = this.#options.compare;
 
-    if (compare === undefined || this.shape === 'hero') return rows;
+    if (compare === undefined) return rows;
 
     return [...rows].sort(compare);
-  }
-
-  get shape(): 'hero' | 'fleet' {
-    return this.#options.shape?.() ?? 'fleet';
   }
 
   get total(): number {
@@ -150,8 +178,9 @@ export class ListingState<Row> {
     this.#page = next;
   }
 
+  /** The reader's choice, else the initial sort, which is never stored. */
   get sort(): Sort | undefined {
-    return this.#sort;
+    return this.#sort ?? this.#options.initialSort;
   }
 
   setSort(field: string, order: 'asc' | 'desc'): void {
@@ -165,7 +194,7 @@ export class ListingState<Row> {
   }
 
   get page(): readonly Row[] {
-    if (this.shape === 'hero' || this.#options.total !== undefined) {
+    if (this.#options.total !== undefined) {
       return this.#ordered;
     }
 
@@ -174,10 +203,7 @@ export class ListingState<Row> {
     return this.#ordered.slice(from, from + this.#pageSize);
   }
 
-  /** `null` on a hero, which has no pager to draw. */
   get pager(): PagerControls | null {
-    if (this.shape === 'hero') return null;
-
     return {
       page: this.#page,
       pageCount: Math.max(1, Math.ceil(this.total / this.#pageSize)),
@@ -187,6 +213,7 @@ export class ListingState<Row> {
       },
       onPageSizeChange: (next: PageSize) => {
         this.#pageSize = next;
+        this.#pickedPageSize = next;
         // Asking for more at once means the top of the list.
         this.#page = 0;
         this.#remember();
@@ -222,13 +249,14 @@ export class ListingState<Row> {
       options: this.#options.views,
       onValueChange: (next: string) => {
         this.#view = next;
+        this.#pickedView = next;
         this.#remember();
       },
     };
   }
 
   get facets(): readonly FacetDimension[] {
-    return this.shape === 'hero' ? [] : this.#facets;
+    return this.#facets;
   }
 
   /** The screen owns what a facet means and hands the dimensions in. */

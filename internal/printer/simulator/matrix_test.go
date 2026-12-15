@@ -101,8 +101,9 @@ func storageFaults(t *testing.T, model string) {
 		}
 	}
 
+	// The firmware answers a folder it made with a FILE_CHANGED, not FINISHED.
 	expect("a folder on a healthy stick", "CREATE_FOLDER",
-		map[string]any{"path": "/usb/models"}, "FINISHED", "")
+		map[string]any{"path": "/usb/models"}, "FILE_CHANGED", "")
 
 	if !printer.SetFreeSpace("/usb", 0) {
 		t.Fatalf("%s reported no /usb to fill", model)

@@ -4,6 +4,30 @@ What changed in this module, newest first. The top heading is the version
 `module.yaml` declares and the version this process reports to the host, and
 `changelog_test.go` fails when the three differ.
 
+## 0.1.15 - 2026-12-10
+
+### Fixed
+
+- The page calls the module's routes under the namespace the module is installed under. Before, a copy installed under another namespace, such as a fork, sent them and the plate thumbnail addresses to `com.github.aux.prusa3d.threemf`.
+
+## 0.1.14 - 2026-12-09
+
+### Changed
+
+- Built with Go 1.27.5.
+
+## 0.1.13 - 2026-11-26
+
+### Changed
+
+- The module's stories now render in the product Storybook, and its own Storybook is gone.
+
+## 0.1.12 - 2026-11-17
+
+### Changed
+
+- The project view takes the Ember look of the web app, and its Czech strings are complete.
+
 ## 0.1.11 - 2026-11-16
 
 ### Changed

@@ -1,6 +1,7 @@
 // What the Status panel is handed, and the reading it draws.
-import type { DeviceDetail, Transfers } from '../../../data';
+import type { DeviceDetail, DeviceIssueEntry, Transfers } from '../../../data';
 import type { Device, UploadBlock } from '../../../domain';
+import type { Snippet } from 'svelte';
 import type { CameraFeed } from '../../printer-cameras';
 import type { SendsIndicatorRow } from '../../sends-indicator';
 import type { SaveToStorageProps } from '../save-to-storage';
@@ -16,16 +17,24 @@ export type PrinterTransferRow = PrinterTransferSource['inFlight'][number];
 /** Which of the files the prints name the printer still holds. */
 export type PrinterHeldFiles = Pick<DeviceDetail, 'checkHeld' | 'holds'>;
 
+/** The objects the printed file labels, with their outlines. */
+export type PrinterOutlines = Pick<DeviceDetail, 'outlines' | 'readOutlines'>;
+
 export interface PrinterStatusPanelProps {
   /** The printer's record. The panel reads the job and the capabilities off it. */
   device: Device;
   /** The live readings, which outrank the record for a path both carry. */
   telemetry: TelemetrySource;
   commands: CommandPort;
+  issues?:
+    { entryOf(reason: string): DeviceIssueEntry | undefined } | undefined;
+  problemHref?: string | undefined;
   /** The moment the finish time is counted from. Absent, it is the moment the time left arrived. */
   now?: Date | undefined;
   /** The camera drawn beside a running print, with the live view it can play. */
   camera?: CameraFeed | undefined;
+  /** The compact camera workspace supplied by the host application. */
+  cameraWorkspace?: Snippet<[CameraFeed]> | undefined;
   loading?: boolean | undefined;
   /** The files on their way to this printer. */
   transfers?: PrinterTransferSource | undefined;
@@ -42,6 +51,8 @@ export interface PrinterStatusPanelProps {
    * those, as Prusa Connect does. Absent, it is offered for every file.
    */
   files?: PrinterHeldFiles | undefined;
+  /** The outlines of the objects the printed file labels, drawn on the bed. */
+  outlines?: PrinterOutlines | undefined;
   /** Where the whole history is, which is the Info tab. */
   historyHref?: string | undefined;
   /**

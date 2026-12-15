@@ -89,8 +89,8 @@ func TestEveryHeadIsAnInstance(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	first, second, third := fractal.InstanceID(printerOne+"_1"), fractal.InstanceID(printerOne+"_2"),
-		fractal.InstanceID(printerOne+"_3")
+	first, second, third := instanceOne, instanceTwo,
+		instanceThree
 
 	if got := registered(node, "FDMPrinterHead1"); !reflect.DeepEqual(got, []fractal.InstanceID{first, second}) {
 		t.Fatalf("the heads are %v, want %v", got, []fractal.InstanceID{first, second})
@@ -132,7 +132,7 @@ func TestAHeadIsAddressedByItsTool(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	for _, head := range []fractal.InstanceID{printerOne + "_1", printerOne + "_2"} {
+	for _, head := range []fractal.InstanceID{instanceOne, instanceTwo} {
 		if _, err := node.owner(t, "FDMPrinterHead1", head).Desire(t.Context(),
 			fractal.Props{"targetNozzle": json.RawMessage(`215`)}); err != nil {
 			t.Fatalf("set the target of %s: %v", head, err)
@@ -170,7 +170,7 @@ func TestATargetForADisabledHeadIsRefused(t *testing.T) {
 
 	made.Sample(t.Context(), printerOne, "/tools/1/enabled", json.RawMessage(`false`), at().Add(time.Second))
 
-	_, err := node.owner(t, "FDMPrinterHead1", printerOne+"_2").Desire(t.Context(),
+	_, err := node.owner(t, "FDMPrinterHead1", instanceTwo).Desire(t.Context(),
 		fractal.Props{"targetNozzle": json.RawMessage(`215`)})
 	if raised, ok := errors.AsType[*fractal.Error](err); !ok || raised.Code != bridge.CodeHeadNotActive {
 		t.Errorf("a target for a disabled head returned %v, want CodeHeadNotActive", err)
@@ -196,12 +196,12 @@ func TestAnUndeclaredToolHeatsOnlyThePickedHead(t *testing.T) {
 
 	target := fractal.Props{"targetNozzle": json.RawMessage(`215`)}
 
-	_, err := node.owner(t, "FDMPrinterHead1", printerOne+"_1").Desire(t.Context(), target)
+	_, err := node.owner(t, "FDMPrinterHead1", instanceOne).Desire(t.Context(), target)
 	if raised, ok := errors.AsType[*fractal.Error](err); !ok || raised.Code != bridge.CodeHeadNotActive {
 		t.Errorf("a target for a head that is not picked returned %v, want CodeHeadNotActive", err)
 	}
 
-	if _, err = node.owner(t, "FDMPrinterHead1", printerOne+"_2").Desire(t.Context(), target); err != nil {
+	if _, err = node.owner(t, "FDMPrinterHead1", instanceTwo).Desire(t.Context(), target); err != nil {
 		t.Errorf("a target for the picked head returned %v", err)
 	}
 
@@ -226,14 +226,14 @@ func TestAFilamentMethodGoesToThePickedHead(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	_, err := node.owner(t, "FDMPrinterHead1", printerOne+"_1").Invoke(t.Context(), fractalnode.Call{
+	_, err := node.owner(t, "FDMPrinterHead1", instanceOne).Invoke(t.Context(), fractalnode.Call{
 		Method: "UnloadFilament", Caller: "hq",
 	})
 	if raised, ok := errors.AsType[*fractal.Error](err); !ok || raised.Code != bridge.CodeHeadNotActive {
 		t.Errorf("an unload on a head that is not picked returned %v, want CodeHeadNotActive", err)
 	}
 
-	if _, err = node.owner(t, "FDMPrinterHead1", printerOne+"_2").Invoke(t.Context(), fractalnode.Call{
+	if _, err = node.owner(t, "FDMPrinterHead1", instanceTwo).Invoke(t.Context(), fractalnode.Call{
 		Method: "UnloadFilament", Caller: "hq",
 	}); err != nil {
 		t.Errorf("an unload on the picked head returned %v", err)
@@ -270,7 +270,7 @@ func TestAFilamentMethodNeedsAPickedHead(t *testing.T) {
 				t.Fatalf("read the devices: %v", err)
 			}
 
-			_, err := node.owner(t, "FDMPrinterHead1", printerOne+"_1").Invoke(t.Context(), fractalnode.Call{
+			_, err := node.owner(t, "FDMPrinterHead1", instanceOne).Invoke(t.Context(), fractalnode.Call{
 				Method: "UnloadFilament", Caller: "hq",
 			})
 			if raised, ok := errors.AsType[*fractal.Error](err); !ok || raised.Code != bridge.CodeHeadNotActive {
@@ -297,7 +297,7 @@ func TestASingleHeadNamesNoTool(t *testing.T) {
 		t.Fatalf("read the devices: %v", err)
 	}
 
-	if _, err := node.owner(t, "FDMPrinterHead1", printerOne+"_1").Desire(t.Context(),
+	if _, err := node.owner(t, "FDMPrinterHead1", instanceOne).Desire(t.Context(),
 		fractal.Props{"targetNozzle": json.RawMessage(`215`)}); err != nil {
 		t.Fatalf("set the target of the head: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestEverySlotIsAnInstance(t *testing.T) {
 
 	got := map[fractal.InstanceID]fractal.Props{}
 
-	for _, id := range []fractal.InstanceID{printerOne + "_1", printerOne + "_2"} {
+	for _, id := range []fractal.InstanceID{instanceOne, instanceTwo} {
 		props, _, err := node.owner(t, "FilamentSlot1", id).Snapshot(t.Context())
 		if err != nil {
 			t.Fatalf("take a full report of %s: %v", id, err)
@@ -361,7 +361,7 @@ func TestEverySlotIsAnInstance(t *testing.T) {
 	}
 
 	want := map[fractal.InstanceID]fractal.Props{
-		printerOne + "_1": slot(`"PLA"`), printerOne + "_2": slot(`"NOTHING"`),
+		instanceOne: slot(`"PLA"`), instanceTwo: slot(`"NOTHING"`),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the slots read %s, want %s", got, want)
@@ -386,7 +386,7 @@ func TestSlotsRegisterInOrder(t *testing.T) {
 	}
 
 	want := []fractal.InstanceID{
-		printerOne + "_1", printerOne + "_2", printerOne + "_3", printerOne + "_4", printerOne + "_5",
+		instanceOne, instanceTwo, instanceThree, "4", "5",
 	}
 	if got := registered(node, "FilamentSlot1"); !reflect.DeepEqual(got, want) {
 		t.Errorf("the slots registered as %v, want %v", got, want)

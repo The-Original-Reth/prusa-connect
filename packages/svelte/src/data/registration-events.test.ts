@@ -30,7 +30,13 @@ describe('registrationChangeOf', () => {
       serial: 'S',
       model: 'MK4',
       firmware: undefined,
+      replaces: undefined,
     });
+    expect(
+      registrationChangeOf(
+        frame('announced', { code: 'A1', fingerprint: 'fp', replaces: 'd-1' }),
+      ),
+    ).toMatchObject({ kind: 'announced', replaces: 'd-1' });
     expect(
       registrationChangeOf(frame('approved', { code: 'A1', device_id: 'd' })),
     ).toMatchObject({ kind: 'approved', code: 'A1', deviceId: 'd' });

@@ -168,6 +168,38 @@ describe('the switch of a row', () => {
       reason: 'access',
     });
   });
+
+  it('locks an install and an approval for a kind manager who is no organization administrator', () => {
+    expect(switchOf(row(), true, true, false, false)).toEqual({
+      kind: 'locked',
+      on: false,
+      reason: 'admin',
+    });
+    expect(
+      switchOf(
+        row({
+          state: 'installed',
+          instance: instance({ enabled: false, module: {} }),
+        }),
+        true,
+        true,
+        false,
+        false,
+      ),
+    ).toEqual({ kind: 'locked', on: false, reason: 'admin' });
+  });
+
+  it('still flips an installed module for a kind manager who is no organization administrator', () => {
+    expect(
+      switchOf(
+        row({ state: 'installed', instance: instance() }),
+        true,
+        true,
+        false,
+        false,
+      ),
+    ).toEqual({ kind: 'toggle', on: true });
+  });
 });
 
 const asked = (key: string, params?: Record<string, unknown>) =>
@@ -346,6 +378,54 @@ describe('why a module is not running', () => {
       )?.title,
     ).toBe('app.settings.extensions.stop.operator');
     expect(whyOf(stopped({}), asked)).toBeUndefined();
+  });
+
+  it('gives the fault of a failed start, not only its result', () => {
+    const why = whyOf(
+      instance({
+        status: {
+          state: 'failed',
+          conditions: [
+            {
+              type: 'Started',
+              status: 'False',
+              reason: 'StartFailed',
+              message:
+                'core.internal/RESOURCE_MODULE_DATA_OWNED: the data directory belongs to another module',
+            },
+          ],
+          memory: memory({ last_stop: { at: 'now', result: 'start-error' } }),
+        },
+      }),
+      asked,
+    );
+
+    expect(why?.code).toBe('core.internal/RESOURCE_MODULE_DATA_OWNED');
+  });
+
+  it('keeps a stop with its own sentence over a coded condition', () => {
+    const why = whyOf(
+      instance({
+        status: {
+          state: 'failed',
+          conditions: [
+            {
+              type: 'Started',
+              status: 'False',
+              reason: 'StartFailed',
+              message:
+                'core.internal/RESOURCE_MODULE_DATA_OWNED: the data directory belongs to another module',
+            },
+          ],
+          memory: memory({
+            last_stop: { at: 'now', result: 'exited', code: 1 },
+          }),
+        },
+      }),
+      asked,
+    );
+
+    expect(why?.code).toBeUndefined();
   });
 
   it('puts a missing dependency before an older stop', () => {

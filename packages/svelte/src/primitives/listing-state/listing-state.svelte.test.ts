@@ -8,6 +8,7 @@ import {
   type FacetDimension,
   ListingState,
   type ListingStore,
+  type Sort,
 } from './listing-state.svelte';
 
 const FIELDS: ListField[] = [
@@ -132,15 +133,41 @@ describe('ListingState', () => {
     expect(held).toBeDefined();
     expect(JSON.parse(held ?? '{}')).toEqual({
       fields: ['name'],
+      known: ['name', 'state', 'note'],
+      picks: true,
       view: 'table',
       pageSize: 50,
     });
+  });
+
+  // A column a release adds is one the reader never hid, so it appears for a
+  // reader who saved a choice before it existed. One hidden by default stays
+  // hidden, and a field the reader hid stays hidden.
+  it('shows a field added after the reader saved a choice', () => {
+    const store = fakeStore();
+    listing(rowsOf(3), { store }).fields.onToggle('state');
+
+    const later = new ListingState({
+      id: 'printers',
+      fields: [
+        ...FIELDS,
+        { id: 'chamber', label: 'Chamber' },
+        { id: 'serial', label: 'Serial', hiddenByDefault: true },
+      ],
+      views: VIEWS,
+      initialView: 'cards',
+      store,
+      rows: () => rowsOf(3),
+    });
+
+    expect(later.fields.visible).toEqual(['name', 'chamber']);
   });
 
   it('reads back what it wrote', () => {
     const store = fakeStore({
       'listing.printers': JSON.stringify({
         fields: ['name', 'note'],
+        picks: true,
         view: 'table',
         pageSize: 50,
       }),
@@ -160,7 +187,7 @@ describe('ListingState', () => {
 
       // A listing this reader has already paged keeps its own size.
       const store = fakeStore({
-        'listing.printers': JSON.stringify({ pageSize: 5 }),
+        'listing.printers': JSON.stringify({ picks: true, pageSize: 5 }),
       });
 
       expect(listing(rowsOf(61), { store }).pager?.pageSize).toBe(5);
@@ -171,7 +198,7 @@ describe('ListingState', () => {
 
   it('ignores a stored view the listing no longer offers', () => {
     const store = fakeStore({
-      'listing.printers': JSON.stringify({ view: 'frames' }),
+      'listing.printers': JSON.stringify({ picks: true, view: 'frames' }),
     });
     const state = listing(rowsOf(1), { store });
 
@@ -220,7 +247,7 @@ describe('ListingState opening shape', () => {
 
   it("lets the reader's own choice outrank the setting", () => {
     const store = fakeStore({
-      'listing.printers': JSON.stringify({ view: 'cards' }),
+      'listing.printers': JSON.stringify({ picks: true, view: 'cards' }),
     });
     const state = listing(rowsOf(1), {
       store,
@@ -232,11 +259,88 @@ describe('ListingState opening shape', () => {
   });
 });
 
+describe('ListingState keeps the settings in force', () => {
+  const heldOf = (store: ReturnType<typeof fakeStore>) =>
+    JSON.parse(store.held.get('listing.printers') ?? '{}') as Record<
+      string,
+      unknown
+    >;
+
+  it('does not freeze the view or the size when the reader sorts or changes columns', () => {
+    const store = fakeStore();
+    const state = listing(rowsOf(61), { store, viewSetting: 'files' });
+
+    state.setSort('name', 'desc');
+    state.fields.onToggle('state');
+
+    expect(heldOf(store)).not.toHaveProperty('view');
+    expect(heldOf(store)).not.toHaveProperty('pageSize');
+    expect(heldOf(store).sort).toEqual({ field: 'name', order: 'desc' });
+
+    viewPreferences.rowsPerPage = 50;
+    viewPreferences.setDefaultView('files', 'cards');
+    try {
+      const later = listing(rowsOf(61), { store, viewSetting: 'files' });
+
+      expect(later.view.value).toBe('cards');
+      expect(later.pager?.pageSize).toBe(50);
+    } finally {
+      viewPreferences.rowsPerPage = DEFAULT_PAGE_SIZE;
+      viewPreferences.setDefaultView('files', 'table');
+    }
+  });
+
+  // A store from a build that saved the view and size on every write cannot
+  // say what the reader picked, so the settings apply, and the next write
+  // drops both.
+  it('ignores a view and size stored without the picks marker', () => {
+    const store = fakeStore({
+      'listing.printers': JSON.stringify({ view: 'cards', pageSize: 5 }),
+    });
+    viewPreferences.rowsPerPage = 50;
+    viewPreferences.setDefaultView('files', 'table');
+    try {
+      const state = listing(rowsOf(61), { store, viewSetting: 'files' });
+      state.setSort('name', 'asc');
+
+      expect(state.view.value).toBe('table');
+      expect(state.pager?.pageSize).toBe(50);
+      expect(heldOf(store)).not.toHaveProperty('view');
+      expect(heldOf(store)).not.toHaveProperty('pageSize');
+    } finally {
+      viewPreferences.rowsPerPage = DEFAULT_PAGE_SIZE;
+    }
+  });
+
+  it('keeps a view the reader picked on the list over the setting', () => {
+    const store = fakeStore();
+    listing(rowsOf(1), { store, viewSetting: 'jobs' }).view.onValueChange(
+      'cards',
+    );
+
+    const later = listing(rowsOf(1), { store, viewSetting: 'jobs' });
+
+    expect(later.view.value).toBe('cards');
+  });
+
+  it('keeps a page size the reader picked on the list over the setting', () => {
+    const store = fakeStore();
+    listing(rowsOf(61), { store }).pager?.onPageSizeChange(5);
+    viewPreferences.rowsPerPage = 50;
+    try {
+      expect(listing(rowsOf(61), { store }).pager?.pageSize).toBe(5);
+    } finally {
+      viewPreferences.rowsPerPage = DEFAULT_PAGE_SIZE;
+    }
+  });
+});
+
 describe('ListingState with the server paging', () => {
   const served = (
     rows: readonly string[],
     total: number,
     store: ListingStore = fakeStore(),
+    initialSort?: Sort,
   ) =>
     new ListingState({
       id: 'printers',
@@ -246,6 +350,7 @@ describe('ListingState with the server paging', () => {
       store,
       rows: () => rows,
       total: () => total,
+      initialSort,
     });
 
   const dimensionWith = (selected: string[]): FacetDimension => ({
@@ -283,6 +388,41 @@ describe('ListingState with the server paging', () => {
     served([], 0, store).setSort('name', 'desc');
 
     expect(served([], 0, store).sort).toEqual({ field: 'name', order: 'desc' });
+  });
+
+  it('opens on the initial sort until a reader picks one', () => {
+    const state = served([], 0, fakeStore(), {
+      field: 'modified',
+      order: 'desc',
+    });
+
+    expect(state.sort).toEqual({ field: 'modified', order: 'desc' });
+  });
+
+  it('keeps a stored sort over the initial one', () => {
+    const store = fakeStore({
+      'listing.printers': JSON.stringify({
+        sort: { field: 'name', order: 'asc' },
+      }),
+    });
+
+    expect(
+      served([], 0, store, { field: 'modified', order: 'desc' }).sort,
+    ).toEqual({ field: 'name', order: 'asc' });
+  });
+
+  // A reader who never picked a sort follows a later change of the default.
+  it('stores no sort the reader did not pick', () => {
+    const store = fakeStore();
+    served([], 0, store, {
+      field: 'modified',
+      order: 'desc',
+    }).view.onValueChange('table');
+
+    expect(served([], 0, store, { field: 'name', order: 'asc' }).sort).toEqual({
+      field: 'name',
+      order: 'asc',
+    });
   });
 
   it('reads a malformed stored sort as none', () => {

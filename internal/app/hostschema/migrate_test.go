@@ -89,11 +89,14 @@ func TestTheHostSchemaRecordsEveryOwnersBaselineOnce(t *testing.T) {
 			"dbstore/0001_schema.sql",
 			"dbstore/0002_oidc_subject.sql",
 			"dbstore/0003_scopes_and_app_pairings.sql",
+			"dbstore/20261113T000616_page_session_parent.sql",
 			"devicestore/0001_schema.sql",
 			"devicestore/0002_job_objects.sql",
 			"devicestore/0003_printer_job_by_start.sql",
 			"devicestore/20261030T005519_printer_job_outcome.sql",
 			"devicestore/20261116T120000_camera.sql",
+			"devicestore/20261201T121205_registration_waiting_beside_approved.sql",
+			"devicestore/20261207T135319_printer_job_size.sql",
 			"instanceid/0001_schema.sql",
 		}, ledgerNames(t, db))
 
@@ -109,7 +112,7 @@ func TestTheSchemaVersionCountsTheShippedMigrations(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine) {
 		version, err := migrator(t, e.OpenEmpty(t), e).Version()
 		require.NoError(t, err)
-		require.Equal(t, 11, version)
+		require.Equal(t, 14, version)
 		require.LessOrEqual(t, Schema().Compat, version, "the floor is above what this build understands")
 	})
 }
@@ -248,30 +251,58 @@ func TestAnotherStoresTablesInTheSameDatabaseAreNotRefused(t *testing.T) {
 // TestTheFloorRefusesABuildOlderThanTheDatabase is the half of the floor that
 // makes a restored backup the only way back: a database a newer build raised
 // the floor on is refused before anything is applied.
+//
+// The floor is a migration by name. A newer build names one this build does
+// not ship, and this build refuses the database for it.
 func TestTheFloorRefusesABuildOlderThanTheDatabase(t *testing.T) {
+	t.Parallel()
+
+	const later = "devicestore/99991231T235959_from_a_newer_build.sql"
+
+	forEachEngine(t, func(t *testing.T, e engine) {
+		db := e.OpenEmpty(t)
+		require.NoError(t, migrator(t, db, e).Migrate(t.Context()))
+
+		_, err := db.ExecContext(
+			t.Context(),
+			e.Engine.Q(`UPDATE schema_meta SET min_migration = ? WHERE id = 1`),
+			later,
+		)
+		require.NoError(t, err)
+
+		err = migrator(t, db, e).Migrate(t.Context())
+		require.ErrorIs(t, err, sqlstore.ErrSchemaTooNew)
+		require.ErrorContains(t, err, later)
+
+		require.Equal(t, later, floorMigration(t, db), "a refused run moved the floor")
+	})
+}
+
+// TestTheHostSchemaRaisesTheFloorToTheRegistrationMigration is what stops a
+// build from before that migration. Such a build holds one registration per
+// printer. It reads a row that waits beside an approved one as the printer's
+// own, so it must not start on a database that may hold one.
+func TestTheHostSchemaRaisesTheFloorToTheRegistrationMigration(t *testing.T) {
 	t.Parallel()
 
 	forEachEngine(t, func(t *testing.T, e engine) {
 		db := e.OpenEmpty(t)
 		require.NoError(t, migrator(t, db, e).Migrate(t.Context()))
 
-		_, err := db.ExecContext(t.Context(), `UPDATE schema_meta SET min_schema_version = 99 WHERE id = 1`)
+		require.Equal(t,
+			"devicestore/20261201T121205_registration_waiting_beside_approved.sql", floorMigration(t, db))
+
+		// The count is raised beside it, for a build from before the dated
+		// names: it reads only the count and ships fewer files than this.
+		version, err := migrator(t, db, e).Version()
 		require.NoError(t, err)
-
-		err = migrator(t, db, e).Migrate(t.Context())
-		require.ErrorIs(t, err, sqlstore.ErrSchemaTooNew)
-		require.ErrorContains(t, err, "needs schema version 99")
-
-		var floor int
-		require.NoError(t, db.QueryRowContext(t.Context(),
-			`SELECT min_schema_version FROM schema_meta WHERE id = 1`).Scan(&floor))
-		require.Equal(t, 99, floor, "a refused run lowered the floor")
+		require.Equal(t, version, floorCount(t, db))
 	})
 }
 
-// TestTheFloorOnlyRises is a database a newer build migrated and raised the
-// floor on, opened by a build whose floor is lower but whose version still
-// covers it. The floor stays where the newer build left it.
+// TestTheFloorOnlyRises is a database this build migrated and raised the floor
+// on, opened by a build whose floor is lower but whose files still cover it.
+// The floor stays where this build left it.
 func TestTheFloorOnlyRises(t *testing.T) {
 	t.Parallel()
 
@@ -279,18 +310,41 @@ func TestTheFloorOnlyRises(t *testing.T) {
 		db := e.OpenEmpty(t)
 		require.NoError(t, migrator(t, db, e).Migrate(t.Context()))
 
+		count, named := floorCount(t, db), floorMigration(t, db)
+
 		lower := Schema()
 		lower.Compat = 1
+		lower.Floor = ""
 
 		m, err := sqlstore.NewMigrator(db, e.Engine, lower, "")
 		require.NoError(t, err)
 		require.NoError(t, m.Migrate(t.Context()))
 
-		var floor int
-		require.NoError(t, db.QueryRowContext(t.Context(),
-			`SELECT min_schema_version FROM schema_meta WHERE id = 1`).Scan(&floor))
-		require.Equal(t, Schema().Compat, floor)
+		require.Equal(t, count, floorCount(t, db))
+		require.Equal(t, named, floorMigration(t, db))
 	})
+}
+
+// floorCount is the floor a database records as a count of migrations.
+func floorCount(t *testing.T, db *sql.DB) int {
+	t.Helper()
+
+	var floor int
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT min_schema_version FROM schema_meta WHERE id = 1`).Scan(&floor))
+
+	return floor
+}
+
+// floorMigration is the floor a database records as a migration by name.
+func floorMigration(t *testing.T, db *sql.DB) string {
+	t.Helper()
+
+	var floor string
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT min_migration FROM schema_meta WHERE id = 1`).Scan(&floor))
+
+	return floor
 }
 
 // TestADatabaseMissingAMigrationIsOlder is the state after an upgrade and
@@ -347,7 +401,7 @@ func TestConcurrentFirstMigrationsAgainstOneDatabaseAllSurvive(t *testing.T) {
 		running.Wait()
 
 		require.Empty(t, errs, "a concurrent migration refused to bring the process up")
-		require.Len(t, ledgerNames(t, handles[0]), 11,
+		require.Len(t, ledgerNames(t, handles[0]), 14,
 			"the ledger does not hold exactly one row per shipped migration")
 		require.False(t, migrator(t, handles[0], e).MigrationLockHeld(t.Context()),
 			"a finished run left the migration lock held")

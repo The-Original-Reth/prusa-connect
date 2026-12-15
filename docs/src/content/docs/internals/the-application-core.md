@@ -173,7 +173,7 @@ sequenceDiagram
 8. `Session.Do` in `internal/printer/capability/session.go` checks the verb and
    the arguments against the capability set, and then calls the driver. For a
    printer that is away, the call waits for the printer until the context of
-   the caller ends.
+   the caller ends. START_PRINT is the exception: it is refused at once.
 9. `publishSettled` runs on a context detached from the request, so the outcome
    is recorded when the caller has left. `settleStatus` chooses `succeeded`,
    `refused`, `failed`, `timed_out` or `abandoned`. The last two mark the

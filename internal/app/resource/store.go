@@ -43,6 +43,9 @@ type Config struct {
 	// Graph decides what each caller may see and change. It is required, so
 	// no store can answer an access question without the authorization graph.
 	Graph Graph
+	// Org is the organization whose administrator alone switches on a module
+	// nobody approved. Empty refuses that switch to everyone.
+	Org string
 	// Validator is the type's own check of a declaration, called before
 	// anything is written. Nil validates structure only.
 	Validator Validator
@@ -95,6 +98,7 @@ type Store struct {
 	paths     Paths
 	plane     Plane
 	graph     Graph
+	org       string
 	validator Validator
 	declared  Declared
 	log       *slog.Logger
@@ -113,6 +117,10 @@ type Store struct {
 	// It is nil until WatchEndpoints sets it. That happens after the startup
 	// reconcile, so WatchEndpoints passes the first list itself.
 	endpoints EndpointWatcher
+	// origins receives the browser origins of the modules that are switched
+	// on whenever the document changes. It is nil until WatchModuleOrigins
+	// sets it.
+	origins OriginWatcher
 }
 
 var _ httpapi.ResourceStore = (*Store)(nil)
@@ -132,6 +140,7 @@ func New(cfg Config) (*Store, error) {
 		paths:     cfg.Paths,
 		plane:     cfg.Plane,
 		graph:     cfg.Graph,
+		org:       cfg.Org,
 		validator: cfg.Validator,
 		declared:  cfg.Declared,
 		log:       cfg.Logger,
@@ -357,6 +366,10 @@ func (s *Store) Apply(
 		return httpapi.ApplyResult{}, err
 	}
 
+	if err = s.refuseUnapprovedSwitchOn(ctx, principal, write.current, write.exists, spec); err != nil {
+		return httpapi.ApplyResult{}, err
+	}
+
 	if err = refuseSecondInstance(instance, write.doc, write.exists); err != nil {
 		return httpapi.ApplyResult{}, err
 	}
@@ -554,16 +567,8 @@ func (s *Store) commit(ctx context.Context, next overlayFile, read inputs) (stri
 		return "", s.internal("stage the overlay", err)
 	}
 
-	if err = s.verifyUnmoved(read); err != nil {
-		_ = staged.Discard()
-
+	if err = s.publishStaged(ctx, staged, read); err != nil {
 		return "", err
-	}
-
-	s.keepPrevious(ctx, read.overlay)
-
-	if err = staged.Commit(); err != nil {
-		return "", s.internal("publish the overlay", err)
 	}
 
 	doc, err := Load(s.paths)
@@ -678,6 +683,10 @@ func (s *Store) reconcile(ctx context.Context, next Document) error {
 		s.endpoints.SyncEndpoints(ctx, slices.Clone(next.Endpoints))
 	}
 
+	// With the document, so an origin holds from the write that switched its
+	// module on and leaves with the one that switched it off or removed it.
+	s.syncModuleOrigins(ctx)
+
 	if plan.Empty() || s.plane == nil {
 		return directory
 	}
@@ -749,6 +758,27 @@ func (s *Store) recordIdentities(doc Document, read inputs) (Document, error) {
 	}
 
 	return Load(s.paths)
+}
+
+// publishStaged is the compare and the swap of commit, as one step for
+// every writer of the overlay in this process (see overlayWriting).
+func (s *Store) publishStaged(ctx context.Context, staged *atomicfile.Staged, read inputs) error {
+	overlayWriting.Lock()
+	defer overlayWriting.Unlock()
+
+	if err := s.verifyUnmoved(read); err != nil {
+		_ = staged.Discard()
+
+		return err
+	}
+
+	s.keepPrevious(ctx, read.overlay)
+
+	if err := staged.Commit(); err != nil {
+		return s.internal("publish the overlay", err)
+	}
+
+	return nil
 }
 
 // writeOverlay writes an overlay without the compare-and-swap, for the

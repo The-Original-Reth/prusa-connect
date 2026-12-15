@@ -167,7 +167,7 @@ func (a accounts) ChangePassword(ctx context.Context, id, current, next string) 
 
 	token, cred, err := auth.IssueAtGeneration(ctx, a.sessions, id, auth.KindSession, time.Now(), generation)
 	if err != nil {
-		return httpapi.Session{}, httpfault.Unexpected("open a session after the password change")
+		return httpapi.Session{}, httpfault.Unexpected("open a session after the password change").Wrap(err)
 	}
 
 	return httpapi.Session{Token: string(token), ExpiresAt: cred.ExpiresAt}, nil
@@ -196,7 +196,10 @@ func (a accounts) ResetPassword(ctx context.Context, id, next string) error {
 func (a accounts) endCredentials(ctx context.Context, id string) error {
 	ended, err := revokeAccountCredentials(ctx, a.verifier, a.pairings, id)
 	if err != nil {
-		return httpfault.Unexpected("end the sessions and api credentials of the account that changed")
+		// A cancellation stays a failure here, unlike in accountRefusal. The
+		// password has changed and the old credentials may still work, which an
+		// operator has to see even when the caller has left.
+		return httpfault.Unexpected("end the sessions and api credentials of the account that changed").Wrap(err)
 	}
 
 	if ended != (endedCredentials{}) {
@@ -314,6 +317,65 @@ func (noAccounts) ChangePassword(context.Context, string, string, string) (httpa
 
 func (noAccounts) ResetPassword(context.Context, string, string) error {
 	return httpfault.ResourceNotFound(httpfault.Reference("account", ""))
+}
+
+// oidcAccounts is the account surface of a deployment with an OpenID Connect
+// issuer: the people the server recorded at their sign-in, so People lists them
+// and set-account-role can name them. Adding a person, a password and removal
+// belong to the provider and are refused as noAccounts refuses them.
+//
+// Nothing here is new data. A row is what the issuer's ID token already said,
+// and the listing takes the same administrator check as a local one.
+type oidcAccounts struct {
+	noAccounts
+
+	subjects auth.OIDCSubjects
+}
+
+var _ httpapi.Accounts = oidcAccounts{}
+
+func (o oidcAccounts) List(ctx context.Context) ([]httpapi.Account, error) {
+	seen, err := o.subjects.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]httpapi.Account, 0, len(seen))
+	for _, subject := range seen {
+		out = append(out, accountOfSubject(subject))
+	}
+
+	return out, nil
+}
+
+func (o oidcAccounts) Get(ctx context.Context, id string) (httpapi.Account, error) {
+	found, err := o.subjects.Get(ctx, id)
+	if errors.Is(err, auth.ErrNoOIDCSubject) {
+		return httpapi.Account{}, httpfault.ResourceNotFound(httpfault.Reference("account", id))
+	}
+
+	if err != nil {
+		return httpapi.Account{}, err
+	}
+
+	return accountOfSubject(found), nil
+}
+
+// accountOfSubject renders a sign-in as an account row. The address is the
+// username; a provider that sends none leaves the subject, which is still what
+// tells two people apart.
+func accountOfSubject(subject auth.OIDCSubject) httpapi.Account {
+	username := subject.Email
+	if username == "" {
+		username = subject.Subject
+	}
+
+	return httpapi.Account{
+		ID:          subject.Principal,
+		Username:    username,
+		DisplayName: subject.DisplayName,
+		CreatedAt:   subject.FirstSeen,
+	}
 }
 
 // openAccounts builds the local account store this process runs with, over the
@@ -452,7 +514,13 @@ func accountRefusal(err error) error {
 		return raised
 	}
 
-	return httpfault.Unexpected("read or write the account store")
+	// A caller who hung up is not a failure of this store. The HTTP surface
+	// tells the two apart, and only while the cancellation is not a fault.
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("read or write the account store: %w", err)
+	}
+
+	return httpfault.Unexpected("read or write the account store").Wrap(err)
 }
 
 // invalidAccountFault names the field the store refused, so a caller is not

@@ -75,6 +75,8 @@ type liveTransfer struct {
 	cancelled bool
 	// reason is what the person who stopped it said, kept for the settled frame.
 	reason string
+	// starts says a print starts once the file has arrived.
+	starts bool
 	// startedBy is the principal whose request began the transfer. It is kept
 	// here and not on the record: who asked is audit, so it never goes into a
 	// frame or a stored row, and the fleet listing hands it only to a caller
@@ -85,6 +87,18 @@ type liveTransfer struct {
 // newTransferRegister returns an empty register, ready to use.
 func newTransferRegister() *transferRegister {
 	return &transferRegister{live: map[string]*liveTransfer{}}
+}
+
+// startsPrint records that a print starts on the file of one running
+// transfer once it has arrived.
+func (r *transferRegister) startsPrint(transfer string) {
+	r.mu.Lock()
+	entry, live := r.live[transfer]
+	r.mu.Unlock()
+
+	if live {
+		entry.startsPrint()
+	}
 }
 
 // begin files a transfer that is about to start, and refuses a second one to a
@@ -228,8 +242,19 @@ func (t *liveTransfer) advance(progress connectorapi.Progress) (transferapi.Reco
 
 // stop asks the transfer to end and records why, so the settled frame says a
 // person stopped it and not that the driver failed.
-func (t *liveTransfer) stop(reason string) {
+//
+// It reports false and changes nothing once the transfer has settled. The
+// outcome is written by then, and a print on its file may be starting, so a
+// stop that late must not be answered as one that worked.
+func (t *liveTransfer) stop(reason string) bool {
 	t.mu.Lock()
+
+	if t.record.EndedMS != 0 {
+		t.mu.Unlock()
+
+		return false
+	}
+
 	t.cancelled = true
 	t.reason = reason
 	cancel := t.cancel
@@ -238,19 +263,40 @@ func (t *liveTransfer) stop(reason string) {
 	if cancel != nil {
 		cancel()
 	}
+
+	return true
 }
 
 // settle writes the outcome onto the record and returns it, so the answer a
 // caller gets from Send says how the transfer ended.
+//
+// A stop that came first turns the outcome into a cancellation when the
+// transfer did not finish, or when a print was to start on the file, because
+// that print is not started. A file that arrived for a plain send keeps done.
+// The stop is read under the lock that settles the record, so a stop is
+// either counted here or refused by stop, and never answered 204 while the
+// print goes ahead.
 func (t *liveTransfer) settle(state, reason string, endedMS int64) transferapi.Record {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	if t.cancelled && (state != transferapi.StateDone || t.starts) {
+		state, reason = transferapi.StateCancelled, t.reason
+	}
 
 	t.record.State = state
 	t.record.Reason = reason
 	t.record.EndedMS = endedMS
 
 	return t.record
+}
+
+// startsPrint records that a print starts once the file has arrived.
+func (t *liveTransfer) startsPrint() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.starts = true
 }
 
 // stopped reports whether somebody stopped this transfer, and what they said.
@@ -412,9 +458,21 @@ func (d *devices) StopTransfer(ctx context.Context, principal string, id string,
 		return d.stopStoredTransfer(ctx, principal, id, origin, transfer)
 	}
 
-	entry.stop("a caller stopped the transfer")
+	// A transfer that settled a moment ago is still in the register until its
+	// goroutine ends it, and it is answered as one that is no longer running.
+	if !entry.stop("a caller stopped the transfer") {
+		return noRunningTransfer(transfer)
+	}
 
 	return nil
+}
+
+// noRunningTransfer is the answer to a stop for a transfer that is not running.
+func noRunningTransfer(transfer string) error {
+	return fault.PrinterTransferNotFound.
+		New("no transfer of that id is running").
+		With(fault.StringParam("transfer_id", transfer)).
+		Wrap(ErrNoSuchTransfer)
 }
 
 // stopStoredTransfer ends a transfer this process is not running and the store
@@ -442,10 +500,7 @@ func (d *devices) stopStoredTransfer(
 		// frame has closed all reach a caller as this. The sweep at start
 		// closes what the last run left open, so the row asked for is most
 		// often one the sweep has ended.
-		return fault.PrinterTransferNotFound.
-			New("no transfer of that id is running").
-			With(fault.StringParam("transfer_id", transfer)).
-			Wrap(ErrNoSuchTransfer)
+		return noRunningTransfer(transfer)
 	}
 
 	// The printer is told only while this process holds no transfer of its own
@@ -685,13 +740,7 @@ func (d *devices) settleTransferRecord(
 	if failure != nil {
 		state, reason, code = event.TransferFailed, reasonOf(failure), codeOf(failure)
 
-		if stopped, was := entry.stopped(); was {
-			// A person pressed stop, so there is no fault and the code is
-			// empty. The failure here is the cancelled context the stop
-			// caused. It carries no registered code, and codeOf would answer
-			// "unregistered" for it.
-			state, reason, code = event.TransferCancelled, stopped, ""
-		} else if errors.Is(failure, context.Canceled) {
+		if errors.Is(failure, context.Canceled) {
 			// Nobody stopped it and the context ended anyway. Send relays on
 			// a context the caller cannot end, so this is a driver reporting
 			// a cancellation of its own. It is not a failure of the printer,
@@ -701,7 +750,15 @@ func (d *devices) settleTransferRecord(
 		}
 	}
 
+	// settle turns the outcome into a cancellation when a person pressed stop
+	// first. There is no fault then and the code is empty: the failure is the
+	// cancelled context the stop caused, which carries no registered code.
 	record := entry.settle(state, reason, time.Now().UnixMilli())
+	if record.State == event.TransferCancelled {
+		code = ""
+	}
+
+	state, reason = record.State, record.Reason
 
 	d.transfers.end(record.TransferID)
 

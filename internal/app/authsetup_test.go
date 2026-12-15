@@ -29,6 +29,7 @@ import (
 // start-up path wrote.
 type firstRunSetup struct {
 	first *firstRun
+	graph grantWriter
 	who   identity
 	store *resource.Store
 	dir   string
@@ -82,9 +83,10 @@ func startInstall(t *testing.T, dir, db string, shape func(*config.Core)) firstR
 	require.NoError(t, err)
 
 	first := newFirstRun(core, store, mode, code, who.accounts, "0.1.0", logger)
+	first.grants = host.graph
 	require.NoError(t, first.settle(t.Context()))
 
-	return firstRunSetup{first: first, who: who, store: store, dir: dir, db: db, log: recorded}
+	return firstRunSetup{first: first, graph: host.graph, who: who, store: store, dir: dir, db: db, log: recorded}
 }
 
 // freshInstall is an install nobody has started before.

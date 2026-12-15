@@ -51,3 +51,44 @@ func TestAncestorShadowSelection(t *testing.T) {
 		})
 	}
 }
+
+// TestAServerWithFilesKeepsThePrintersBelow: a server that runs the file
+// extension prints a shared file on a printer below it, so it keeps
+// ContentStore1, Printer1 and Device1 of every node below, whatever its
+// settings select. A server that does not keeps what its settings select.
+func TestAServerWithFilesKeepsThePrintersBelow(t *testing.T) {
+	t.Parallel()
+
+	for _, row := range []struct {
+		name  string
+		files string
+		want  []fractal.Pattern
+	}{
+		{name: "files off", want: []fractal.Pattern{"PrintJob1"}},
+		{
+			name:  "files on",
+			files: `,"files":{"base_url":"https://brno.example:8443/fractal"}`,
+			want:  []fractal.Pattern{"PrintJob1", "ContentStore1", "Printer1", "Device1"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+
+			held, err := ParseConfig(fmt.Appendf(nil,
+				`{"node_id":"brno","data_dir":%q,"dedup_window":"1m","shadow":{"patterns":["PrintJob1"]}%s}`,
+				t.TempDir(), row.files))
+			if err != nil {
+				t.Fatalf("read the settings: %v", err)
+			}
+
+			cfg, err := held.Binding()
+			if err != nil {
+				t.Fatalf("build the transport configuration: %v", err)
+			}
+
+			if got := cfg.Shadow.Selection.Patterns; !reflect.DeepEqual(got, row.want) {
+				t.Errorf("the shadow selects %v, want %v", got, row.want)
+			}
+		})
+	}
+}

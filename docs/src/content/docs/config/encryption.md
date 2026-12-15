@@ -12,14 +12,15 @@ rewrite:
 The server can encrypt two connections, each on its own:
 
 - **The web app and the API.** With a certificate and its key in
-  `core.api.tls`, the server speaks HTTPS, with TLS 1.3 and newer.
-- **The printers.** A printer speaks TLS 1.2 with one ECDSA cipher suite, which
-  is older than what the web app speaks. So encrypted printers connect on a
-  listener of their own, on another port, written under the connector in
-  `core.connectors.<name>.config.listener`. See [Printers](printers.md).
+  `core.api.tls`, the server speaks HTTPS, with TLS 1.2 and newer. PrusaSlicer
+  2.9 speaks nothing newer than 1.2.
+- **The printers.** A printer speaks TLS 1.2 with one ECDSA cipher suite and
+  checks the certificate against the CA certificate on its USB stick. So
+  encrypted printers connect on a listener of their own, on another port,
+  written under the connector in `core.connectors.<name>.config.listener`. See
+  [Printers](printers.md).
 
-Once the web app is encrypted, printers cannot use its port at all, so they
-need that listener, encrypted or not.
+Once the web app is encrypted, printers need that listener, encrypted or not.
 
 The setup wizard has a step for both. It can make the certificates for you: a
 root certificate of the server's own, and two it signs, one for the web app and
@@ -31,6 +32,45 @@ line, and offer `connect.der` for download beside the settings file. It matters
 only when the printers connect over HTTPS.
 
 To make the certificates yourself, read [Certificates](../certificates.md).
+Both listeners read a replaced certificate and key without a restart, see
+[Replace a certificate without a restart](../certificates.md#replace-a-certificate-without-a-restart).
+
+## Trust the root certificate in a browser
+
+A browser opens an HTTPS address without a warning only when it trusts the
+certificate. The wizard makes a root certificate of its own, so the browser
+does not know it yet. Download `prusa-connect-ca.cer` from the encryption step,
+or copy `config/config.d/certs/ca.crt` from the server, and add it as a trusted
+authority. Do this once on each computer.
+
+- **Windows.** Double-click the file, choose Install Certificate, choose Local
+  Machine, then place it in the store named Trusted Root Certification
+  Authorities.
+- **macOS.** Open the file in Keychain Access, then open its Trust section and
+  set When using this certificate to Always Trust.
+- **Linux.** Copy `config/config.d/certs/ca.crt` from the server. On Debian
+  and Ubuntu, put it in `/usr/local/share/ca-certificates/` and run
+  `sudo update-ca-certificates`. That command reads only PEM files, and the
+  download from the wizard is not PEM. If you have only the download, convert
+  it first with `openssl x509 -inform DER -in prusa-connect-ca.cer -out
+  prusa-connect-ca.crt`. On Fedora and RHEL, put it in
+  `/etc/pki/ca-trust/source/anchors/` and run `sudo update-ca-trust`. On Arch,
+  run `sudo trust anchor --store ca.crt`. Chrome and Chromium keep their own
+  list: open Settings, Privacy and security, Security, Manage certificates,
+  then Installed by you, and import the file under Trusted Certificates.
+- **Firefox.** Firefox keeps its own list on every system. Open Settings, then
+  Privacy & Security, View Certificates, Authorities, Import, and tick Trust
+  this CA to identify websites.
+
+Restart the browser after you add the certificate.
+
+## Turn HTTPS off again
+
+If a browser cannot open the web app after the wizard turned HTTPS on, remove
+both `core.api.tls.certificate` and `core.api.tls.key` from
+`config/config.d/setup.yaml` on the server, then restart the server. With both
+keys empty the server uses plain HTTP again. A key in `config.yaml` is not
+written by the wizard, so remove it from that file instead.
 
 ## Keys
 

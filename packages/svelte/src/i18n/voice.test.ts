@@ -42,6 +42,7 @@ const english = async (): Promise<Record<string, string>> => {
 const WIRE_VALUES = new Set([
   'prusa_printer_settings.ini',
   'config.d/fractal.yaml',
+  'http://192.168.1.50:8080',
 ]);
 
 /** A key whose text names something rather than saying something about it. */
@@ -66,8 +67,15 @@ const LABEL_PARTS = new Set([
 const LABELS = new Set([
   // The accessible name of the per-row control that changes somebody's role.
   'people.role.changeFor',
+  // The name of the box that lets the MQTT sink read the printers.
+  'setupWizard.mqtt.read',
   // The caption under the history card.
   'history.note',
+  // The name of the drop choice's option that prints one file of several.
+  'printerDetailFiles.drop.printOne',
+  // The name of the drop choice's option that flashes a firmware image and
+  // copies the other files.
+  'printerDetailFiles.drop.flashRest',
 ]);
 
 /** A line whose parts are joined by a middle dot is a legend. */

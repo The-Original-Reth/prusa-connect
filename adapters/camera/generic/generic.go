@@ -24,6 +24,9 @@ const Type = "generic"
 // ErrStreamScheme rejects a stream address this driver cannot read.
 var ErrStreamScheme = errors.New("generic: config.stream_url is rtsp, rtsps, http or https")
 
+// ErrMinInterval rejects an invalid minimum interval for sent images.
+var ErrMinInterval = errors.New("generic: config.min_interval is a non-negative duration string")
+
 //nolint:gochecknoinits // registration has to happen before main; see ADR-20260824-nyw.
 func init() { cameraapi.Register(Type, doc(), New) }
 
@@ -51,6 +54,11 @@ func doc() extension.Doc {
 				Summary: "An rtsp:// address of an H.264 stream, or an http:// address of an MJPEG stream. Empty is no stream.",
 			},
 			{
+				Key:     "min_interval",
+				Type:    extension.OptionDuration,
+				Summary: "The shortest gap between images the device sends. Empty declares no interval. Used only when snapshot_url is empty.",
+			},
+			{
 				Key:     "stale",
 				Type:    extension.OptionDuration,
 				Default: "5m",
@@ -62,6 +70,7 @@ func doc() extension.Doc {
 
 // Camera is the sdk/cameraapi.Camera this package registers.
 type Camera struct {
+	minInterval time.Duration
 	// stills answers a snapshot: the push driver, or the MJPEG driver over
 	// snapshot_url.
 	stills cameraapi.Camera
@@ -97,9 +106,33 @@ func New(spec cameraapi.ProviderSpec) (cameraapi.Camera, error) {
 	return camera, nil
 }
 
+func receivedInterval(config map[string]any) (time.Duration, error) {
+	raw, exists := config["min_interval"]
+	if !exists {
+		return 0, nil
+	}
+	value, isText := raw.(string)
+	if !isText {
+		return 0, ErrMinInterval
+	}
+	if value == "" {
+		return 0, nil
+	}
+	interval, err := time.ParseDuration(value)
+	if err != nil || interval < 0 {
+		return 0, ErrMinInterval
+	}
+	return interval, nil
+}
+
 func (c *Camera) buildStills(spec cameraapi.ProviderSpec) error {
 	snapshot, _ := spec.Config["snapshot_url"].(string)
 	if snapshot == "" {
+		interval, err := receivedInterval(spec.Config)
+		if err != nil {
+			return err
+		}
+		c.minInterval = interval
 		held, err := push.New(subSpec(spec, map[string]any{"stale": spec.Config["stale"]}))
 		if err != nil {
 			return fmt.Errorf("generic: %w", err)
@@ -177,12 +210,11 @@ func (c *Camera) Formats() []cameraapi.Format {
 	return formats
 }
 
-// MinInterval is how often the still images can change. A camera that is sent
-// its images declares none, because the device decides, and a page waits for
-// the frame event instead of asking at the push driver's poll rate.
+// MinInterval is the declared gap between new images. Sent images declare
+// none unless min_interval names the device's interval.
 func (c *Camera) MinInterval() time.Duration {
 	if c.pushed != nil {
-		return 0
+		return c.minInterval
 	}
 
 	if paced, ok := c.stills.(cameraapi.Paced); ok {

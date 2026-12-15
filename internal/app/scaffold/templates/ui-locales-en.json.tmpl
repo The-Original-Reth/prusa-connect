@@ -18,6 +18,10 @@
 
   "{{$.Name}}.deviceSection.absent": "This printer is not in the fleet this page read.",
   "{{$.Name}}.deviceSection.body": "{{.Title}} is drawing at the foot of this device's Status tab."
+{{- else if eq .Slot "device-info-section"}},
+
+  "{{$.Name}}.deviceInfoSection.absent": "This printer is not in the fleet this page read.",
+  "{{$.Name}}.deviceInfoSection.body": "{{.Title}} is drawing under the Connection card of this device's Printer tab."
 {{- else if eq .Slot "device-tab"}},
 
   "{{$.Name}}.deviceTab.absent": "This printer is not in the fleet this page read.",
@@ -51,6 +55,27 @@
 {{- else if eq .Slot "camera-view"}},
 
   "{{$.Name}}.cameraView.body": "{{.Title}} is drawing the live view of {camera}."
+{{- else if eq .Slot "camera-overlay"}},
+
+  "{{$.Name}}.cameraOverlay.body": "{{.Title}} is drawing over the camera {camera}."
+{{- else if eq .Slot "device-file-action"}},
+
+  "{{$.Name}}.deviceFileAction.absent": "This is not a file on a printer in the fleet this page read."
+{{- else if eq .Slot "device-upload-action"}},
+
+  "{{$.Name}}.deviceUploadAction.absent": "This is not a file on its way to a printer in the fleet this page read."
+{{- else if eq .Slot "device-header"}},
+
+  "{{$.Name}}.deviceHeader.body": "{{.Title}} is drawing under this device's header."
+{{- else if eq .Slot "device-row"}},
+
+  "{{$.Name}}.deviceRow.body": "{{.Title}}"
+{{- else if eq .Slot "job-column"}},
+
+  "{{$.Name}}.jobColumn.body": "{{.Title}}"
+{{- else if eq .Slot "job-section"}},
+
+  "{{$.Name}}.jobSection.body": "{{.Title}} is drawing under this print's details."
 {{- end}}
 {{- end}}
 }

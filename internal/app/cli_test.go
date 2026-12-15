@@ -183,7 +183,7 @@ func TestResetPasswordEndsTheSessionsAndTokensOfTheAccount(t *testing.T) {
 func TestTheAccountCommandsRefuseALineTheyCannotActOn(t *testing.T) {
 	t.Parallel()
 
-	path, _ := cliConfig(t)
+	path, core := cliConfig(t)
 
 	var out bytes.Buffer
 
@@ -199,9 +199,13 @@ func TestTheAccountCommandsRefuseALineTheyCannotActOn(t *testing.T) {
 
 	// A person nobody holds is a failure and not a usage error: the line was
 	// well formed and the answer is no.
+	require.NoError(t, Admin(t.Context(), &out,
+		[]string{"create", "--config", path, "--name", "ada@example.com", "--password", testPassword}))
+
 	err := Admin(t.Context(), &out,
 		[]string{"reset-password", "--config", path, "--name", "nobody", "--password", testPassword})
-	require.Error(t, err)
+	require.ErrorContains(t, err,
+		"no account is held under the username \"nobody\" in the database at "+core.Authz.Database)
 	require.NotErrorIs(t, err, ErrUsage)
 }
 
@@ -425,4 +429,119 @@ func TestResetPasswordNamesTheOlderRowsItCannotEnd(t *testing.T) {
 	}))
 	require.Contains(t, out.String(), "2 api credentials and 1 pairing were written by version "+
 		creatorRecordedSince+" or earlier and name nobody as their creator")
+}
+
+// A command that works on what a server holds must not create the database when
+// the configuration names one that is not there. That is what a wrong --config
+// looks like, and an empty database would answer "no such account". The error
+// names the absolute path, whether the configuration gave a relative one or none.
+func TestTheAccountCommandsRefuseADatabaseThatIsNotThere(t *testing.T) {
+	t.Parallel()
+
+	relative := func(t *testing.T) string {
+		t.Helper()
+
+		// The relative path resolves from the package folder, where a bug that
+		// created the database would leave a stray config.d.
+		t.Cleanup(func() { _ = os.RemoveAll("config.d") })
+
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		body := "core:\n  principal: operator\n  authz:\n    database: " + filepath.Join("config.d", "authz.db") +
+			"\n  auth:\n    local: true\n"
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+		return path
+	}
+	unset := func(t *testing.T) string {
+		t.Helper()
+
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(
+			t,
+			os.WriteFile(path, []byte("core:\n  principal: operator\n  auth:\n    local: true\n"), 0o600),
+		)
+
+		return path
+	}
+
+	for name, write := range map[string]func(*testing.T) string{
+		"absolute": func(t *testing.T) string { path, _ := cliConfig(t); return path },
+		"relative": relative,
+		"unset":    unset,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			path := write(t)
+			core, err := config.Load(path)
+			require.NoError(t, err)
+
+			want, err := filepath.Abs(core.Authz.Database)
+			require.NoError(t, err)
+
+			for _, run := range []func() error{
+				func() error {
+					return Admin(t.Context(), &bytes.Buffer{}, []string{"reset-password", "--config", path,
+						"--name", "ada@example.com", "--password", testPassword})
+				},
+				func() error { return Admin(t.Context(), &bytes.Buffer{}, []string{"list", "--config", path}) },
+				func() error { return Registrations(t.Context(), &bytes.Buffer{}, []string{"list", "--config", path}) },
+			} {
+				require.ErrorContains(t, run(), "no database at "+want)
+				require.NoFileExists(t, want)
+			}
+		})
+	}
+}
+
+// The hint says where this run's settings came from: the configuration, the
+// first-run wizard's file when there is no configuration, or the defaults when
+// there is neither.
+func TestTheMissingDatabaseHintNamesWhatTheRunRead(t *testing.T) {
+	t.Parallel()
+
+	missing := filepath.Join(t.TempDir(), "config.yaml")
+	err := Admin(t.Context(), &bytes.Buffer{}, []string{"list", "-config", missing})
+	require.ErrorContains(t, err, "The configuration "+missing+" does not exist, so the defaults were used")
+
+	wizard := filepath.Join(t.TempDir(), "config.yaml")
+	setup := config.SetupFile(wizard)
+	require.NoError(t, os.MkdirAll(filepath.Dir(setup), 0o700))
+	require.NoError(t, os.WriteFile(setup, []byte("core:\n  principal: operator\n"), 0o600))
+
+	err = Admin(t.Context(), &bytes.Buffer{}, []string{"list", "-config", wizard})
+	require.ErrorContains(t, err, "This run read the first-run wizard's settings in "+setup)
+	require.NotContains(t, err.Error(), "defaults")
+
+	path, _ := cliConfig(t)
+	err = Admin(t.Context(), &bytes.Buffer{}, []string{"list", "-config", path})
+	require.ErrorContains(t, err, "This run read the configuration "+path)
+}
+
+// A Postgres database is not a file, so there is nothing to look for and the
+// command goes on to open it.
+func TestAPostgresDatabaseIsNotRefusedForAMissingFile(t *testing.T) {
+	t.Parallel()
+
+	core := config.Default()
+	core.Persistence.Type = config.EnginePostgres
+	core.Authz.Database = filepath.Join(t.TempDir(), "authz.db")
+
+	require.NoError(t, requireExistingDatabase(core, filepath.Join(t.TempDir(), "config.yaml")))
+}
+
+// An empty database a wrong -config left behind answers "no accounts". The
+// answer names the database, so the person sees it is not the server's.
+func TestAnEmptyListingNamesTheDatabase(t *testing.T) {
+	t.Parallel()
+
+	path, core := cliConfig(t)
+
+	_, closeHost, err := openAccountsFor(t.Context(), path, createsDatabase)
+	require.NoError(t, err)
+	closeHost()
+
+	var out bytes.Buffer
+	require.NoError(t, Admin(t.Context(), &out, []string{"list", "-config", path}))
+	require.Contains(t, out.String(), "the database at "+core.Authz.Database+" holds no accounts")
 }

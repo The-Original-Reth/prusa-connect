@@ -70,14 +70,16 @@
     `data:text/plain;charset=utf-8,${encodeURIComponent(value)}`,
   );
 
-  const copy = async (): Promise<void> => {
+  const copy = async (
+    event: MouseEvent & { currentTarget: HTMLButtonElement },
+  ): Promise<void> => {
     // Guards a second call made in code. `disabled` already stops a real
     // press, and a raced second write could land out of order and overwrite
     // the right outcome with the wrong one.
     if (status === 'pending') return;
     status = 'pending';
     try {
-      await copyText(value);
+      await copyText(value, event.currentTarget);
       status = 'copied';
     } catch {
       status = 'failed';

@@ -190,6 +190,37 @@ func TestASpellingNoRuleReachesMatchesNothing(t *testing.T) {
 	}
 }
 
+// An XLP is an XL with upgraded hardware that runs the XL's firmware image, and
+// it reports the model XLP. Nothing in the spelling rules turns that into XL, so
+// the shipped alias table has to carry it. The plain spelling and the folded
+// ones are checked, because the alias is compared after the same normalisation.
+func TestAnXLPReachesTheXLProfile(t *testing.T) {
+	t.Parallel()
+
+	registry, err := profile.Builtin()
+	if err != nil {
+		t.Fatalf("loading the built-in profiles: %v", err)
+	}
+
+	for _, reported := range []string{"XLP", "xlp", " XLP ", "3.1.1"} {
+		matched, ok := registry.Match(reported, label("8.0.3+17111"))
+		if !ok {
+			t.Errorf("a printer reporting %q matched no profile", reported)
+
+			continue
+		}
+
+		if matched.Model != "XL" {
+			t.Errorf("a printer reporting %q matched %s, want XL", reported, matched.Model)
+		}
+	}
+
+	doc, ok := profile.LookupModel("XLP")
+	if !ok || doc.Model != "XL" {
+		t.Errorf("the catalogue row for XLP is %q (found %v), want XL", doc.Model, ok)
+	}
+}
+
 func TestAnAliasReachesTheModelItNames(t *testing.T) {
 	t.Parallel()
 

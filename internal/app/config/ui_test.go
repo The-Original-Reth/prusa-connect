@@ -13,9 +13,9 @@ import (
 	"github.com/prusa3d/prusa-connect/internal/app/config"
 )
 
-// repoRoot is this package's distance from the top of the tree. The two tests
-// below read files the app owns, because the point of them is that the core and
-// the app cannot drift apart quietly.
+// repoRoot is this package's distance from the top of the tree. The language
+// test below reads a file the app owns, because the point of it is that the core
+// and the app cannot drift apart quietly.
 const repoRoot = "../../.."
 
 // TestTheAppIsServedUnlessItIsSwitchedOff is the owner's rule of 2026-09-14: a
@@ -51,7 +51,6 @@ core:
     title: "Workshop floor"
     default_language: cs
     theme: dark
-    skin: slicer
     printer_address: https://shop.example.net
     support_url: https://portal.example/beta
 `))
@@ -61,15 +60,14 @@ core:
 	require.Equal(t, "Workshop floor", core.Frontend.Title)
 	require.Equal(t, "cs", core.Frontend.DefaultLanguage)
 	require.Equal(t, "dark", core.Frontend.Theme)
-	require.Equal(t, "slicer", core.Frontend.Skin)
 	require.Equal(t, "https://shop.example.net", core.Frontend.PrinterAddress)
 	require.Equal(t, "https://portal.example/beta", core.Frontend.SupportURL)
 	require.NoError(t, core.Validate())
 }
 
 // TestAValueTheAppCannotDrawIsRefused is why these keys are validated at all.
-// Each one is handed to a browser, and a language with no catalogue or a skin
-// with no file is a page of missing labels rather than an error anybody sees.
+// Each one is handed to a browser, and a language with no catalogue is a page of
+// missing labels rather than an error anybody sees.
 func TestAValueTheAppCannotDrawIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -81,7 +79,6 @@ func TestAValueTheAppCannotDrawIsRefused(t *testing.T) {
 			block: "    default_language: kl\n", says: "default_language",
 		},
 		"a theme that is not one of the three": {block: "    theme: sepia\n", says: "theme"},
-		"a skin with no file behind it":        {block: "    skin: neon\n", says: "skin"},
 		"a title nobody could read": {
 			block: "    title: \"" + strings.Repeat("x", config.MaxTitleBytes+1) + "\"\n", says: "title",
 		},
@@ -106,6 +103,21 @@ func TestAValueTheAppCannotDrawIsRefused(t *testing.T) {
 		"a printer host the firmware cuts short": {
 			block: "    printer_address: https://printers.workshop.example.net\n", says: "printer_address",
 		},
+		"a printer address with port zero": {
+			block: "    printer_address: http://192.168.1.50:0\n", says: "printer_address",
+		},
+		"a printer address with a port above 65535": {
+			block: "    printer_address: http://192.168.1.50:65536\n", says: "printer_address",
+		},
+		"a printer address with a port far above 65535": {
+			block: "    printer_address: http://192.168.1.50:99999\n", says: "printer_address",
+		},
+		"a printer address with a port with a leading zero": {
+			block: "    printer_address: http://192.168.1.50:08080\n", says: "printer_address",
+		},
+		"a printer address with an IPv6 host stored in 21 bytes with its brackets": {
+			block: "    printer_address: http://[fd00:10:2:3:4:5:6:7]:8080\n", says: "printer_address",
+		},
 	}
 
 	for name, testCase := range cases {
@@ -118,6 +130,27 @@ func TestAValueTheAppCannotDrawIsRefused(t *testing.T) {
 			err = core.Validate()
 			require.ErrorIs(t, err, config.ErrInvalid)
 			require.Contains(t, err.Error(), testCase.says)
+		})
+	}
+}
+
+// TestAPrinterAddressAtTheEdgeOfTheRulesIsAccepted holds the other side of the
+// port range and of the host length, which a printer counts with the brackets
+// of an IPv6 literal.
+func TestAPrinterAddressAtTheEdgeOfTheRulesIsAccepted(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range map[string]string{
+		"the lowest port":                 "http://192.168.1.50:1",
+		"the highest port":                "http://192.168.1.50:65535",
+		"an IPv6 host of 20 bytes stored": "http://[fd00:1:2:3:4:5:6:7]:8080",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			core, err := config.Load(write(t, "core:\n  frontend:\n    printer_address: "+address+"\n"))
+			require.NoError(t, err)
+			require.NoError(t, core.Validate())
 		})
 	}
 }
@@ -163,38 +196,11 @@ func TestTheLanguagesAreTheCataloguesTheAppShips(t *testing.T) {
 	}
 }
 
-// TestTheSkinsAreTheOnesTheThemeDeclares holds the skin list to the stylesheet
-// the blocks live in, for the same reason: a skin the operator names has to be
-// one the library can draw. Each skin marks its light block with a
-// "@tokens <name> light" comment, and tokens.test.ts reads the same marker.
-func TestTheSkinsAreTheOnesTheThemeDeclares(t *testing.T) {
-	t.Parallel()
-
-	theme, err := os.ReadFile(filepath.Join(repoRoot, "packages/svelte/src/styles/tokens.css"))
-	require.NoError(t, err)
-
-	marker := regexp.MustCompile(`/\* @tokens ([a-z]+) light \*/`)
-	found := marker.FindAllStringSubmatch(string(theme), -1)
-	require.NotEmpty(t, found, "the theme declares no skin; this test reads tokens.css by path")
-
-	for _, match := range found {
-		require.NoErrorf(t, skinAccepted(match[1]),
-			"the theme declares the %s skin and core.frontend.skin refuses it", match[1])
-	}
-}
-
-// languageAccepted and skinAccepted ask the validator rather than a list, so
-// these tests hold the refusal an operator meets and not a variable beside it.
+// languageAccepted asks the validator rather than a list, so the test holds the
+// refusal an operator meets and not a variable beside it.
 func languageAccepted(language string) error {
 	core := config.Default().WithDefaults("config/config.yaml")
 	core.Frontend.DefaultLanguage = language
-
-	return core.Validate()
-}
-
-func skinAccepted(skin string) error {
-	core := config.Default().WithDefaults("config/config.yaml")
-	core.Frontend.Skin = skin
 
 	return core.Validate()
 }
@@ -210,4 +216,26 @@ func quoted(body string) []string {
 	slices.Sort(out)
 
 	return slices.Compact(out)
+}
+
+// TestTheAppPolicyIsEnforcedUnlessTheOperatorAsksToOnlyReportIt is the switch
+// of ADR-20261201-ptp: enforce is the default, report-only is the one other
+// value, and any other word is refused at startup.
+func TestTheAppPolicyIsEnforcedUnlessTheOperatorAsksToOnlyReportIt(t *testing.T) {
+	t.Parallel()
+
+	for file, want := range map[string]string{
+		"core:\n  frontend:\n    title: Workshop\n":                      config.CSPEnforce,
+		"core:\n  frontend:\n    content_security_policy: report-only\n": config.CSPReportOnly,
+		"core:\n  frontend:\n    content_security_policy: enforce\n":     config.CSPEnforce,
+	} {
+		core, err := config.Load(write(t, file))
+		require.NoError(t, err)
+		require.Equal(t, want, core.Frontend.ContentSecurityPolicy)
+		require.NoError(t, core.Validate())
+	}
+
+	core, err := config.Load(write(t, "core:\n  frontend:\n    content_security_policy: off\n"))
+	require.NoError(t, err)
+	require.ErrorContains(t, core.Validate(), "content_security_policy")
 }

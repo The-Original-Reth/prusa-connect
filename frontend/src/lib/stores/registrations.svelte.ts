@@ -68,7 +68,14 @@ const rowOf = (row: Registration): PendingPrinter => ({
   model: row.model,
   firmware: row.firmware,
   serial: row.serial,
+  replaces: replacedBy(row.replaces),
 });
+
+/** The device a waiting request would take the place of, by its id. */
+const replacedBy = (
+  deviceId: string | undefined,
+): PendingPrinter['replaces'] =>
+  deviceId === undefined ? undefined : { deviceId };
 
 export class Registrations {
   readonly #client: RegistrationsClient;
@@ -166,6 +173,7 @@ export class Registrations {
           model: change.model,
           firmware: change.firmware,
           serial: change.serial,
+          replaces: replacedBy(change.replaces),
         };
         const others = this.#pending.filter((one) => one.code !== row.code);
         this.#pending = [...others, row];

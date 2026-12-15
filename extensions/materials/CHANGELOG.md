@@ -7,6 +7,122 @@ Write the entry in the same change as the code. One bullet per behaviour a
 person outside this repository can observe: a route, a setting, a screen, a
 refusal. Name the route and the setting key, never a function or a file.
 
+## 0.3.6 - 2026-12-11
+
+### Fixed
+
+- The page calls the module's routes under the namespace the module is installed under. Before, a copy installed under another namespace, such as a fork, sent them to `com.github.aux.prusa3d.materials`.
+
+## 0.3.5 - 2026-12-10
+
+### Added
+
+- The Materials list sorts by a click on the Name, Brand, Type, Spools or Weight left header, as the Jobs list does, and a second click reverses it. The Sort by menu shows the order a header picked, and gains Brand Z–A, Type Z–A and Fewest spools, with Material type renamed Type A–Z.
+
+### Fixed
+
+- A spool takes a weight left above the filament its package names, up to 100 kg, as cloud Connect allows. Before, Add material, Edit spool, `POST /spools` and `PATCH /spools/{id}` refused a 500 g spool that held 513 g.
+- An empty Materials list with only an order set invites a person to add a material. Before, it showed "Nothing matches", and Clear could not clear the order.
+- A favourite material shows a solid orange star, and any other an outline star, on a button with no fill of its own. Before, a favourite filled the whole button in the list and on the material's page.
+
+## 0.3.4 - 2026-12-10
+
+### Fixed
+
+- A tool that read an NFC tag that no spool in stock carries accepts a material or a spool of the material it reports, as cloud Connect does. Before, `PUT /printers/{device}/tools/{tool}` refused it with the reason `nfc`. So a spool a person added could not go on the tool, and the filament the printer fed was not taken off it.
+- Such a spool stays on the tool while the printer reports the same tag with the same values. A spool of another material is still refused with `reported-loaded`.
+- A tool that read the tag of a spool in stock still refuses another spool or a material with `nfc`. A printer report puts the spool that carries the tag back on a tool that holds another spool.
+- The reason `nfc` now reads "The printer read the spool's NFC tag, so the tool keeps that spool". A choice made during a load still keeps the spool whose tag the printer read in that load.
+
+## 0.3.3 - 2026-12-09
+
+### Added
+
+- On tools that report their material, operators can pick a material or spool while the printer loads filament. Materials assigns it when the printer returns to standby, STOPPED included, by the same rules as any assignment, and only when the tool reported itself empty during the load. An MMU slot is exempt, since a load to the nozzle does not change the slot's filament. A filament change cancelled before the unload keeps the old filament and discards the choice. The picker and the tool's tile show the choice until then, also after the picker closes or the page reloads, and say why a discarded one was dropped. A pick made after the load finished is a normal assign.
+- `GET /printers/{device}/tools` gives `load_finished` once the printer is back in standby. Each tool has the `load_id` of the printer's current load. It has `tag_pending` while a tag the printer read is not yet in the tool's stored assignment. `PUT /printers/{device}/tools/{tool}` takes that `load_id` as `after_load`. While the load runs, it keeps the choice and answers 202. After the load finished, it checks the choice at once by the same rules. The tools route shows the choice as `pending` on the tool, with a `state` of `waiting`, `assigned` or `discarded`. A discarded one has a `reason`. It is a rule's reason, or `load-interrupted` for a load that did not end in standby. It is `not-loaded` for a tool that never reported itself empty. It is `spool-on-another-tool`, `spool-archived` or `not-found` for a spool or material that changed meanwhile.
+- `DELETE /printers/{device}/tools/{tool}/pending` cancels a choice made during a load. An assign answered 200 replaces it too.
+
+### Fixed
+
+- A spool assigned to a tool that reports a custom filament name stays on the tool while the printer reports the same name. Before, the printer's next report took it off within seconds, such as after a stopped print. Another custom name puts the printer's material on the tool, such as after a filament change while the module was not running.
+
+## 0.3.2 - 2026-12-09
+
+### Changed
+
+- Built with Go 1.27.5.
+
+## 0.3.1 - 2026-12-03
+
+### Fixed
+
+- Material search now finds a material when your words match different fields, such as the brand and a word of the name. Each word of a search on the Materials page or in a material picker is matched on its own against the name, brand, type and abbreviation. Only the first 10 distinct words are matched.
+
+## 0.3.0 - 2026-11-28
+
+### Added
+
+- `POST /catalogue/upload` takes the catalogue ZIP as the request body and imports it, so a server with no internet can load the catalogue. The Catalogue tab under Settings, Extensions, has an Upload ZIP button for it.
+- The update grants the upload route, as the install does. An instance whose config leaves the route out of `service.staged_routes` refuses uploads with `materials/UPLOAD_NOT_APPROVED`.
+- `catalogue_path` names a catalogue ZIP on the server's disk, imported each time the module starts. While it is set, the download and the upload are refused with `materials/CATALOGUE_MANAGED`.
+- The Catalogue tab shows which step an import is on, with a bar for the upload and for saving the rows.
+
+### Changed
+
+- `materials/IMPORT_RUNNING` says a catalogue import is running, not a download, since the import may come from an upload or from `catalogue_path`.
+- A core before 0.1.0-beta.2 refuses this release.
+
+## 0.2.9 - 2026-11-26
+
+### Fixed
+
+- A spool added with Add to Materials from a tag that carries only the nominal weight of its package takes that weight, less what the printer reports used. The core reports that weight from the release after 0.1.0, and before, such a spool was added with 0 g.
+- A spool added at 0 g before its printer reported a weight takes the weight when the printer next reports its tag. A weight a person typed stays.
+- `PATCH /spools/{id}` takes a remaining weight while the spool is on a tool, and the edit dialog offers the field. The printer counts down from the weight typed.
+- The tile of a tagged spool that Materials does not hold yet shows what its tag says is left, and `GET /printers/{device}/tools` reports it used as `reported.consumed_weight_g`.
+- A spool from a tag with no known weight shows "Weight unknown" on its tile, in its row and in the spool picker, rather than 0 g. A weight typed for it also sets its `full_weight_g`.
+
+- A filament diameter from the catalogue is read in millimetres, as the catalogue writes it since 2026-11-23. Before, 1.75 mm was kept as 1 µm. A spool added from such a package then counted almost no grams for what the printer extruded.
+- The update repairs a package and a spool that kept such a diameter: 1 µm becomes 1.75 mm, 2 µm becomes 2.85 mm and 3 µm becomes 3 mm. The grams such a spool did not count are not added back, so weigh it and type the weight left.
+
+## 0.2.8 - 2026-11-24
+
+### Changed
+
+- A material's page writes an opaque colour as `#rrggbb`, without the `ff` alpha byte, so it pastes into a slicer as is. A colour that is not opaque keeps all eight digits.
+
+## 0.2.7 - 2026-11-19
+
+### Added
+
+- `GET /materials` rows and `GET /materials/{uuid}` carry `free_g`, the grams on the material's spools that no printer holds.
+
+### Changed
+
+- The default order of `GET /materials` puts materials with filament on a spool no printer holds right after the caller's favourites, most filament first. The caller's custom materials without such filament follow them, so they can sit lower than before.
+- A row of the printer header material picker counts only the spools no printer holds, and says how many kilograms are on them.
+
+## 0.2.6 - 2026-11-16
+
+### Added
+
+- Printer headers show Materials assignments. Their material picker is one search: the printer's own reading first, then favourites, then the catalogue, with colour, type and manufacturer as optional filters. It assigns a catalogue material or a spool, gives the tool back to what the printer reports, and stars a material from its row.
+- The printer header material picker can add a spool to the selected material and select the new spool for assignment. The form shows the remaining weight first and expands to show optional fields.
+
+### Changed
+
+- The Tools tab uses the same slot labels as Materials, for example Slot 5.
+- The Tools tab shows a tile per tool, with the label and nozzle on one line. Below them sit the material's colour circle, centred at the same height in every tile, its name and what is left of its spool. Full-width Assign or Change, Unload and Unassign sit at the foot, and the info mark that says why one is refused sits beside the label. Assign and Change open the same material picker as the header chip and the Tools table, in a dialog.
+- A spool row on a material's page offers Unassign for a printer on the host and Unload for a connected print head. While the printer prints or is paused, the row shows why neither is offered.
+
+### Fixed
+
+- The Catalogue and Locations tabs of the extension page have the same padding as the other settings tabs. Catalogue lists its facts as label and value rows, and Download from GitHub sits in the button band at the foot of the pane. The content touched the pane's edges before.
+- The Create custom material, Add material, Edit material and Edit spool dialogs fit the window and scroll. A window shorter than the form hid the title, the close button and the save button, and nothing scrolled them back.
+- The Base material / type field of a custom material shows the chosen type, and stands level with the fields beside it. It showed its own label, cut short, in place of the type.
+- Unload filament on an MMU printer's tools, refused for a reason the page does not know, says the material cannot be changed in the printer's current state. It said the printer was changing filament, though none was happening.
+- The materials list keeps its height while it loads, so the page no longer grows by about a row when the materials arrive.
+
 ## 0.2.5 - 2026-11-16
 
 ### Changed
@@ -43,7 +159,7 @@ refusal. Name the route and the setting key, never a function or a file.
 
 - A printer page has a Tools tab: each tool or MMU slot with its material, its spool and the grams left, and Assign, Change, Unload and Unassign.
 - A spool can be put on a printer tool from its row on the material page. The rules apply: a printing printer refuses, and a printer that reports its material takes only a matching one.
-- A spool whose NFC tag a printer reads is added to stock, and a spool a person added can be merged into it.
+- A spool whose NFC tag a printer reads can be added to stock from the tool, and a spool a person added can be merged into it.
 - A printer removed from the server lets go of its tools, and the spools on them go back to stock.
 - A spool on a tool loses the filament the tool feeds, counted from the printer's odometer, or from the tag's grams while the printer reads it.
 - A spool can be archived with a reason and restored.

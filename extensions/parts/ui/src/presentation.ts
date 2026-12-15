@@ -78,10 +78,23 @@ export const fileThumbnail = (
   file: PartFile,
 ): string | undefined => {
   if (IMAGE.test(file.name)) return files.contentUrl(file.storage, file.path);
-  if (canCover(file.name)) return files.thumbnailUrl(file.storage, file.path);
+  // The storage said it found no picture inside the file: no request is made.
+  if (canCover(file.name) && file.thumbnail !== false) {
+    return files.thumbnailUrl(file.storage, file.path);
+  }
 
   return undefined;
 };
+
+/**
+ * The address of the Storage page for one file, where a person reads what it
+ * is, sees its picture and downloads it. The app owns this address:
+ * `/storage/{storage}/file/{path}`, with the path encoded as one part. The
+ * app answers a click on such a link inside its own page, so the person
+ * leaves this module without a reload.
+ */
+export const fileDetailHref = (storage: string, path: string): string =>
+  `/storage/${encodeURIComponent(storage)}/file/${encodeURIComponent(path)}`;
 
 /** The tags a person typed, as the module keeps them: lower case, one each. */
 export const tagsOf = (written: string): string[] => {

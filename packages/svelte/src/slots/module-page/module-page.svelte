@@ -53,3 +53,89 @@
 {:else}
   {@render fallback?.()}
 {/if}
+
+<style lang="postcss">
+  @reference '../../styles/index.css';
+
+  /* Match the space below the Printers header in both module layouts. */
+  [data-slot='page'] > :global([data-slot='page-header']:not(:last-child)),
+  [data-slot='page']
+    > :global([data-slot='page-header'] + [data-slot='listing-toolbar']) {
+    @apply mb-6;
+  }
+
+  [data-slot='page']
+    > :global(
+      :is(.grid, .flex.flex-col):has(> [data-slot='page-header']:first-child)
+    ) {
+    @apply gap-y-6;
+  }
+
+  [data-slot='page'] :global([data-slot='page-header-actions']) {
+    @apply max-w-full;
+  }
+
+  [data-slot='page']
+    :global([data-slot='page-header-actions'] > div:not([data-slot])) {
+    @apply justify-end;
+  }
+
+  [data-slot='page']
+    :global(
+      :is(
+          [data-slot='page-header-actions'],
+          [data-slot='listing-toolbar-actions']
+        )
+        :is(
+          [data-slot='button'],
+          [data-slot='dropdown-menu-trigger'][data-variant],
+          [data-slot='tooltip-trigger'][data-variant],
+          [data-slot='select-trigger'],
+          [data-slot='toggle'],
+          [data-slot='toggle-group-item']
+        ):not([data-variant='link'])
+    ) {
+    @apply h-input-height min-h-input-height text-xs @max-3xl/app-shell:min-h-touch-target pointer-coarse:min-h-touch-target;
+  }
+
+  [data-slot='page']
+    :global(
+      :is(
+          [data-slot='page-header-actions'],
+          [data-slot='listing-toolbar-actions']
+        )
+        :is(
+          [data-slot='button'][data-variant],
+          [data-slot='dropdown-menu-trigger'][data-variant]
+        ):not([data-variant='default'], [data-variant='link'])
+    ) {
+    @apply font-normal;
+  }
+
+  [data-slot='page']
+    :global(
+      [data-slot='listing-toolbar-actions']
+        [data-slot='toggle-group'][data-variant='outline']
+        [data-slot='tooltip-trigger'][role='radio']
+    ) {
+    @apply w-input-height min-w-input-height p-0 @max-3xl/app-shell:min-w-touch-target pointer-coarse:min-w-touch-target;
+  }
+
+  [data-slot='page']
+    :global(
+      [data-slot='page-header-actions']
+        [data-slot='toggle-group'][data-variant='default']
+        [data-slot='toggle-group-item']:not([data-state='on'], :disabled)
+    ) {
+    @apply border-border;
+  }
+
+  [data-slot='page']
+    :global(
+      [data-slot='page-header-actions']
+        [data-slot='toggle-group'][data-variant='default']
+        [data-slot='toggle-group-item']:not(:first-child)
+    ) {
+    @apply border-s-0;
+  }
+</style>

@@ -8,6 +8,7 @@ package xbuddy
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -363,6 +364,104 @@ func TestAnEventsOwnStateReachesTheTreeBeforeTelemetryRepeatsIt(t *testing.T) {
 		telemetryPaths["state"], printer.dialogValue(telemetryPaths["state"]))
 }
 
+// TestAnEventsJobNumberReachesTheTreeFirst is a print started on a machine
+// that went idle after the print before.
+//
+// The firmware starts the new print with an event that carries the new job
+// number on its envelope: a STATE_CHANGED that says PRINTING, or a JOB_INFO
+// that names the new file. The first telemetry frame with that number comes
+// later. A host that reads the tree between two patches must never see the
+// new print under the number of the print before: it reads that as the old
+// print started again, and opens a print the next frame abandons.
+func TestAnEventsJobNumberReachesTheTreeFirst(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		frame string
+		// path is the first thing the event says about the new print.
+		path string
+	}{
+		{
+			name:  "STATE_CHANGED",
+			frame: `{"event":"STATE_CHANGED","state":"PRINTING","job_id":547}`,
+			path:  telemetryPaths["state"],
+		},
+		{
+			name: "JOB_INFO",
+			frame: `{"event":"JOB_INFO","state":"PRINTING","job_id":547,` +
+				`"data":{"state":"PRINTING","path":"/usb/second.gcode"}}`,
+			path: jobPathPath,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			printer := standHostile(t)
+
+			printer.text(t, `{"state":"PRINTING","job_id":546}`)
+			printer.awaitDialogTree(t, map[string]string{telemetryPaths["job_id"]: "546"})
+
+			printer.text(t, `{"state":"IDLE","temp_nozzle":25}`)
+			printer.awaitDialogTree(t, map[string]string{telemetryPaths["state"]: `"IDLE"`})
+
+			printer.text(t, c.frame)
+
+			held := printer.jobIDWhenPatched(t, c.path)
+			if held != "547" {
+				t.Fatalf("%s moved while %s still read %s, want 547: the event named the new print "+
+					"and the tree held the print before", c.path, telemetryPaths["job_id"], held)
+			}
+		})
+	}
+}
+
+// TestAJobNumberThatIsNoNumberCostsOnlyItself is an event whose envelope names
+// the job in a form the firmware never sends. The event is still read, and the
+// number the tree holds stays.
+func TestAJobNumberThatIsNoNumberCostsOnlyItself(t *testing.T) {
+	t.Parallel()
+
+	printer := standHostile(t)
+
+	printer.text(t, `{"state":"IDLE","job_id":546}`)
+	printer.awaitDialogTree(t, map[string]string{telemetryPaths["job_id"]: "546"})
+
+	printer.text(t, `{"event":"STATE_CHANGED","state":"PRINTING","job_id":"547"}`)
+
+	if held := printer.jobIDWhenPatched(t, telemetryPaths["state"]); held != "546" {
+		t.Fatalf("%s reads %s after an event that named the job as text, want 546",
+			telemetryPaths["job_id"], held)
+	}
+}
+
+// jobIDWhenPatched reads the state channel until path is patched, and answers
+// what /job/id held at that moment.
+func (h *hostile) jobIDWhenPatched(t *testing.T, path string) string {
+	t.Helper()
+
+	deadline := time.After(hostileBudget)
+
+	for {
+		select {
+		case patch, open := <-h.session.State():
+			if !open {
+				t.Fatalf("the state channel closed before %s was patched", path)
+			}
+
+			h.dialog[patch.Path] = string(patch.Value)
+
+			if patch.Path == path {
+				return h.dialogValue(telemetryPaths["job_id"])
+			}
+		case <-deadline:
+			t.Fatalf("%s was never patched; the tree stands at %v", path, h.dialogTree())
+		}
+	}
+}
+
 // TestTheMachineStateWinsOverAStaleJobStateWhileThePrintRuns is BUG-013.
 //
 // The firmware renders JOB_INFO's `state` as PRINTING only while its own device
@@ -476,7 +575,130 @@ func TestAJobNamesTheFileByItsLongName(t *testing.T) {
 	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING",`+
 		`"data":{"state":"PRINTING","path":"/usb/1A_PET~7.GCO","job_id":12,`+
 		`"display_name":"1A_PETG_0.4n_0.2mm_XL_5h.bgcode"}}`)
-	printer.awaitDialogTree(t, map[string]string{jobDisplayPath: `"1A_PETG_0.4n_0.2mm_XL_5h.bgcode"`})
+	printer.awaitDialogTree(t, map[string]string{
+		jobDisplayPath: `"1A_PETG_0.4n_0.2mm_XL_5h.bgcode"`,
+		jobPathPath:    `"/usb/1A_PETG_0.4n_0.2mm_XL_5h.bgcode"`,
+	})
+}
+
+// Only display_name names the printed file. A display key, which no Buddy
+// firmware sends, is shown as the job's name and does not rename its path.
+func TestAJobPathIsNotNamedByDisplay(t *testing.T) {
+	t.Parallel()
+
+	printer := standHostile(t)
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING","job_id":12,`+
+		`"data":{"state":"PRINTING","display":"Spacer, second try","path":"/usb/SPACER~1.BGC"}}`)
+	printer.awaitDialogTree(t, map[string]string{
+		jobPathPath:    `"/usb/SPACER~1.BGC"`,
+		jobDisplayPath: `"Spacer, second try"`,
+	})
+}
+
+// JOB_INFO carries the printed file's length beside its path when the firmware
+// could read the file, in the order src/connect/render.cpp writes the fields.
+// The length rides with the path: a frame that ends the print names no file and
+// keeps it, and a path that comes without a length writes null, so the last
+// print's length never names the next print's file.
+func TestAJobCarriesTheFileSizeWithItsPath(t *testing.T) {
+	t.Parallel()
+
+	printer := standHostile(t)
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING","job_id":12,`+
+		`"data":{"state":"PRINTING","size":4815162,"m_timestamp":1765100000,`+
+		`"display_name":"spacer.bgcode","path":"/usb/SPACER~1.BGC"}}`)
+	printer.awaitDialogTree(t, map[string]string{
+		jobPathPath:              `"/usb/spacer.bgcode"`,
+		connectorapi.JobSizePath: `4815162`,
+	})
+
+	printer.text(t, `{"event":"JOB_INFO","state":"IDLE","job_id":12,"data":{"state":"FINISHED"}}`)
+	printer.text(t, `{"state":"IDLE","temp_nozzle":201}`)
+	printer.awaitDialogTree(t, map[string]string{"/tools/0/nozzle_temp": "201"})
+
+	if held := printer.dialogValue(connectorapi.JobSizePath); held != `4815162` {
+		t.Errorf("%s reads %s after a frame that named no file, want 4815162", connectorapi.JobSizePath, held)
+	}
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING","job_id":13,`+
+		`"data":{"state":"PRINTING","display_name":"tangle.bgcode","path":"/usb/TANGLE~1.BGC"}}`)
+	printer.awaitDialogTree(t, map[string]string{
+		jobPathPath:              `"/usb/tangle.bgcode"`,
+		connectorapi.JobSizePath: `null`,
+	})
+}
+
+// A size that is not a whole number above zero is no size, and the rest of the
+// frame still counts: the path, the shown name and the state are written.
+func TestAJobSizeThatIsNotANumberIsNoSize(t *testing.T) {
+	t.Parallel()
+
+	printer := standHostile(t)
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING","job_id":12,`+
+		`"data":{"state":"PRINTING","size":4815162,"display_name":"spacer.bgcode","path":"/usb/SPACER~1.BGC"}}`)
+	printer.awaitDialogTree(t, map[string]string{connectorapi.JobSizePath: `4815162`})
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING","job_id":13,`+
+		`"data":{"state":"PRINTING","size":"big","display_name":"tangle.bgcode","path":"/usb/TANGLE~1.BGC"}}`)
+	printer.awaitDialogTree(t, map[string]string{
+		jobPathPath:              `"/usb/tangle.bgcode"`,
+		jobDisplayPath:           `"tangle.bgcode"`,
+		connectorapi.JobSizePath: `null`,
+	})
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING","job_id":14,`+
+		`"data":{"state":"PRINTING","size":7,"display_name":"cube.bgcode","path":"/usb/CUBE~1.BGC"}}`)
+	printer.awaitDialogTree(t, map[string]string{connectorapi.JobSizePath: `7`})
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING","job_id":15,`+
+		`"data":{"state":"PRINTING","size":0,"display_name":"empty.bgcode","path":"/usb/EMPTY~1.BGC"}}`)
+	printer.awaitDialogTree(t, map[string]string{
+		jobPathPath:              `"/usb/empty.bgcode"`,
+		connectorapi.JobSizePath: `null`,
+	})
+}
+
+// The printed file's path ends in its long name, because the short file name
+// (for example `/usb/SPACER~1.BGC`) can belong to another file after a USB
+// stick swap. The reported path stays
+// where the long one is not a file name or would not fit a print start.
+func TestAJobPathEndsInTheLongName(t *testing.T) {
+	t.Parallel()
+
+	long := "spacer test v2_0.4n_0.1mm_PETG,PETG,PLA_XLIS_14h59m.bgcode"
+	tooLong := strings.Repeat("a", maxStartPathBytes-len("/usb/")-len(".bgcode")+1) + ".bgcode"
+	fits := strings.Repeat("a", maxStartPathBytes-len("/usb/")-len(".bgcode")) + ".bgcode"
+
+	cases := []struct {
+		name, printed, shown, want string
+	}{
+		{"a short name in the root", "/usb/SPACER~1.BGC", long, "/usb/" + long},
+		{"a short name in a folder", "/usb/PRINTS~1/SPACER~1.BGC", long, "/usb/PRINTS~1/" + long},
+		{"a name the machine did not shorten", "/usb/tangle.bgcode", "tangle.bgcode", "/usb/tangle.bgcode"},
+		{"a long path of exactly the most a print start takes", "/usb/AAAAAA~1.BGC", fits, "/usb/" + fits},
+		{"a long path over the most a print start takes", "/usb/AAAAAA~1.BGC", tooLong, "/usb/AAAAAA~1.BGC"},
+		{"no name shown", "/usb/SPACER~1.BGC", "", "/usb/SPACER~1.BGC"},
+		{"no file", "", long, ""},
+		{"a shown name that is a path", "/usb/SPACER~1.BGC", "../x.bgcode", "/usb/SPACER~1.BGC"},
+		{"a shown name with a backslash", "/usb/SPACER~1.BGC", `..\x.bgcode`, "/usb/SPACER~1.BGC"},
+		{"a shown name that is the folder", "/usb/SPACER~1.BGC", ".", "/usb/SPACER~1.BGC"},
+		{"a shown name that is the parent", "/usb/SPACER~1.BGC", "..", "/usb/SPACER~1.BGC"},
+		{"a shown name with a NUL", "/usb/SPACER~1.BGC", "x\x00.bgcode", "/usb/SPACER~1.BGC"},
+		{"a shown name with a line break", "/usb/SPACER~1.BGC", "x\n.bgcode", "/usb/SPACER~1.BGC"},
+	}
+
+	for _, one := range cases {
+		t.Run(one.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := jobFile(one.printed, one.shown); got != one.want {
+				t.Errorf("jobFile(%q, %q) = %q, want %q", one.printed, one.shown, got, one.want)
+			}
+		})
+	}
 }
 
 func TestALongMoveOverAPrintDoesNotPauseTheJobState(t *testing.T) {
@@ -564,4 +786,66 @@ func TestASecondPrintInOneSessionLeavesTheFirstPrintsWordBehind(t *testing.T) {
 
 	t.Logf("observed: %s reads %s for the second print of the session, and held %q through the "+
 		"idle frames between the two", jobStatePath, printer.dialogValue(jobStatePath), "STOPPED")
+}
+
+// TestANewPrintLeavesThePreviousPrintsReadingsBehind keeps the figures of a
+// stopped print off the next one. A print can be named seconds before the
+// firmware knows its time left, as when it starts in a filament dialog, and the
+// job number alone must clear the figures of the print before: a record flush
+// in that window stores whatever the tree holds on the new print's row.
+func TestANewPrintLeavesThePreviousPrintsReadingsBehind(t *testing.T) {
+	t.Parallel()
+
+	printer := standHostile(t)
+
+	printer.text(t, `{"event":"JOB_INFO","state":"PRINTING",`+
+		`"data":{"state":"PRINTING","path":"/usb/first.gcode","job_id":600}}`)
+	printer.text(t, `{"state":"PRINTING","job_id":600,"progress":12,"time_remaining":10140,"time_printing":900}`)
+	printer.awaitDialogTree(t, map[string]string{"/job/time_remaining": "10140", "/job/progress": "12"})
+
+	printer.text(t, `{"state":"STOPPED","job_id":600}`)
+	printer.awaitDialogTree(t, map[string]string{jobStatePath: `"STOPPED"`})
+
+	printer.text(t, `{"event":"JOB_INFO","state":"ATTENTION",`+
+		`"data":{"state":"PAUSED","path":"/usb/second.gcode","job_id":601}}`)
+	printer.awaitDialogTree(t, map[string]string{jobPathPath: `"/usb/second.gcode"`})
+
+	for _, path := range []string{"/job/progress", "/job/time_remaining", "/job/time_printing"} {
+		if held := printer.dialogValue(path); held != "null" {
+			t.Errorf("%s reads %s once job 601 was named, want null: that figure is job 600's", path, held)
+		}
+	}
+}
+
+// TestANewPrintsFirstReadingsSurviveTheNewNumber keeps the clearing from
+// eating the figures that arrive with the number, in one telemetry frame, and
+// from clearing a print named again after the 0 the firmware reports between
+// prints.
+func TestANewPrintsFirstReadingsSurviveTheNewNumber(t *testing.T) {
+	t.Parallel()
+
+	printer := standHostile(t)
+
+	printer.text(t, `{"state":"PRINTING","job_id":600,"progress":12,"time_remaining":10140}`)
+	printer.awaitDialogTree(t, map[string]string{"/job/time_remaining": "10140"})
+
+	printer.text(t, `{"state":"PRINTING","job_id":601,"progress":1,"time_remaining":1740}`)
+	printer.text(t, `{"state":"PRINTING","job_id":601,"temp_nozzle":215}`)
+	printer.awaitDialogTree(t, map[string]string{"/tools/0/nozzle_temp": "215"})
+
+	if held := printer.dialogValue("/job/time_remaining"); held != "1740" {
+		t.Errorf("/job/time_remaining reads %s, want 1740: the frame that named job 601 carried it", held)
+	}
+
+	if held := printer.dialogValue("/job/progress"); held != "1" {
+		t.Errorf("/job/progress reads %s, want 1: the frame that named job 601 carried it", held)
+	}
+
+	printer.text(t, `{"state":"PRINTING","job_id":0}`)
+	printer.text(t, `{"state":"PRINTING","job_id":601,"temp_nozzle":216}`)
+	printer.awaitDialogTree(t, map[string]string{"/tools/0/nozzle_temp": "216"})
+
+	if held := printer.dialogValue("/job/time_remaining"); held != "1740" {
+		t.Errorf("/job/time_remaining reads %s after 601, 0, 601, want 1740: it is the same print", held)
+	}
 }

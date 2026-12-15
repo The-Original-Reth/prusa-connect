@@ -47,13 +47,11 @@ core:
     addr: ":8080"
     # The certificate a browser verifies, and its private key. Both empty is
     # plain HTTP, which is the default. Set them to serve HTTPS directly
-    # instead of behind a proxy. There is no minimum-version key: a browser
-    # reaches this listener, and the floor is TLS 1.3.
-    tls:
-      certificate: ""
-      key: ""
-      # certificate: certs/server/api.crt
-      # key: certs/server/api.key
+    # instead of behind a proxy. There is no minimum-version key: the floor is
+    # TLS 1.2, because PrusaSlicer 2.9 speaks nothing newer.
+    # tls:
+    #   certificate: certs/server/api.crt
+    #   key: certs/server/api.key
     # The browser origins a page served from somewhere else may call this API
     # from. Default empty, which lets only a page this server serves call it.
     # Set it where the app is hosted apart from the API. Each entry is one
@@ -68,9 +66,15 @@ core:
     # database or a module is slower than that.
     request_timeout: 30s
     # The same budget for the routes that hold their answer open: the event
-    # stream, the camera stream, the printer transfers and the storage content
-    # routes. Default 6h. It may not be shorter than request_timeout.
+    # stream, the camera stream, the printer transfers, the storage content
+    # routes and staging a core release. Default 6h. It may not be shorter
+    # than request_timeout.
     stream_timeout: 6h
+    # The largest file, in bytes, one upload to a storage of this server or
+    # straight to a printer may be. Default 209715200 (200 MiB), from 1 MiB
+    # to just under 4 GiB. A reverse proxy in front of the server (nginx,
+    # Traefik) has a body limit of its own; raise it with this one.
+    max_upload_size: 209715200
   # The printer dialects this process mounts, keyed by a name you choose.
   # Leave the block out and the xBuddy dialect is mounted with its own
   # defaults, and its printers dial the API listener above.
@@ -118,8 +122,14 @@ core:
   #       ping_timeout: 10s
   #       # How long one command waits for the printer to answer it, counted
   #       # from the moment its frame is written. The printer answers when it
-  #       # accepts the command, so this is not the length of the work.
+  #       # accepts the command, so this is not the length of the work. A
+  #       # filament load or unload is answered when the printer finishes it,
+  #       # and waits ten minutes or this deadline, whichever is longer.
   #       command_deadline: 60s
+  #       # How long a print start waits for the printer to answer it. The
+  #       # printer answers only once it has taken the start and sends nothing
+  #       # until then, so the connection is kept through that silence.
+  #       start_print_deadline: 2m0s
   #       # A socket of this dialect's own, which printers dial instead of the
   #       # API listener above. No block is the default, and then printers
   #       # dial that listener over plain HTTP.
@@ -179,9 +189,6 @@ core:
     # The palette the page opens in: system, light or dark. Default "system",
     # which follows what the operating system asks for.
     theme: system
-    # The brand the component library draws in: prusa, slicer or prusapro.
-    # Default "prusa".
-    skin: prusa
     # The origin printers dial, written into the prusa_printer_settings.ini the
     # add-printer page offers. Default empty, which uses the address the page
     # was opened on. Set it when printers reach this server by another name,
@@ -192,6 +199,13 @@ core:
     # Where the app's Support link points. Default empty, which keeps the
     # assistant on the beta portal.
     # support_url: https://portal.example.com/beta
+    # What the browser does with the Content-Security-Policy the app's page is
+    # sent with: enforce or report-only. Default "enforce", which refuses a
+    # script, a connection, a frame or a form that leaves the server's own
+    # origin. report-only lets it load and reports the violation in the
+    # browser's console. Use it to find what an installed module still loads
+    # from another origin.
+    content_security_policy: enforce
   # What this server tells the local network about itself, so a slicer on the
   # same network finds it without anybody typing an address. It sends mDNS,
   # which is DNS sent to every machine on the same link, and the announcement
@@ -296,7 +310,7 @@ core:
   # afterwards does not move that grant, and the server says at startup when
   # the configured principal holds nothing. Every other grant is written over
   # the API at /api/v1/grants/{object_type}/{object_id}.
-  principal: operator
+  # principal: operator
   authz:
     # The SQLite file the authorization graph lives in. Default config.d/
     # authz.db beside this file. It is created empty on the first run and
@@ -364,30 +378,27 @@ core:
   # printer is let in when it dials or waits for an operator to approve a
   # code. The printer answer is read when the server starts, so recording one
   # while it runs takes effect at the next start.
-  auth:
-    # The issuer identifier, this server's registration at it, and the address
-    # it sends the browser back to. All three empty is the default. The last
-    # two are required once the first is set.
-    issuer: ""
-    client_id: ""
-    redirect_uri: ""
-    # issuer: "http://127.0.0.1:58092"
-    # client_id: "prusa-connect"
-    # redirect_uri: "http://127.0.0.1:8080/api/v1/auth/callback"
-    #
-    # This server's own account store. Default false.
-    local: false
-    # An account file an earlier build wrote. The accounts are rows in the
-    # database, and this file is imported once when the database holds no
-    # account. Default config.d/accounts.json beside this file. Naming it
-    # while `local` is false is refused.
-    # accounts: config/config.d/accounts.json
-    #
-    # The code the first run asks for: 12 to 64 printable ASCII characters,
-    # at least 6 of them different. Empty is the default: the server then
-    # prints a new random code in its log at every start until the first run
-    # is done. Set it for an install a script does. Nothing turns it off.
-    # setup_code: ""
+  # auth:
+  #   # The issuer identifier, this server's registration at it, and the address
+  #   # it sends the browser back to. All three empty is the default. The last
+  #   # two are required once the first is set.
+  #   # issuer: "http://127.0.0.1:58092"
+  #   # client_id: "prusa-connect"
+  #   # redirect_uri: "http://127.0.0.1:8080/api/v1/auth/callback"
+  #   #
+  #   # This server's own account store. Default false.
+  #   # local: false
+  #   # An account file an earlier build wrote. The accounts are rows in the
+  #   # database, and this file is imported once when the database holds no
+  #   # account. Default config.d/accounts.json beside this file. Naming it
+  #   # while `local` is false is refused.
+  #   # accounts: config/config.d/accounts.json
+  #   #
+  #   # The code the first run asks for: 12 to 64 printable ASCII characters,
+  #   # at least 6 of them different. Empty is the default: the server then
+  #   # prints a new random code in its log at every start until the first run
+  #   # is done. Set it for an install a script does. Nothing turns it off.
+  #   setup_code: ""
   # How many bytes of one device's reported state this process keeps. Default
   # 262144. Raise it for a device that describes itself in more paths than a
   # printer does.
@@ -457,6 +468,8 @@ resources:
       required: false
       # Owned and validated by the type named above.
       config:
+        # A folder of its own. It cannot be a folder this server keeps its own files
+        # in, such as the one holding this file, or one above or inside it.
         root: ./storage
         # What an upload into this storage may be called. Omit the key for the
         # built-in list (.gcode .bgcode .gco .g .stl .3mf .obj .bbf .png .jpg .jpeg

@@ -124,6 +124,16 @@ func TestDecideCoversEveryBranchOfAfterTheJoinExchange(t *testing.T) {
 			wantReason: ErrHasChildren,
 		},
 		{
+			name: "a node that has nodes below it and joined nobody refuses every grant",
+			situation: Situation{
+				Grant:       grantOf("parent-key", "hq/brno"),
+				Endpoint:    "tls://hq:4222",
+				HasChildren: true,
+			},
+			wantAction: ActionRefuse,
+			wantReason: ErrHasChildren,
+		},
+		{
 			name: "a node that has nodes below it keeps the path the same identity grants",
 			situation: Situation{
 				Held:        heldBy(),

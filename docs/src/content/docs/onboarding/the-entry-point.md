@@ -67,7 +67,7 @@ for a usage error, `1` for a failure to run (`compose/compose.go:48`).
 | `--version` | nothing. It prints the version and stops | off |
 | `--json` | nothing. It makes `--version` write machine-readable output | off |
 
-`Options.applyTo` (`internal/app/options.go:103`) lays them over the loaded
+`Options.applyTo` (`internal/app/options.go:111`) lays them over the loaded
 configuration, and validation runs afterwards, so a flag can no more start a
 broken process than a file key can.
 
@@ -76,16 +76,16 @@ that is mounted. A file declaring more than one connector refuses it.
 
 ## The startup order
 
-`app.Run` (`internal/app/app.go:84`) is the outer frame: config, logger, then
-`serve`. `serve` (`internal/app/app.go:184`) opens the graph and the hub and
-starts the plane, then hands off to `serveOver` (`internal/app/app.go:269`),
+`app.Run` (`internal/app/app.go:95`) is the outer frame: config, logger, then
+`serve`. `serve` (`internal/app/app.go:186`) opens the graph and the hub and
+starts the plane, then hands off to `serveOver` (`internal/app/app.go:257`),
 which builds everything that reads the configured inventory. The order is not
 arbitrary; each step depends on the one above it.
 
 ```
-  app.Run                                    internal/app/app.go:84
+  app.Run                                    internal/app/app.go:95
     |
-    1. config.Load(opts.ConfigPath)          internal/app/app.go:85
+    1. config.Load(opts.ConfigPath)          internal/app/app.go:102
        opts.applyTo, core.Validate           internal/app/app.go:90, :92
     |     a rejected config binds no port, writes no file, starts no goroutine
     |
@@ -141,7 +141,7 @@ may see an instance. `openGraph` also runs `graph.Reconcile`, which writes the
 relation vocabulary into the schema; the tuple table's foreign key points at
 that, so no tuple is storable until it has run.
 
-`bootstrapGraph` (`internal/app/app.go:983`) writes the first grant into a
+`bootstrapGraph` (`internal/app/app.go:980`) writes the first grant into a
 graph that holds none: `core.principal` becomes admin of `org:local`. It is a
 write and not a rule about emptiness, so there is no later state in which it is
 consulted again. On a graph that already has tuples it checks whether the
@@ -155,7 +155,7 @@ to put back.
 [goroutine](../glossary.md#goroutine) `Host.Run` owns and waits for the verdict.
 A `Reload` against a [supervision plane](../glossary.md#supervision-plane) that
 is not running would block, so `startPlane` puts `host.Run` on a goroutine
-(`internal/app/plane.go:108`) before anything can reconcile against it. The
+(`internal/app/plane.go:112`) before anything can reconcile against it. The
 plane's context is detached from the caller's (`internal/app/plane.go:59`),
 because every supervised instance is started under it and it has to outlive the
 listeners.
@@ -223,19 +223,21 @@ metrics listener only when `core.observability.addr` is
 Two listeners because two clients cannot be satisfied at once. A printer
 verifies against one CA certificate loaded from a USB stick and speaks TLS 1.2
 with a single ECDSA cipher suite; a browser verifies against its own trust
-store and is held to TLS 1.3. Each side holds its own profile. `apiTLS`
-(`internal/app/apitls.go:19`) sets `MinVersion: tls.VersionTLS13`, and the
-dialect's `firmwareTLS` (`internal/connector/xbuddy/listener.go:188`) sets TLS
-1.2 with the one suite the firmware offers
-(`internal/connector/xbuddy/listener.go:27`). The dialect also warns when the
+store. Each side holds its own profile. `apiTLS`
+(`internal/app/apitls.go:25`) sets `MinVersion: tls.VersionTLS12`, because
+PrusaSlicer 2.9 speaks nothing newer. The
+dialect's `firmwareTLS` (`internal/connector/xbuddy/listener.go:195`) sets TLS
+1.2 with the two suites firmware offers
+(`internal/connector/xbuddy/listener.go:30`): one for older firmware, one for
+newer. The dialect also warns when the
 certificate carries an IP address with no matching DNS name, because
 [mbedTLS](../glossary.md#mbedtls) 2.x in the firmware compares the configured
 hostname against DNS entries only and would fail every IP-configured printer at
-once (`internal/connector/xbuddy/listener.go:350`).
+once (`internal/connector/xbuddy/listener.go:414`).
 
 The third listener is the Prometheus exposition, and it is there for a
 different reason. `MetricsHandler`
-(`internal/transport/http/httpapi/server.go:616`) serves `/metrics` and no other
+(`internal/transport/http/httpapi/server.go:628`) serves `/metrics` and no other
 path, to a caller holding no credential. A collector running beside this server
 holds no account on it, so it can carry no grant. The address a deployment
 publishes is the boundary instead, which is how etcd, CoreDNS and ingress-nginx
@@ -276,7 +278,7 @@ readiness watcher, and one waiting on the group context to call `drain`.
       every printer session is closed and every pump goroutine waited for, so
       a printer publishing its way out of service still reaches a subscriber
    |
-   3. plane.shutdown                         internal/app/app.go:184
+   3. plane.shutdown                         internal/app/app.go:186
                                              internal/app/plane.go:226
       the history feed is drained first, then the plane's context is cancelled
       and every instance stops with it. The supervisor bounds each Close with
@@ -299,7 +301,7 @@ readiness watcher, and one waiting on the group context to call `drain`.
 ```
 
 `serve` joins the serving error and the shutdown error
-(`internal/app/app.go:184`) deliberately: a shutdown that abandoned a wedged
+(`internal/app/app.go:186`) deliberately: a shutdown that abandoned a wedged
 resource is worth reporting even when everything above it went cleanly.
 
 ## Reading the startup log
@@ -318,7 +320,7 @@ worth checking against what was configured.
 | `resources reconciled` | `internal/app/app.go:334` | how many instances the merged document declares |
 | `identity provider ready` | `internal/app/auth.go:96` | issuer, client id, redirect uri, ID token algorithms |
 | `event hub ready` | `internal/app/app.go:496` | the site token and the hub epoch |
-| `the web app` | `internal/app/app.go:501` | whether the app is served, and its title, language, theme and skin |
+| `the web app` | `internal/app/app.go:501` | whether the app is served, and its title, language and theme |
 | `the documentation site` | `internal/app/app.go:505` | whether the site was built beside the binary |
 | `the optional parts` | `internal/app/app.go:510` | whether MQTT, the broker and the metrics are on |
 | `serving` | `internal/app/listen.go:86` | the API address and pasteable URLs for `/docs` and `/api/v1/health` |

@@ -36,6 +36,7 @@
               part: part.id,
               q: navigation.spot.q,
               tag: navigation.spot.tag,
+              tab: '',
             }}
             class={[props.class, 'grid content-start gap-y-2']}
           >
@@ -81,7 +82,9 @@
                 {:else}
                   <span>{t('parts.card.noFiles')}</span>
                 {/if}
-                <span class="ms-auto">{formatDateTime(part.changed)}</span>
+                <span class="whitespace-nowrap"
+                  >{formatDateTime(part.changed)}</span
+                >
               </span>
             </span>
           </FolderLink>

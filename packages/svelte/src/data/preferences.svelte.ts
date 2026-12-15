@@ -1,5 +1,5 @@
 // What this browser's reader chose, for the choices no server holds.
-import type { HomePreference } from '../domain/home-shape';
+import { HOME_PREFERENCES, type HomePreference } from '../domain/home-shape';
 
 import {
   browserStorage,
@@ -13,18 +13,14 @@ export type PreferenceStore = RememberedStorage;
 /** The `localStorage` keys these preferences live under. */
 export const HOME_STORAGE_KEY = 'preferences.home';
 
-/** Which printer `my-printer` means. */
+/** The printer a personal home opens. */
 export const PRINTER_STORAGE_KEY = 'preferences.printer';
 
 /** The metrics a reader turned on for the history chart. */
 export const CHART_METRICS_STORAGE_KEY = 'preferences.chartMetrics';
 
-const HOME_PREFERENCES: readonly HomePreference[] = [
-  'dashboard',
-  'auto',
-  'my-printer',
-  'all-printers',
-];
+// Browsers may still hold `my-printer`, which reads as `auto`.
+const LEGACY_HOME = 'my-printer';
 
 const isHome = (value: unknown): value is HomePreference =>
   typeof value === 'string' &&
@@ -46,7 +42,8 @@ export class Preferences {
     this.#store = store;
 
     const held = readRemembered(store, HOME_STORAGE_KEY);
-    if (isHome(held)) this.#home = held;
+    if (held === LEGACY_HOME) this.#home = 'auto';
+    else if (isHome(held)) this.#home = held;
 
     this.#printer = readRemembered(store, PRINTER_STORAGE_KEY) ?? undefined;
 
@@ -58,7 +55,7 @@ export class Preferences {
     }
   }
 
-  /** How much room a small fleet gets. */
+  /** Where the reader's home page is. */
   get home(): HomePreference {
     return this.#home;
   }

@@ -8,7 +8,9 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gorilla/websocket"
 
@@ -198,14 +200,49 @@ func (s *Session) read(ctx context.Context, current *link) {
 
 		message, classifyErr := classify(data)
 		if classifyErr != nil {
+			if s.listWithoutMetadata(ctx, current, data, classifyErr) {
+				continue
+			}
+
 			s.refuse(ctx, current, "the printer sent a frame this dialect cannot read",
 				slog.String("error", classifyErr.Error()))
+
+			if id, name, found := unreadableAnswer(data); found {
+				s.answerUnreadable(id, name, classifyErr)
+			}
 
 			continue
 		}
 
 		s.dispatch(ctx, current, message)
 	}
+}
+
+// listWithoutMetadata rebuilds an unreadable FILE_INFO without the file's
+// metadata and acts on it, and reports whether it did. Only the first rebuild
+// on a connection is logged at warn, because a folder of such files rebuilds
+// on every listing.
+func (s *Session) listWithoutMetadata(ctx context.Context, current *link, data []byte, cause error) bool {
+	rebuilt, ok := withoutMetadata(data)
+	if !ok {
+		return false
+	}
+
+	message, err := classify(rebuilt)
+	if err != nil {
+		return false
+	}
+
+	log := s.logDebug
+	if current.rebuilt.Add(1) == 1 {
+		log = s.logWarn
+	}
+
+	log(ctx, "the printer sent a file's metadata this dialect cannot read, so the file is listed without it",
+		slog.String("error", cause.Error()))
+	s.dispatch(ctx, current, message)
+
+	return true
 }
 
 // dispatch acts on one classified frame.
@@ -217,6 +254,10 @@ func (s *Session) dispatch(ctx context.Context, current *link, message inboundMe
 		s.dispatchTelemetry(message)
 	case inboundBlockRequest:
 		s.serveBlockRequest(ctx, current, message)
+	}
+
+	if s.stateHeard.Load() {
+		current.stateOnce.Do(func() { close(current.stateIn) })
 	}
 }
 
@@ -244,6 +285,18 @@ func (s *Session) dispatchEvent(ctx context.Context, current *link, message inbo
 	s.logEvent(ctx, message.event, carried, id)
 
 	s.observe(message)
+	// The job number on the envelope goes in before anything else the event
+	// writes. A print starts with an event that names the new number before
+	// any telemetry frame does: a STATE_CHANGED that says PRINTING, or a
+	// JOB_INFO that names the new file. Written after them, the tree would
+	// hold the new print under the number of the print before.
+	//
+	// The firmware puts the number on every event but ACCEPTED and REJECTED
+	// while the machine holds a print. A value that is not a whole number above
+	// zero names no print, and it costs only itself: the event is still read.
+	if id, whole := wholeNumber(message.fields["job_id"]); whole && id > 0 {
+		s.reportJobID(int64(id))
+	}
 	s.noteJob(message.event)
 	s.noteCancelableObjects(message)
 	// Every event carries the machine's state on the envelope, so an event is
@@ -271,6 +324,17 @@ func (s *Session) dispatchEvent(ctx context.Context, current *link, message inbo
 // the same sequence, and each value is passed through as the printer encoded
 // it: a driver that re-encodes a number changes it.
 func (s *Session) dispatchTelemetry(message inboundMessage) {
+	// The job number is remembered as well as reported. SEND_JOB_INFO names the
+	// print it is asking about and telemetry is where the number comes from, so
+	// a driver that only forwarded it would have nothing to ask with.
+	//
+	// It is noted before the frame's readings are reported, because a new number
+	// clears the readings of the print before, and a reading this same frame
+	// carries is the new print's.
+	if raw, present := message.fields["job_id"]; present {
+		s.noteReportedJobID(raw)
+	}
+
 	keys := make([]string, 0, len(message.fields))
 
 	for key := range message.fields {
@@ -298,13 +362,6 @@ func (s *Session) dispatchTelemetry(message inboundMessage) {
 	s.reportToolTelemetry(message.fields)
 	s.reportChamber(message.fields)
 
-	// The job number is remembered as well as reported. SEND_JOB_INFO names the
-	// print it is asking about and telemetry is where the number comes from, so
-	// a driver that only forwarded it would have nothing to ask with.
-	if raw, present := message.fields["job_id"]; present {
-		s.noteReportedJobID(raw)
-	}
-
 	// The machine's own state is the second thing that says the print moved,
 	// and the one that catches a print that ended or was paused at the machine
 	// rather than through a verb of ours. See jobrefresh.go.
@@ -328,11 +385,12 @@ func (s *Session) dispatchTelemetry(message inboundMessage) {
 // Connect API's JOB_INFO schema requires it there). `display` is the key some
 // firmware sends instead.
 type jobFrame struct {
-	State       string `json:"state"`
-	Path        string `json:"path"`
-	JobID       *int64 `json:"job_id"`
-	DisplayName string `json:"display_name"`
-	Display     string `json:"display"`
+	State       string          `json:"state"`
+	Path        string          `json:"path"`
+	JobID       *int64          `json:"job_id"`
+	DisplayName string          `json:"display_name"`
+	Display     string          `json:"display"`
+	Size        json.RawMessage `json:"size"`
 }
 
 // noteJob turns a JOB_INFO event into patches to the state tree.
@@ -392,11 +450,7 @@ func (s *Session) noteJob(reported printerEvent) {
 	}
 
 	if frame.JobID != nil {
-		s.noteJobID(*frame.JobID)
-		s.report(connectorapi.StatePatch{
-			Path:  telemetryPaths["job_id"],
-			Value: json.RawMessage(strconv.FormatInt(*frame.JobID, 10)),
-		})
+		s.reportJobID(*frame.JobID)
 	}
 
 	// A JOB_INFO answered after the print ended carries IDLE, because the
@@ -406,8 +460,66 @@ func (s *Session) noteJob(reported printerEvent) {
 		s.reportJobState(state)
 	}
 
-	s.reportText(jobPathPath, frame.Path)
+	s.reportText(jobPathPath, jobFile(frame.Path, frame.DisplayName))
 	s.reportText(jobDisplayPath, cmp.Or(frame.DisplayName, frame.Display))
+
+	if frame.Path != "" {
+		s.reportJobSize(frame.Size)
+	}
+}
+
+// reportJobSize reports the printed file's length beside its path. The
+// firmware sends the length only when it could read the file, and null then
+// stands in for it, so the last print's length never pairs with this path. A
+// length that is not a whole number above zero is no length.
+func (s *Session) reportJobSize(size json.RawMessage) {
+	value := json.RawMessage("null")
+	if n, err := strconv.ParseInt(string(size), 10, 64); err == nil && n > 0 {
+		value = json.RawMessage(strconv.FormatInt(n, 10))
+	}
+
+	s.report(connectorapi.StatePatch{Path: connectorapi.JobSizePath, Value: value})
+}
+
+// maxStartPathBytes is the longest path a print start takes. The START_PRINT
+// parser accepts more, but the firmware then copies the path into a buffer of
+// 104 bytes on a FAT build to start the print, and refuses a path that does
+// not fit. A build with internal flash storage has room for 256.
+const maxStartPathBytes = 103
+
+// jobFile names the printed file by the folder JOB_INFO reported and the long
+// name it showed, as every other path this driver hands out does. A FAT
+// machine reports the file by its short file name (for example
+// `/usb/SPACER~1.BGC`), and another file can take that short file name later,
+// such as after a USB stick swap. The firmware opens a path whose last part is
+// the long name. The reported path stays when the shown name is not one file
+// name, and when the long path would not fit a print start.
+func jobFile(printed string, shown string) string {
+	if printed == "" || !isFileName(shown) {
+		return printed
+	}
+
+	named := printed[:strings.LastIndexByte(printed, '/')+1] + shown
+	if len(named) > maxStartPathBytes {
+		return printed
+	}
+
+	return named
+}
+
+// isFileName reports whether a name is one file name in a folder.
+func isFileName(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsAny(name, `/\`) && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
+// reportJobID notes and reports a job number an event carried.
+func (s *Session) reportJobID(id int64) {
+	s.noteJobID(id)
+	s.report(connectorapi.StatePatch{
+		Path:  telemetryPaths["job_id"],
+		Value: json.RawMessage(strconv.FormatInt(id, 10)),
+	})
 }
 
 // reportText patches one path with a string the machine reported, and reports

@@ -183,7 +183,9 @@ request with no token is refused with `401 core.auth/TOKEN_INVALID`.
 Only a session mints a token. A mint that presents a token instead is refused
 with `403 core.auth/SESSION_REQUIRED`, so a leaked token cannot make a copy of
 itself that outlives its revocation. A token lives ninety days unless the mint
-names an `expires_at`, and that expiry is at most 365 days away.
+names an `expires_at`, and that expiry is at most 365 days away. An expiry up
+to five minutes past that is taken as 365 days, so a mint from a browser whose
+clock runs slightly ahead of the server's is not refused.
 
 Your own server mints the same way once it has accounts, which is
 `core.auth.local: true` from [Local accounts](./local-accounts.md).
@@ -202,7 +204,13 @@ core:
 ```
 
 `make demo` reads that file and keeps the origins it lists, so restart the
-demo after adding one. Without it, the console says this and the page shows
+demo after adding one. A server reads the file once, when it starts.
+
+An administrator can also add the origin in the web app, with no file and no
+restart. Open **Settings**, then **Server**, then **Network**, and add it
+under **Pages that may call this server**. The server answers it at once. That
+list is added to the file's list. It also shows each origin an extension
+brings while that extension is switched on. Without it, the console says this and the page shows
 `NetworkError: request failed after 3 attempts: Failed to fetch`:
 
 ```
@@ -210,7 +218,11 @@ Access to fetch at 'http://127.0.0.1:8080/api/v1/devices?limit=100' from origin 
 ```
 
 The match is exact. The same page served on port 4173 was refused the same
-way. With the line in place, the demo answers the browser's preflight:
+way. A write from an origin off the list is refused by the server as well,
+with 403 `CROSS_ORIGIN_REFUSED`, because a POST with no `Content-Type` reaches
+the server with no preflight. A reverse proxy in front of the server over plain
+HTTP that rewrites `Host` needs its own public origin on the list for the same
+reason. With the line in place, the demo answers the browser's preflight:
 
 ```console
 $ curl -s -i -X OPTIONS http://127.0.0.1:8080/api/v1/devices -H 'Origin: http://localhost:5173' \

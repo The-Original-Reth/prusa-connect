@@ -163,6 +163,39 @@ func TestACommandReachesThePrinterAndItsResultComesBack(t *testing.T) {
 			t.Errorf("the answer is not an INFO event: %s", result.Raw)
 		}
 
+		// LOAD_FILAMENT is M701 with the name in S"...", so the printer receives
+		// the filament the caller chose and the result reports nothing ignored.
+		loaded, err := session.Do(rig.ctx, connectorapi.Command{
+			Verb: xbuddy.VerbLoadFilament, Args: map[string]string{"filament": "PETG"},
+		})
+		if err != nil {
+			t.Fatalf("LOAD_FILAMENT: %v", err)
+		}
+
+		t.Logf("observed result for LOAD_FILAMENT: ok=%v ignored=%v", loaded.OK, loaded.Ignored)
+
+		if len(loaded.Ignored) != 0 {
+			t.Errorf("the printer receives the filament name and the result reports %v as ignored", loaded.Ignored)
+		}
+
+		if name, asked := rig.printer.FilamentToLoad(); !asked || name != "PETG" {
+			t.Errorf("the printer was asked to load %q (asked: %v), want PETG", name, asked)
+		}
+
+		// The firmware keeps seven bytes of a name. The host refuses an
+		// eight-byte name before the driver sees it, so the printer is never
+		// sent a name it would read as no name.
+		_, err = session.Do(rig.ctx, connectorapi.Command{
+			Verb: xbuddy.VerbLoadFilament, Args: map[string]string{"filament": "ABCDEFGH"},
+		})
+		if !fault.HasCode(err, connectorapi.ArgumentOutOfRange.Code()) {
+			t.Errorf("an eight-byte filament name reported %v, want %s", err, connectorapi.ArgumentOutOfRange.Code())
+		}
+
+		if name, _ := rig.printer.FilamentToLoad(); name != "PETG" {
+			t.Errorf("the refused name reached the printer, which was asked to load %q", name)
+		}
+
 		// A gcode verb: HOME never travels as JSON, so this is the half a
 		// driver generated from profiles.json alone would get wrong.
 		homed, err := session.Do(rig.ctx, connectorapi.Command{
@@ -198,37 +231,18 @@ func TestACommandReachesThePrinterAndItsResultComesBack(t *testing.T) {
 
 		t.Logf("observed: the simulated printer is %q", rig.printer.State())
 
-		// LOAD_FILAMENT is M701 with the name in S"...", so the printer receives
-		// the filament the caller chose and the result reports nothing ignored.
-		loaded, err := session.Do(rig.ctx, connectorapi.Command{
-			Verb: xbuddy.VerbLoadFilament, Args: map[string]string{"filament": "PETG"},
-		})
-		if err != nil {
-			t.Fatalf("LOAD_FILAMENT: %v", err)
-		}
-
-		t.Logf("observed result for LOAD_FILAMENT: ok=%v ignored=%v", loaded.OK, loaded.Ignored)
-
-		if len(loaded.Ignored) != 0 {
-			t.Errorf("the printer receives the filament name and the result reports %v as ignored", loaded.Ignored)
-		}
-
-		if name, asked := rig.printer.FilamentToLoad(); !asked || name != "PETG" {
-			t.Errorf("the printer was asked to load %q (asked: %v), want PETG", name, asked)
-		}
-
-		// The firmware keeps seven bytes of a name. The host refuses an
-		// eight-byte name before the driver sees it, so the printer is never
-		// sent a name it would read as no name.
+		// Prusa Connect sends a load only to a printer that is not busy, and the
+		// firmware would run one queued behind the print as soon as it ends.
 		_, err = session.Do(rig.ctx, connectorapi.Command{
-			Verb: xbuddy.VerbLoadFilament, Args: map[string]string{"filament": "ABCDEFGH"},
+			Verb: xbuddy.VerbLoadFilament, Args: map[string]string{"filament": "ASA"},
 		})
-		if !fault.HasCode(err, connectorapi.ArgumentOutOfRange.Code()) {
-			t.Errorf("an eight-byte filament name reported %v, want %s", err, connectorapi.ArgumentOutOfRange.Code())
+		if !fault.HasCode(err, fault.PrinterVerbNotAllowedInState.Code()) {
+			t.Errorf("LOAD_FILAMENT while PRINTING reported %v, want %s",
+				err, fault.PrinterVerbNotAllowedInState.Code())
 		}
 
 		if name, _ := rig.printer.FilamentToLoad(); name != "PETG" {
-			t.Errorf("the refused name reached the printer, which was asked to load %q", name)
+			t.Errorf("a load refused while printing reached the printer, which was asked to load %q", name)
 		}
 	})
 }
@@ -501,6 +515,13 @@ type rigOptions struct {
 	grace    time.Duration
 	deadline time.Duration
 	printer  func(*simulator.Config)
+	buffered bool
+	// start is the start deadline, and zero leaves the driver's own.
+	start time.Duration
+	// live is the connection's liveness, and zero leaves the shipping one.
+	live xbuddy.Liveness
+	// log takes the driver's log lines, and nil discards them.
+	log *slog.Logger
 }
 
 type rigOption func(*rigOptions)
@@ -510,11 +531,36 @@ func withGrace(grace time.Duration) rigOption {
 	return func(o *rigOptions) { o.grace = grace }
 }
 
-// withCommandDeadline bounds how long one command waits for the printer. Zero
-// leaves the driver's own default, which is longer than any case here waits.
-func withCommandDeadline(deadline time.Duration) rigOption {
+// withCommandDeadline bounds how long one command waits for the printer to
+// commandDeadline. Without it the driver's own default applies, which is longer
+// than any case here waits.
+func withCommandDeadline(o *rigOptions) { o.deadline = commandDeadline }
+
+// withStartPrintDeadline sets how long a print start waits for its answer.
+func withStartPrintDeadline(deadline time.Duration) rigOption {
+	return func(o *rigOptions) { o.start = deadline }
+}
+
+// withCommandDeadlineOf sets the command deadline to a value a case chooses.
+func withCommandDeadlineOf(deadline time.Duration) rigOption {
 	return func(o *rigOptions) { o.deadline = deadline }
 }
+
+// withLog hands the driver's log lines to log.
+func withLog(log *slog.Logger) rigOption {
+	return func(o *rigOptions) { o.log = log }
+}
+
+// withLiveness sets how long a connection may be silent and how it is pinged.
+func withLiveness(live xbuddy.Liveness) rigOption {
+	return func(o *rigOptions) { o.live = live }
+}
+
+// withReceiveBuffer gives the printer's end of the connection a receive buffer,
+// as the TCP stack of a real printer has. A frame the host writes is taken at
+// once even while the printer reads nothing, so a ping to a printer whose loop
+// is blocked does not fail the way it would on an unbuffered pipe.
+func withReceiveBuffer(o *rigOptions) { o.buffered = true }
 
 // withPrinter varies the simulated printer.
 func withPrinter(tweak func(*simulator.Config)) rigOption {
@@ -555,7 +601,20 @@ func start(t *testing.T, model string, mode admissionMode, opts ...rigOption) *r
 		settings = append(settings, xbuddy.WithCommandDeadline(options.deadline))
 	}
 
-	driver := xbuddy.NewDriver(xbuddy.ModeToken, 8, options.grace, "", quiet, settings...)
+	if options.start > 0 {
+		settings = append(settings, xbuddy.WithStartPrintDeadline(options.start))
+	}
+
+	if options.live != (xbuddy.Liveness{}) {
+		settings = append(settings, xbuddy.WithLiveness(options.live))
+	}
+
+	driverLog := quiet
+	if options.log != nil {
+		driverLog = options.log
+	}
+
+	driver := xbuddy.NewDriver(xbuddy.ModeToken, 8, options.grace, "", driverLog, settings...)
 	host.baseline = driver.Baseline()
 
 	handler, err := driver.Handler(host)
@@ -564,6 +623,7 @@ func start(t *testing.T, model string, mode admissionMode, opts ...rigOption) *r
 	}
 
 	listener := newPipeListener()
+	listener.buffered = options.buffered
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 
 	go func() { _ = server.Serve(listener) }()
@@ -781,6 +841,8 @@ type pipeListener struct {
 	conns chan net.Conn
 	done  chan struct{}
 	once  sync.Once
+	// buffered gives the dialling side a receive buffer. See withReceiveBuffer.
+	buffered bool
 }
 
 func newPipeListener() *pipeListener {
@@ -809,6 +871,10 @@ func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) 
 
 	select {
 	case l.conns <- server:
+		if l.buffered {
+			return newReceiveBuffer(client), nil
+		}
+
 		return client, nil
 	case <-l.done:
 		return nil, io.EOF
@@ -957,4 +1023,62 @@ func TestThePrintIsRefreshedWhenTheMachineVolunteersNothing(t *testing.T) {
 			t.Errorf("the print that stopped is recorded against %s, want %s", got, want)
 		}
 	})
+}
+
+// receiveBuffer is one end of a pipe that takes every byte written to it at
+// once and holds it until its owner reads. A goroutine drains the pipe into a
+// channel, which testing/synctest counts as durably blocked, so the buffer
+// runs in virtual time as the pipe does.
+type receiveBuffer struct {
+	net.Conn
+
+	in   chan []byte
+	rest []byte
+}
+
+// receiveBufferDepth is how many reads the buffer holds. A real receive window
+// is a few kilobytes, and the cases here put a handful of pings in it.
+const receiveBufferDepth = 1024
+
+func newReceiveBuffer(conn net.Conn) *receiveBuffer {
+	buffered := &receiveBuffer{Conn: conn, in: make(chan []byte, receiveBufferDepth)}
+
+	go buffered.drain()
+
+	return buffered
+}
+
+func (b *receiveBuffer) drain() {
+	defer close(b.in)
+
+	chunk := make([]byte, 4096)
+
+	for {
+		read, err := b.Conn.Read(chunk)
+		if read > 0 {
+			b.in <- append([]byte(nil), chunk[:read]...)
+		}
+
+		if err != nil {
+			return
+		}
+	}
+}
+
+// Read takes what the buffer holds. Only one goroutine reads a websocket, so
+// rest needs no lock.
+func (b *receiveBuffer) Read(into []byte) (int, error) {
+	if len(b.rest) == 0 {
+		next, open := <-b.in
+		if !open {
+			return 0, io.EOF
+		}
+
+		b.rest = next
+	}
+
+	read := copy(into, b.rest)
+	b.rest = b.rest[read:]
+
+	return read, nil
 }

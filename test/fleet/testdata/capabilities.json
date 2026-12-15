@@ -2,207 +2,207 @@
   "comment": "The capability set each cell of the full matrix resolves to. Regenerate with `go test ./test/fleet -run TestTheCapabilityGoldensAreCurrent -update`. A diff here is a change to what a supported printer is believed to support and needs a reason in the pull request.",
   "cells": {
     "CoreOne@6.4.0-0": {
-      "digest": "ac554b5306a7bc4a642b3ffa82afa8d15bb3c02262704c99fc5f5f51dae87b4c",
-      "capabilities": 88,
-      "verbs": 48,
+      "digest": "16a7a3775783f56ef55bfd8d1e90cec13ac73716762ac126fda62a8e806f0de1",
+      "capabilities": 93,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOne@6.5.7": {
-      "digest": "ac554b5306a7bc4a642b3ffa82afa8d15bb3c02262704c99fc5f5f51dae87b4c",
-      "capabilities": 88,
-      "verbs": 48,
+      "digest": "16a7a3775783f56ef55bfd8d1e90cec13ac73716762ac126fda62a8e806f0de1",
+      "capabilities": 93,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOne@6.8.1": {
-      "digest": "ac554b5306a7bc4a642b3ffa82afa8d15bb3c02262704c99fc5f5f51dae87b4c",
-      "capabilities": 88,
-      "verbs": 48,
+      "digest": "16a7a3775783f56ef55bfd8d1e90cec13ac73716762ac126fda62a8e806f0de1",
+      "capabilities": 93,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL@6.4.0-0": {
-      "digest": "e746a0fa8fd296386360efa6cbb505d1992c07f585cef3a97a49a067d60c25fe",
-      "capabilities": 88,
-      "verbs": 48,
+      "digest": "c724e877529b163eac23df40edf0a06781b250bb204dea6c9bd388bcdf880762",
+      "capabilities": 93,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL@6.5.7": {
-      "digest": "e746a0fa8fd296386360efa6cbb505d1992c07f585cef3a97a49a067d60c25fe",
-      "capabilities": 88,
-      "verbs": 48,
+      "digest": "c724e877529b163eac23df40edf0a06781b250bb204dea6c9bd388bcdf880762",
+      "capabilities": 93,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL@6.8.1": {
-      "digest": "e746a0fa8fd296386360efa6cbb505d1992c07f585cef3a97a49a067d60c25fe",
-      "capabilities": 88,
-      "verbs": 48,
+      "digest": "c724e877529b163eac23df40edf0a06781b250bb204dea6c9bd388bcdf880762",
+      "capabilities": 93,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL_INDX@6.4.0-0": {
-      "digest": "86d67355c1351bad0246fb1b009e879c952c791add4180bf3330272649d915a5",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "27b1ed2b24b2adf68ad851bc2ca7c506c309358a0d37a7ed551dc2ae21622bf1",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL_INDX@6.5.7": {
-      "digest": "86d67355c1351bad0246fb1b009e879c952c791add4180bf3330272649d915a5",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "27b1ed2b24b2adf68ad851bc2ca7c506c309358a0d37a7ed551dc2ae21622bf1",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL_INDX@6.6.0": {
-      "digest": "86d67355c1351bad0246fb1b009e879c952c791add4180bf3330272649d915a5",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "27b1ed2b24b2adf68ad851bc2ca7c506c309358a0d37a7ed551dc2ae21622bf1",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL_INDX@6.6.3": {
-      "digest": "86d67355c1351bad0246fb1b009e879c952c791add4180bf3330272649d915a5",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "27b1ed2b24b2adf68ad851bc2ca7c506c309358a0d37a7ed551dc2ae21622bf1",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOneL_INDX@6.9.0": {
-      "digest": "86d67355c1351bad0246fb1b009e879c952c791add4180bf3330272649d915a5",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "27b1ed2b24b2adf68ad851bc2ca7c506c309358a0d37a7ed551dc2ae21622bf1",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOne_INDX@6.4.0-0": {
-      "digest": "a0ea4bb0d9c829c617a95da52aa3bfca8f60d86673cdfb85ce5704133f975239",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "062ec6673e504cffb8672f0c01478ea11e1039e5e2c97e31d1f432529b2478de",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOne_INDX@6.5.7": {
-      "digest": "a0ea4bb0d9c829c617a95da52aa3bfca8f60d86673cdfb85ce5704133f975239",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "062ec6673e504cffb8672f0c01478ea11e1039e5e2c97e31d1f432529b2478de",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOne_INDX@6.6.0": {
-      "digest": "a0ea4bb0d9c829c617a95da52aa3bfca8f60d86673cdfb85ce5704133f975239",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "062ec6673e504cffb8672f0c01478ea11e1039e5e2c97e31d1f432529b2478de",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOne_INDX@6.6.3": {
-      "digest": "a0ea4bb0d9c829c617a95da52aa3bfca8f60d86673cdfb85ce5704133f975239",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "062ec6673e504cffb8672f0c01478ea11e1039e5e2c97e31d1f432529b2478de",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "CoreOne_INDX@6.9.0": {
-      "digest": "a0ea4bb0d9c829c617a95da52aa3bfca8f60d86673cdfb85ce5704133f975239",
-      "capabilities": 89,
-      "verbs": 48,
+      "digest": "062ec6673e504cffb8672f0c01478ea11e1039e5e2c97e31d1f432529b2478de",
+      "capabilities": 96,
+      "verbs": 49,
       "profile_matched": true
     },
     "IX@6.4.0-0": {
-      "digest": "1fba7c18fa2fca16813d12ce953361f4d68e655982031a32e081f8fd9b7e4bb5",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "350dab28b8ae25d33dda70922e6bb9ab830b3289e35537228af5fcad8de1ff7a",
+      "capabilities": 84,
+      "verbs": 45,
       "profile_matched": true
     },
     "MINI@6.4.0-0": {
-      "digest": "a7b1c5af97a87147c37bba3f24fab14cd6fc641c62ba137ced51811e81804410",
-      "capabilities": 76,
-      "verbs": 42,
+      "digest": "66c9bc4e799c93abd9e2cd0faaaacb98b0f349ff403e2788b09f7980f07e01fd",
+      "capabilities": 80,
+      "verbs": 43,
       "profile_matched": true
     },
     "MINI@6.4.2": {
-      "digest": "a7b1c5af97a87147c37bba3f24fab14cd6fc641c62ba137ced51811e81804410",
-      "capabilities": 76,
-      "verbs": 42,
+      "digest": "66c9bc4e799c93abd9e2cd0faaaacb98b0f349ff403e2788b09f7980f07e01fd",
+      "capabilities": 80,
+      "verbs": 43,
       "profile_matched": true
     },
     "MK3.5@6.4.0-0": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK3.5@6.5.7": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK3.5S@6.4.0-0": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK3.5S@6.5.7": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK3.9@6.4.0-0": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK3.9@6.5.7": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK3.9S@6.4.0-0": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK3.9S@6.5.7": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK4@6.4.0-0": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK4@6.5.0-RC": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK4@6.5.7": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK4S@6.4.0-0": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "MK4S@6.5.7": {
-      "digest": "e8290c342ad6d029d3a5223218674541896a3dd39e56adcb486f48e008374dee",
-      "capabilities": 80,
-      "verbs": 44,
+      "digest": "3ae21dd6243c8b1be72f67786f7cbb5a5e75a8cb000db3d8d3d0e734aabdc059",
+      "capabilities": 85,
+      "verbs": 45,
       "profile_matched": true
     },
     "XL@6.4.0-0": {
-      "digest": "c99746fa3f52bedd136dcd1145f92874c29e526e13f75de80996a6f6049ac655",
-      "capabilities": 91,
-      "verbs": 49,
+      "digest": "01c5b89abb263c10cb66bfe532e36385102a6cd1b8ade947d915ba3764d04dbc",
+      "capabilities": 98,
+      "verbs": 50,
       "profile_matched": true
     },
     "XL@6.4.2": {
-      "digest": "c99746fa3f52bedd136dcd1145f92874c29e526e13f75de80996a6f6049ac655",
-      "capabilities": 91,
-      "verbs": 49,
+      "digest": "01c5b89abb263c10cb66bfe532e36385102a6cd1b8ade947d915ba3764d04dbc",
+      "capabilities": 98,
+      "verbs": 50,
       "profile_matched": true
     }
   }

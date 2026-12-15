@@ -14,7 +14,7 @@
     name: `Printer ${String(index + 1).padStart(2, '0')}`,
   }));
 
-  const stateOf = (shape: 'hero' | 'fleet') =>
+  const stateOf = () =>
     new ListingState({
       id: 'story',
       fields: [{ id: 'name', label: 'Name', required: true }],
@@ -23,7 +23,6 @@
       rows: () => ROWS,
       store: { read: () => null, write: () => undefined },
       compare: (a, b) => b.id - a.id,
-      shape: () => shape,
     });
 </script>
 
@@ -57,9 +56,5 @@
 {/snippet}
 
 <Story name="Paged Fleet" asChild>
-  {@render listing(stateOf('fleet'))}
-</Story>
-
-<Story name="Hero Has No Pager" asChild>
-  {@render listing(stateOf('hero'))}
+  {@render listing(stateOf())}
 </Story>

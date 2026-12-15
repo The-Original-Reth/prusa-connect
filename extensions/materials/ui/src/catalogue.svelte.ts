@@ -29,6 +29,8 @@ export class Catalogue {
   /** The calls in flight; a read and a download may overlap. */
   #running = $state(0);
   #fault = $state.raw<unknown>(undefined);
+  /** The share of an upload sent, from 0 to 1, while its body goes up. */
+  #sent = $state<number | undefined>(undefined);
   #flight: Promise<void> | undefined;
   /** Bumped by every call that may set the status, so the newest answer wins. */
   #seq = 0;
@@ -55,6 +57,11 @@ export class Catalogue {
     return this.#running > 0;
   }
 
+  /** The share of an upload sent, from 0 to 1, and undefined when none goes up. */
+  get sent(): number | undefined {
+    return this.#sent;
+  }
+
   /** What the last call threw, and undefined when none did. */
   get fault(): unknown {
     return this.#fault;
@@ -69,11 +76,13 @@ export class Catalogue {
     this.#flightSeq = mine;
     const flight = this.#run(async () => {
       const status = await this.#service.catalogue();
-      // A download that went out after this read has the newer answer.
+      // A download or an upload that answered meanwhile has the newer status.
       if (mine === this.#seq) this.#status = status;
-    }).finally(() => {
-      if (this.#flight === flight) this.#flight = undefined;
-    });
+    })
+      .then(() => undefined)
+      .finally(() => {
+        if (this.#flight === flight) this.#flight = undefined;
+      });
     this.#flight = flight;
 
     return flight;
@@ -85,20 +94,51 @@ export class Catalogue {
    * polls it to the end.
    */
   async download(): Promise<boolean> {
-    const mine = (this.#seq += 1);
+    return await this.#start(() => this.#service.download(), true);
+  }
 
+  /**
+   * Sends the ZIP and reports whether its import now runs. An import somebody
+   * else started is not this file, so that refusal stays a fault.
+   */
+  async upload(file: Blob): Promise<boolean> {
+    try {
+      return await this.#start(
+        () =>
+          this.#service.upload(file, (sent, total) => {
+            this.#sent = total > 0 ? sent / total : undefined;
+          }),
+        false,
+      );
+    } finally {
+      this.#sent = undefined;
+    }
+  }
+
+  /**
+   * Makes the call that starts an import. With `follow`, a refusal because
+   * one already runs reads that one instead, so the caller polls it.
+   */
+  async #start(call: () => Promise<Status>, follow: boolean): Promise<boolean> {
     return await this.#run(async () => {
       let status: Status;
       try {
-        status = await this.#service.download();
+        status = await call();
       } catch (thrown) {
-        if (describeFault(thrown).code !== 'materials/IMPORT_RUNNING') {
+        if (
+          !follow ||
+          describeFault(thrown).code !== 'materials/IMPORT_RUNNING'
+        ) {
           throw thrown;
         }
         status = await this.#service.catalogue();
       }
-      if (mine === this.#seq) this.#status = status;
-    }).then(() => this.#fault === undefined);
+      // The answer that started an import is newer than any read that
+      // answered before it, however long an upload took, and a read still
+      // in flight is now the older one.
+      this.#seq += 1;
+      this.#status = status;
+    });
   }
 
   /**
@@ -127,14 +167,17 @@ export class Catalogue {
     })();
   }
 
-  async #run(call: () => Promise<void>): Promise<void> {
+  /** Runs one call and reports whether it succeeded; its fault is kept. */
+  async #run(call: () => Promise<void>): Promise<boolean> {
     this.#running += 1;
     this.#fault = undefined;
 
     try {
       await call();
+      return true;
     } catch (thrown) {
       this.#fault = thrown;
+      return false;
     } finally {
       this.#running -= 1;
     }

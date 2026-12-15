@@ -119,6 +119,7 @@ func DefaultStatus() map[string]map[string]any {
 		"print_stats": {
 			"state": "standby", "filename": "", "print_duration": coldest, "total_duration": coldest,
 		},
+		"webhooks":       {"state": "ready", "state_message": "Printer is ready"},
 		"display_status": {"progress": coldest, "message": nil},
 		"extruder":       {"temperature": roomNozzle, "target": coldest, "power": coldest},
 		"heater_bed":     {"temperature": roomBed, "target": coldest, "power": coldest},
@@ -259,6 +260,17 @@ func (h *Host) Scripts() []string {
 	defer h.mu.Unlock()
 
 	return slices.Clone(h.scripts)
+}
+
+// Notify sends a Moonraker notification to every connected client.
+func (h *Host) Notify(method string) {
+	h.mu.Lock()
+	open := slices.Clone(h.conns)
+	h.mu.Unlock()
+
+	for _, held := range open {
+		_ = held.write(map[string]any{"jsonrpc": jsonrpcVersion, "method": method, "params": nil})
+	}
 }
 
 // Push sends one status update to every open connection and folds it into what

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/prusa3d/prusa-connect/internal/authz"
 	"github.com/prusa3d/prusa-connect/internal/transport/http/httpfault"
+	"github.com/prusa3d/prusa-connect/sdk/extension"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
 )
 
@@ -63,12 +65,14 @@ func withCaller(ctx context.Context, caller Caller) context.Context {
 
 // principalKey is the context key the resolved principal is carried under.
 // requestKey carries the raw request and writerKey its response writer.
+// uploadWindowKey carries Config.UploadIdleWindow.
 // headKey is the mark headMiddleware leaves on a request it rewrote.
 type (
-	principalKey struct{}
-	requestKey   struct{}
-	writerKey    struct{}
-	headKey      struct{}
+	principalKey    struct{}
+	requestKey      struct{}
+	writerKey       struct{}
+	uploadWindowKey struct{}
+	headKey         struct{}
 )
 
 // principalFrom returns the principal the middleware resolved, empty when the
@@ -109,15 +113,28 @@ func writerFrom(ctx context.Context) http.ResponseWriter {
 	return writer
 }
 
+// uploadWindowFrom returns how long an upload's body may go without a byte, the
+// default when the operation did not pass through requestMiddleware.
+func uploadWindowFrom(ctx context.Context) time.Duration {
+	if window, ok := ctx.Value(uploadWindowKey{}).(time.Duration); ok && window > 0 {
+		return window
+	}
+
+	return transferIdleWindow
+}
+
 // requestMiddleware carries the raw request and its response writer into a
 // handler's context. Two things need them. Logout revokes the credential the
 // caller presented, and only the Sessions implementation knows which header or
 // cookie carries it. A file transfer moves the connection's deadlines as it
-// makes progress.
-func requestMiddleware(ctx huma.Context, next func(huma.Context)) {
-	request, writer := humachi.Unwrap(ctx)
+// makes progress, and uploadWindow is the window an upload moves them by.
+func requestMiddleware(uploadWindow time.Duration) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		request, writer := humachi.Unwrap(ctx)
 
-	next(huma.WithValue(huma.WithValue(ctx, requestKey{}, request), writerKey{}, writer))
+		ctx = huma.WithValue(huma.WithValue(ctx, requestKey{}, request), writerKey{}, writer)
+		next(huma.WithValue(ctx, uploadWindowKey{}, uploadWindow))
+	}
 }
 
 // headMiddleware answers HEAD from the GET handler. RFC 9110 §9.3.2 requires
@@ -253,12 +270,36 @@ func recoverMiddleware() func(http.Handler) http.Handler {
 // It is the only enforcer of the bound. Huma's per-operation limiter is
 // switched off at registration, because it defaults to 1 MiB whatever the
 // configured limit is and reports the breach with no limit in it.
-func bodyLimitMiddleware(documents, uploads int64) func(http.Handler) http.Handler {
+//
+// A request on a staged module route is held to the limit the operator
+// approved for that route, and every other module request to the document
+// bound. The module host holds a staged body to the same limit
+// (ADR-20261120-xys rule 6).
+//
+// A file or module request whose Content-Length is over its limit is refused
+// here, before a byte of the body is read. Otherwise the client sends the
+// whole limit first, and the connection is closed under it.
+func bodyLimitMiddleware(documents, uploads, upgrades int64, modules ModulePlane) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			limit := documents
-			if carriesAFile(r) {
-				limit = uploads
+			limit, declared, refusal := documents, false, httpfault.BodyTooLarge
+
+			if carriesAnUpgrade(r) {
+				limit, declared = upgrades, true
+			} else if carriesAFile(r) {
+				limit, declared, refusal = uploads, true, httpfault.UploadTooLarge
+			} else if surface, inner, toModule := moduleTarget(r, modules); toModule {
+				declared = true
+
+				if staged, isStaged := stagedLimit(surface, r.Method, inner); isStaged {
+					limit = staged
+				}
+			}
+
+			if declared && r.ContentLength > limit {
+				writeProblem(w, r, refusal(limit))
+
+				return
 			}
 
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -266,6 +307,97 @@ func bodyLimitMiddleware(documents, uploads int64) func(http.Handler) http.Handl
 			next.ServeHTTP(w, r.WithContext(withBodyLimit(r.Context(), limit)))
 		})
 	}
+}
+
+// moduleTarget is the module surface a request reaches and its path under
+// the module's mount: under the modules group, or under a root prefix a
+// module claims. Like carriesAFile it runs before chi has matched a route, so
+// the path is matched by hand. A request with no body takes no bound, so the
+// plane is not asked for one.
+func moduleTarget(r *http.Request, modules ModulePlane) (ModuleSurface, string, bool) {
+	if modules == nil || r.ContentLength == 0 {
+		return ModuleSurface{}, "", false
+	}
+
+	if rest, under := strings.CutPrefix(r.URL.Path, modulesPathPrefix+"/"); under {
+		// The plane is asked only for a namespace a module could have been
+		// given, as the mount asks it (moduleHandler).
+		namespace, _, _ := strings.Cut(rest, "/")
+		if extension.Namespace(namespace).Validate() != nil {
+			return ModuleSurface{}, "", false
+		}
+
+		surface, claimed := modules.Module(namespace)
+		if !claimed || surface.Mount != "" {
+			return ModuleSurface{}, "", false
+		}
+
+		inner := innerPath(r.URL.Path, ModuleMount(namespace))
+		if servedByCore(inner) {
+			return ModuleSurface{}, "", false
+		}
+
+		return surface, inner, true
+	}
+
+	if rootReserved(r.URL.Path) {
+		return ModuleSurface{}, "", false
+	}
+
+	surface, claimed := modules.Root(r.URL.Path)
+	if !claimed || surface.Mount == "" {
+		return ModuleSurface{}, "", false
+	}
+
+	return surface, innerPath(r.URL.Path, surface.Mount), true
+}
+
+// coreUnderMount is the first segment of every path under a module's
+// namespace that the core serves itself: the module's state, its OpenAPI
+// document and its UI files. chi routes them before the module's mount, so a
+// module's staged route never reaches them and must not widen their body
+// bound. TestNoStagedRouteWidensACoreOperation walks the router against it.
+var coreUnderMount = func() []string {
+	under := ModuleMount("{" + namespaceParam + "}")
+	own := []string{}
+
+	for _, path := range []string{moduleStatePath, moduleStateKeyPath, moduleOpenAPIPath, moduleUIFamilyPath} {
+		own = append(own, rootOf(strings.TrimPrefix(path, under)))
+	}
+
+	return own
+}()
+
+// servedByCore reports whether a path under a module's namespace is one the
+// core serves.
+func servedByCore(inner string) bool {
+	return slices.Contains(coreUnderMount, rootOf(inner))
+}
+
+// innerPath is the path with the mount taken off, as a module's route names
+// it.
+func innerPath(path, mount string) string {
+	rest := strings.TrimPrefix(path, mount)
+	if rest == "" {
+		return "/"
+	}
+
+	return rest
+}
+
+// mebibyte is one MiB in bytes, the unit a staged route's limit is written in.
+const mebibyte = 1 << 20
+
+// stagedLimit is the limit in bytes of the staged route a request is on, and
+// false for a request on any other route.
+func stagedLimit(surface ModuleSurface, method, inner string) (int64, bool) {
+	for _, route := range surface.Staged {
+		if route.Matches(method, inner) {
+			return int64(route.MaxMiB) * mebibyte, true
+		}
+	}
+
+	return 0, false
 }
 
 // carriesAFile reports whether this request's body is a file and not a
@@ -280,7 +412,11 @@ func bodyLimitMiddleware(documents, uploads int64) func(http.Handler) http.Handl
 // checks this against the registered routes, so a new upload route missing
 // here fails that test.
 func carriesAFile(r *http.Request) bool {
-	if r.Method == http.MethodPost && (r.URL.Path == upgradeStaged || r.URL.Path == upgradeBundle) {
+	if carriesAnUpgrade(r) {
+		return true
+	}
+
+	if carriesADeviceFile(r) {
 		return true
 	}
 
@@ -302,6 +438,30 @@ func carriesAFile(r *http.Request) bool {
 	default:
 		return false
 	}
+}
+
+// carriesADeviceFile reports whether the request is an upload straight to a
+// printer, PUT /api/v1/devices/{device_id}/files/content. It is the one route
+// under the devices prefix that carries a file.
+func carriesADeviceFile(r *http.Request) bool {
+	if r.Method != http.MethodPut {
+		return false
+	}
+
+	rest, under := strings.CutPrefix(r.URL.Path, devicesPath+"/")
+	if !under {
+		return false
+	}
+
+	device, tail, found := strings.Cut(rest, "/")
+
+	return found && device != "" && tail == "files/content"
+}
+
+// carriesAnUpgrade reports whether this request's body is an upgrade bundle,
+// which takes its own bound and not the storage one.
+func carriesAnUpgrade(r *http.Request) bool {
+	return r.Method == http.MethodPost && (r.URL.Path == upgradeStaged || r.URL.Path == upgradeBundle)
 }
 
 // principalMiddleware runs for every registered operation. It is a Huma

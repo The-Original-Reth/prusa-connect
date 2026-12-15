@@ -38,7 +38,11 @@
   import { OWN_MODULE } from '../own-module';
   import LocationField from '../location-field.svelte';
   import FaultNote from '../materials-page/fault-note.svelte';
-  import { typedWeight } from '../materials-page/weights';
+  import {
+    MAX_WEIGHT_G,
+    typedWeight,
+    unweighed,
+  } from '../materials-page/weights';
 
   let {
     spool,
@@ -58,8 +62,9 @@
   const t = heldHost().t;
   const uid = $props.id();
 
-  /** A spool on a tool keeps its weight and its archive: the printer counts it. */
+  /** A spool on a tool keeps its archive; the printer counts its weight down. */
   const onTool = $derived(spool?.tool != null);
+  const unknown = $derived(unweighed(spool));
 
   let remaining = $state('');
   let locationId = $state<number | undefined>(undefined);
@@ -99,7 +104,9 @@
   });
 
   const weight = $derived(typedWeight(remaining) ?? NaN);
-  const valid = $derived(Number.isFinite(weight) && weight >= 0);
+  const valid = $derived(
+    Number.isFinite(weight) && weight >= 0 && weight <= MAX_WEIGHT_G,
+  );
 
   const submit = (event: SubmitEvent): void => {
     event.preventDefault();
@@ -134,14 +141,13 @@
     if (!next) onclose();
   }}
 >
-  <!-- The panel is portalled, so it carries the module's name for its
-       utilities; the cap is the one GuidedDialog uses. -->
-  <!-- eslint-disable no-restricted-syntax -->
+  <!-- Portalled, so the panel carries the module's name for the utilities
+       inside it. A scoped rule never matches the scope's root, so the
+       panel's own cap is the host's. -->
   <DialogContent
     data-module={OWN_MODULE}
-    class="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+    class="max-h-dialog-height overflow-y-auto"
   >
-    <!-- eslint-enable no-restricted-syntax -->
     <DialogHeader>
       <DialogTitle
         >{t('materials.edit.title', { id: spool?.id ?? 0 })}</DialogTitle
@@ -150,6 +156,11 @@
       {#if onTool}
         <p data-part="on-tool" class="text-sm text-muted-foreground">
           {t('materials.edit.onTool')}
+        </p>
+      {/if}
+      {#if unknown}
+        <p data-part="unweighed" class="text-sm text-muted-foreground">
+          {t('materials.edit.unweighed')}
         </p>
       {/if}
     </DialogHeader>
@@ -162,7 +173,6 @@
           type: 'text',
           inputmode: 'decimal',
           required: true,
-          disabled: onTool,
           value: remaining,
           oninput: (e: Event) =>
             (remaining = (e.currentTarget as HTMLInputElement).value),

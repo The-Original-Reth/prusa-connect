@@ -70,6 +70,9 @@ type Registration struct {
 	Approved bool `json:"approved" doc:"Whether anything has let this device through: an operator, or a connector configured to approve on arrival. The listing carries only registrations waiting for a decision, so it is false on every row there."`
 
 	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
+	Replaces string `json:"replaces,omitempty" doc:"The id of the device this machine is already here as. It is absent for a machine this server has not met. Approving such a registration takes away the access that device has now, so check that the code is the one on the machine's screen."`
+
+	//nolint:lll // the huma tag is one field's whole contract and does not wrap.
 	DeviceID string `json:"device_id,omitempty" doc:"The device this approval bound the machine to, which is the id every device operation takes. It is on the answer to an approval, so a page that just let a machine through opens its device page without matching serial numbers against the fleet. It is absent on a row waiting for a decision, because no device exists until somebody decides, and absent on an approval that bound none: a registration carrying no fingerprint has nothing to bind an id to, and such a machine is given one at its first handshake instead."`
 }
 

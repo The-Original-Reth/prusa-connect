@@ -233,12 +233,16 @@ var (
 	// GrantRefused is a grant this node refused. It comes from another server
 	// above, names another Node Path or misses a field. Or the server above
 	// runs a protocol version or offers extension data this node does not
-	// support.
+	// support. It is also a server that ran with no server above it,
+	// has nodes below it, its own printers among them, and was then told to
+	// join: such a server asks nobody.
 	GrantRefused = fault.Register(domain, "GRANT_REFUSED", statusBadRequest, fault.Document(
 		"This server refused what the server above granted it",
 		"Read the reason on the links page. Fix what it names, on this server or on the server above, "+
 			"such as the protocol version, the files block or the address of the server above. Then stop "+
-			"the module, delete refusal.json from its data directory and start it.",
+			"the module, delete refusal.json from its data directory and start it. A server that has "+
+			"nodes below it cannot join another server: remove the join block, or stop the module, "+
+			"delete its whole data directory and start it.",
 		fault.RetryNever,
 		fault.ShowDetail,
 		paramReason,
@@ -336,6 +340,15 @@ var (
 		"This server could not send the call to the node below",
 		"Check on GET /nodes that the node is there and connected, then send the call again.",
 		fault.RetryAllowed,
+		fault.ShowDetail,
+	))
+
+	// CallDenied is a person who may operate this link and may not operate
+	// the printer of this server the call names.
+	CallDenied = fault.Register(domain, "CALL_DENIED", statusForbidden, fault.Document(
+		"You may not operate this printer",
+		"Ask the operator for the operator role on this printer, then send the call again.",
+		fault.RetryNever,
 		fault.ShowDetail,
 	))
 

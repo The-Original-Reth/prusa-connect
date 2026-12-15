@@ -1,10 +1,12 @@
 <script module lang="ts">
   import { defineMeta } from '@storybook/addon-svelte-csf';
+  import { userEvent, within } from 'storybook/test';
 
   import { capabilityFor, LIFECYCLE_VERBS, type Device } from '../../../domain';
   import { fakeDevice } from '../../../test/fakes';
   import type { Camera } from '../../../data';
   import type { CameraFeed } from '../../printer-cameras';
+  import CameraStage from '../../printer-cameras/camera-stage.svelte';
   import type { PrinterHistorySource, PrintRow } from '../info/types';
   import type { TelemetrySource } from '../types';
   import PrinterStatusPanel from './printer-status-panel.svelte';
@@ -251,6 +253,27 @@
   />
 </Story>
 
+<!-- Open camera stream enlarges the camera in a dialog, on its live view. -->
+<Story
+  name="Camera enlarged"
+  asChild
+  play={async ({ canvasElement }) => {
+    await userEvent.click(
+      within(canvasElement).getByRole('button', {
+        name: 'Open camera stream on MK4S #1042',
+      }),
+    );
+  }}
+>
+  <PrinterStatusPanel
+    device={printing('PRINTING')}
+    {telemetry}
+    {commands}
+    now={NOW}
+    camera={LIVE_FEED}
+  />
+</Story>
+
 <!-- A long file name at phone width gives up its middle, and Pause and Stop
      move to a line of their own below it. -->
 <Story name="Long file name at phone width" asChild>
@@ -288,6 +311,17 @@
         },
       ],
     })}
+    {telemetry}
+    {commands}
+    now={NOW}
+    camera={FEED}
+  />
+</Story>
+
+<!-- Waiting for hands with no print on record: the camera takes the card. -->
+<Story name="Attention between prints" asChild>
+  <PrinterStatusPanel
+    device={printer('ATTENTION')}
     {telemetry}
     {commands}
     now={NOW}
@@ -411,6 +445,28 @@
   />
 </Story>
 
+<Story name="Error without reason" asChild>
+  <PrinterStatusPanel
+    device={printer('ERROR')}
+    {telemetry}
+    {commands}
+    problemHref="#/printers/p0/history"
+  />
+</Story>
+
+<!-- A camera whose still does not load says it has no picture yet. -->
+<Story name="Camera with no picture" asChild>
+  <PrinterStatusPanel
+    device={printing('PRINTING')}
+    {telemetry}
+    {commands}
+    camera={{
+      camera: BED_CAM,
+      pictures: { still: 'data:image/gif;base64,broken' },
+    }}
+  />
+</Story>
+
 <!-- Nothing on the bed and nothing on record. -->
 <Story name="Idle" asChild>
   <PrinterStatusPanel
@@ -486,6 +542,82 @@
         name: 'cube.bgcode',
         step: 'uploading',
         progress: 0.4,
+        mine: true,
+        startedBy: undefined,
+        canCancel: true,
+        stopping: false,
+      },
+    ]}
+    onCancelUpload={() => undefined}
+  />
+</Story>
+
+<!-- Files dropped together go to the printer one after another: the first
+     on its way before the printer lists its transfer, the next waiting. -->
+<Story name="Waiting for the printer" asChild>
+  <PrinterStatusPanel
+    device={printer('IDLE')}
+    {telemetry}
+    {commands}
+    now={NOW}
+    uploads={[
+      {
+        id: 'job:1',
+        deviceId: 'mk4',
+        printerName: 'MK4 #1',
+        name: 'cube.bgcode',
+        step: 'sending',
+        progress: null,
+        mine: true,
+        startedBy: undefined,
+        canCancel: false,
+        stopping: false,
+      },
+      {
+        id: 'job:2',
+        deviceId: 'mk4',
+        printerName: 'MK4 #1',
+        name: 'benchy.bgcode',
+        step: 'waiting',
+        progress: null,
+        mine: true,
+        startedBy: undefined,
+        canCancel: true,
+        stopping: false,
+      },
+    ]}
+    onCancelUpload={() => undefined}
+  />
+</Story>
+
+<!-- The printer holds a file under the first name, so the person is asked
+     and the next file keeps waiting behind it. -->
+<Story name="Waiting for an answer" asChild>
+  <PrinterStatusPanel
+    device={printer('IDLE')}
+    {telemetry}
+    {commands}
+    now={NOW}
+    uploads={[
+      {
+        id: 'job:1',
+        deviceId: 'mk4',
+        printerName: 'MK4 #1',
+        name: 'cube.bgcode',
+        step: 'asking',
+        progress: null,
+        mine: true,
+        startedBy: undefined,
+        canCancel: false,
+        stopping: false,
+      },
+      {
+        id: 'job:2',
+        deviceId: 'mk4',
+        printerName: 'MK4 #1',
+        name: 'benchy.bgcode',
+        step: 'waiting',
+        progress: null,
         mine: true,
         startedBy: undefined,
         canCancel: true,
@@ -632,4 +764,55 @@
     historyHref={HISTORY_HREF}
     onUpload={receive}
   />
+</Story>
+
+<Story name="Print Details Unavailable" asChild>
+  <PrinterStatusPanel
+    device={{ ...fakeDevice('missing'), state: { '/state': 'PRINTING' } }}
+    {telemetry}
+    {commands}
+  />
+</Story>
+<Story name="Print Name Unavailable" asChild>
+  <PrinterStatusPanel
+    device={printing('PRINTING', {
+      ...JOB,
+      display_name: '',
+      path: '',
+      time_remaining_ms: 0,
+    })}
+    {telemetry}
+    {commands}
+  />
+</Story>
+<Story name="Busy Without Print" asChild>
+  <PrinterStatusPanel
+    device={{ ...fakeDevice('busy'), state: { '/state': 'BUSY' } }}
+    {telemetry}
+    {commands}
+  />
+</Story>
+
+<Story name="Compact camera workspace" asChild>
+  <PrinterStatusPanel
+    device={printing('PRINTING')}
+    {telemetry}
+    {commands}
+    now={NOW}
+    camera={LIVE_FEED}
+  >
+    {#snippet cameraWorkspace(feed: CameraFeed)}
+      <CameraStage
+        {...feed}
+        overview
+        alt={feed.camera.name}
+        declared={undefined}
+        deviceId="p0"
+        writable={false}
+        busy={false}
+        onSave={() => undefined}
+        onOpenDetail={() => undefined}
+      />
+    {/snippet}
+  </PrinterStatusPanel>
 </Story>

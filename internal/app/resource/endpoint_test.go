@@ -176,6 +176,17 @@ func TestAnEndpointIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 			httpapi.EndpointSpec{Connector: "moonraker", Address: strings.Repeat("a", 254)},
 			"body.address",
 		},
+		"a url with a password": {
+			"bench",
+			httpapi.EndpointSpec{Connector: "moonraker", Address: "http://user:hunter2@host:1"},
+			"body.address",
+		},
+		"a bare user and password": {
+			"bench", httpapi.EndpointSpec{Connector: "moonraker", Address: "user:hunter2@host"}, "body.address",
+		},
+		"a percent-encoded user and password": {
+			"bench", httpapi.EndpointSpec{Connector: "moonraker", Address: "user%3Ahunter2%40host"}, "body.address",
+		},
 		"an option value too long": {
 			"bench",
 			httpapi.EndpointSpec{
@@ -205,11 +216,55 @@ func TestAnEndpointIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 			location, ok := carried.Params().Get("location")
 			require.True(t, ok, "the refusal names no member")
 			require.Equal(t, tc.at, location.String())
+			require.NotContains(t, err.Error(), "hunter2", "the refusal echoed a credential")
 
 			require.Equal(t, string(before), string(h.overlayBytes()),
 				"a refused endpoint changed the file")
 		})
 	}
+}
+
+// TestAnAddressWithoutUserInformationIsAccepted keeps the refusal of a
+// credential in the address from catching the forms that carry none.
+func TestAnAddressWithoutUserInformationIsAccepted(t *testing.T) {
+	t.Parallel()
+
+	for _, address := range []string{"host:7125", "https://host:7125/path", "/dev/ttyUSB0", "http://[fe80::1%25eth0]:7125"} {
+		h := newHarness(t)
+		require.NoError(t, h.store.Reload(t.Context()))
+
+		desired := benchSpec()
+		desired.Address = address
+
+		_, err := h.createEndpoint("bench", desired)
+		require.NoError(t, err, address)
+	}
+}
+
+// TestAnEndpointStoredWithACredentialIsNeitherListedNorDialled holds what the
+// load does with a stored row whose address carries a credential: it reports
+// the endpoint by name and leaves it out of the list, so the credential reaches
+// neither a reader nor the log.
+func TestAnEndpointStoredWithACredentialIsNeitherListedNorDialled(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.writeOverlayByHand(`{"version":1,"instances":[],"endpoints":[` +
+		`{"name":"leaky","connector":"moonraker","address":"http://user:hunter2@host:7125","enabled":true},` +
+		`{"name":"bench","connector":"moonraker","address":"192.0.2.10:7125","enabled":true}]}`)
+	require.NoError(t, h.store.Reload(t.Context()))
+
+	doc := h.store.Document()
+	require.Len(t, doc.Endpoints, 1)
+	require.Equal(t, "bench", doc.Endpoints[0].Name)
+	require.Len(t, doc.Failures, 1)
+	require.Equal(t, "endpoints.leaky", doc.Failures[0].Key)
+	require.ErrorIs(t, doc.Failures[0].Err, resource.ErrConfigInvalid)
+	require.NotContains(t, doc.Failures[0].Err.Error(), "hunter2")
+
+	listed, err := h.store.ListEndpoints(t.Context(), owner)
+	require.NoError(t, err)
+	require.Len(t, listed.Items, 1)
 }
 
 // TestTheDialLoopIsToldEveryTimeTheAddressListMoves is what makes adding a

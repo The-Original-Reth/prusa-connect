@@ -1,5 +1,6 @@
 <script module lang="ts">
   import { defineMeta } from '@storybook/addon-svelte-csf';
+  import { userEvent, within } from 'storybook/test';
 
   import { fakeDevice } from '../../../test/fakes';
   import PrinterFilesPanel from './printer-files-panel.svelte';
@@ -279,6 +280,48 @@
   <PrinterFilesPanel {device} {commands} files={source({ entries })} />
 </Story>
 
+<!-- The settings file is read-only, so its Delete is greyed out with why. -->
+<Story
+  name="A Delete The Printer Refuses"
+  asChild
+  play={async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      canvas.getByRole('button', {
+        name: 'Actions for prusa_printer_settings.ini',
+      }),
+    );
+  }}
+>
+  <PrinterFilesPanel {device} {commands} files={source({ entries })} />
+</Story>
+
+<!-- Ticked rows that cannot go keep the bar's Delete, and its info button is open on why. -->
+<Story
+  name="A Selection Nothing In Can Be Deleted"
+  asChild
+  play={async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      canvas.getByRole('checkbox', {
+        name: 'Select prusa_printer_settings.ini',
+      }),
+    );
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Why can it not be deleted?' }),
+    );
+  }}
+>
+  <PrinterFilesPanel {device} {commands} files={source({ entries })} />
+</Story>
+
+<!-- Too narrow for the Modified column, so the toolbar offers the sort. -->
+<Story name="Sorted Newest First In A Narrow Pane" asChild>
+  <div class="max-w-160">
+    <PrinterFilesPanel {device} {commands} files={source({ entries })} />
+  </div>
+</Story>
+
 <!-- A firmware image wears its kind as a badge and offers Flash where a. -->
 <Story name="Firmware On The Drive" asChild>
   <PrinterFilesPanel
@@ -419,6 +462,81 @@
         name: 'gasket_set_tpu.bgcode',
         step: 'uploading',
         progress: 0.4,
+        mine: true,
+        startedBy: undefined,
+        canCancel: true,
+        stopping: false,
+      },
+    ]}
+    onCancelUpload={() => undefined}
+  />
+</Story>
+
+<!-- Files dropped together go to the printer one after another. -->
+<Story name="Files Waiting For The Printer" asChild>
+  <PrinterFilesPanel
+    {device}
+    {commands}
+    files={source({ entries })}
+    onUpload={receive}
+    uploads={[
+      {
+        id: 'job:1',
+        deviceId: device.id,
+        printerName: device.name,
+        name: 'gasket_set_tpu.bgcode',
+        step: 'sending',
+        progress: null,
+        mine: true,
+        startedBy: undefined,
+        canCancel: false,
+        stopping: false,
+      },
+      {
+        id: 'job:2',
+        deviceId: device.id,
+        printerName: device.name,
+        name: 'spool_holder.bgcode',
+        step: 'waiting',
+        progress: null,
+        mine: true,
+        startedBy: undefined,
+        canCancel: true,
+        stopping: false,
+      },
+    ]}
+    onCancelUpload={() => undefined}
+  />
+</Story>
+
+<!-- The printer holds a file under the first name, so the person is asked
+     and the next file keeps waiting behind it. -->
+<Story name="A File Waiting For An Answer" asChild>
+  <PrinterFilesPanel
+    {device}
+    {commands}
+    files={source({ entries })}
+    onUpload={receive}
+    uploads={[
+      {
+        id: 'job:1',
+        deviceId: device.id,
+        printerName: device.name,
+        name: 'gasket_set_tpu.bgcode',
+        step: 'asking',
+        progress: null,
+        mine: true,
+        startedBy: undefined,
+        canCancel: false,
+        stopping: false,
+      },
+      {
+        id: 'job:2',
+        deviceId: device.id,
+        printerName: device.name,
+        name: 'spool_holder.bgcode',
+        step: 'waiting',
+        progress: null,
         mine: true,
         startedBy: undefined,
         canCancel: true,

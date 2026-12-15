@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte';
+  import { browserStorage, forgetRemembered, theme } from '@prusa/connect-ui';
   import { operationTable } from '@prusa/connect';
   import {
     AppSettings,
@@ -17,7 +19,7 @@
     startPrint,
   } from '@prusa/connect-ui/data';
   import { translateFor } from '@prusa/connect-ui/i18n';
-  import { Router } from '@prusa/connect-ui/router';
+  import { Router, type RouterNavigation } from '@prusa/connect-ui/router';
   import { homeOn } from '@prusa/connect-ui/domain';
   import {
     Alert,
@@ -41,10 +43,17 @@
   } from '@prusa/connect-ui/slots';
 
   import { client, onRefusal } from './lib/client';
+  import { isolateModuleTabs } from './lib/isolation';
+  import AppWaiting from './lib/app-waiting.svelte';
+  import { isEmbedded } from './lib/embed';
+  import { homePrinterIn, homeShapeOf } from './lib/home';
+  import { hostOf } from './lib/host';
+  import EmbedFrame from './lib/embed-frame.svelte';
   import FirstRun from './lib/first-run.svelte';
   import { saveBlob } from './lib/download';
+  import { printerThumbnails } from './lib/thumbnail';
   import { entries, log, navigate } from './lib/log';
-  import { APP_NAMESPACE, chooseLocale } from './lib/i18n';
+  import { APP_NAMESPACE, applyDefaultLocale, chooseLocale } from './lib/i18n';
   import {
     extensionDetailHref,
     moduleNav,
@@ -56,10 +65,18 @@
   } from './lib/routes';
   import PersonScreen from './lib/person-screen.svelte';
   import { readRestartAccess } from './lib/restart-access';
+  import { slicerBridge } from './lib/slicer/bridge';
+  import SlicerWaiting from './lib/slicer/slicer-waiting.svelte';
   import { AppVersion } from './lib/stores/app-version.svelte';
   import { type AppContext, type AppScreen, screenFor } from './lib/screens';
   import { LiveUpdates } from './lib/stores/live-updates.svelte';
   import { debounced, moduleRefresh } from './lib/stores/module-refresh';
+  import {
+    forgetEarlierPerson,
+    lastPerson,
+    RETURN_KEY,
+    rememberPerson,
+  } from './lib/stores/browser-state';
   import { forgetThePerson, personStores } from './lib/stores/person-stores';
   import {
     addressAfterExpiry,
@@ -83,7 +100,28 @@
     });
   };
 
-  const router = new Router({ known: PATTERNS });
+  const {
+    navigation,
+    useServerAppearance = false,
+    deviceThumbnail = printerThumbnails(client),
+    startPage = (address) => {
+      globalThis.location.replace(address);
+    },
+    endedBefore = false,
+  }: {
+    navigation?: RouterNavigation;
+    // Loads a new document at the address, which is what a person leaving
+    // does: nothing the old document ran survives it.
+    startPage?: (address: string) => void;
+    // The page that sign-out loaded left a note that the session ended.
+    endedBefore?: boolean;
+    useServerAppearance?: boolean;
+    deviceThumbnail?: NonNullable<AppContext['deviceThumbnail']>;
+  } = $props();
+  const router = new Router({
+    known: PATTERNS,
+    navigation: untrack(() => navigation),
+  });
   // The server sends a sign-in at the provider that did not finish back here
   // with its reason. The sign-in says it once, and a reload does not.
   const failureOnLoad = signInFailureOf(router.search);
@@ -92,6 +130,11 @@
     router.replace(withoutSignInFailure(router.path, router.search));
   }
   const Screen = $derived(screenFor(router.pattern));
+  // A module page or the app pairing page opened with `?embed=1` draws
+  // without the sidebar and the header (ADR-20261112-2eb rule 6). PrusaSlicer
+  // shows the pairing page in its own window, and the person must not leave
+  // the approval through the navigation.
+  const embedded = $derived(isEmbedded(router.pattern, router.search));
   // The boundary around a screen that failed, kept so moving to another
   // address served by the same screen draws it again. A move to another
   // screen remounts the boundary instead, and this one is dropped.
@@ -110,6 +153,30 @@
     if (failed === screen) reset();
   });
   const settings = new AppSettings(client);
+  // The settings take no credential, so they are read before anybody signs
+  // in: the sign-in screen draws in this deployment's language too. Every
+  // read applies the server's language, which gives way to one this browser
+  // already chose; a read that failed leaves the language as it is.
+  const readSettings = async (): Promise<void> => {
+    await settings.read();
+    if (useServerAppearance && settings.error === undefined) {
+      applyDefaultLocale(settings.defaultLanguage);
+    }
+  };
+  onMount(() => {
+    void readSettings();
+  });
+
+  // A skin an older build left in this browser's storage is deleted.
+  forgetRemembered(browserStorage(), 'skin');
+
+  $effect(() => {
+    if (!useServerAppearance || !settings.asked) return;
+    const preferredTheme = settings.theme;
+    untrack(() => {
+      theme.useDefault(preferredTheme);
+    });
+  });
   const appVersion = new AppVersion(client);
   const maintenance = new Maintenance(client, undefined, {
     upgrades: () => settings.upgrades,
@@ -127,13 +194,52 @@
   const preferences = new Preferences();
   // The root draws the dashboard when that is the home page, so the rail
   // marks Dashboards there.
-  const railPath = $derived(
-    router.path === PATHS.home &&
+  // With one or two printers the Printers entry points at the home printer,
+  // so every page of the printers area marks it.
+  const printersEntry = $derived.by(() => {
+    if (
+      homeShapeOf({ fleet: person.fleet, preferences, settings }) !== 'personal'
+    ) {
+      return PATHS.printers;
+    }
+    const id = homePrinterIn({ fleet: person.fleet, preferences });
+
+    return id === undefined ? PATHS.printers : printerHref(id);
+  });
+  const railPath = $derived.by(() => {
+    if (
+      router.path === PATHS.home &&
       homeOn(preferences.home, settings.dashboards) === 'dashboard'
-      ? PATHS.dashboards
-      : router.path,
-  );
+    ) {
+      return PATHS.dashboards;
+    }
+    const inPrinters =
+      router.path === PATHS.printers || router.path.startsWith('/printers/');
+
+    return inPrinters && printersEntry !== PATHS.printers
+      ? printersEntry
+      : router.path;
+  });
   const session = new Session(client);
+  // Inside PrusaSlicer the slicer signs the person in, so the page waits for
+  // the slicer's page session cookie instead of offering the sign-in form.
+  // The bridge asks the core again each time the slicer calls init.
+  const bridge = slicerBridge();
+  bridge?.watch(
+    () => session.status === 'signed-in',
+    async () => {
+      await session.read();
+
+      return session.status === 'signed-in';
+    },
+  );
+  // The slicer's logout is the page's own sign-out.
+  bridge?.onLogout(() => session.signOut());
+  // The slicer holds nothing this server takes.
+  let slicerStale = $state(bridge?.stale ?? false);
+  bridge?.onStale(() => {
+    slicerStale = true;
+  });
   // The first-run wizard's conversation with the server (ADR-20261015-ejz).
   const setupFlow = new SetupFlow(client);
   // What the signed-in person was allowed to read, forgotten when the person
@@ -159,6 +265,7 @@
     },
     () => settings.modules,
     () => settings.safeMode !== undefined,
+    () => settings.maxUploadBytes,
   );
   // Where a notice in the bell leads.
   const noticeHref = (notice: Notice): string | undefined => {
@@ -232,13 +339,23 @@
   // The outlets find both here rather than in a module-level singleton.
   setSlotContext({ registry, loader });
 
+  // A printer tab that asks for a cross-origin isolated page is opened and
+  // left with a full page load, because only its document carries the headers.
+  $effect(() => isolateModuleTabs(router, registry));
+
   // A printer icon with no artwork of its own reads the vocabulary's name for
   // the model and the drawing a driver declared for it (ADR-20261016-qrp).
   setDeclaredModels((reported) => deviceModels.declared(reported));
 
   const host = $derived(window.location.host);
 
+  // PrusaSlicer holds the account and has a sign-out of its own, and it is
+  // sent no message when the page ends its session. A menu item on the page
+  // would leave the slicer signed in and the page waiting.
+  const offersSignOut = hostOf(window)?.name !== 'slicer';
+
   const ctx: AppContext = {
+    deviceThumbnail: (...asked) => deviceThumbnail(...asked),
     get fleet() {
       return person.fleet;
     },
@@ -300,6 +417,12 @@
     get timeServer() {
       return person.timeServer;
     },
+    get allowedOrigins() {
+      return person.allowedOrigins;
+    },
+    get printerAddress() {
+      return person.printerAddress;
+    },
     get health() {
       return person.health;
     },
@@ -320,6 +443,9 @@
     },
     get fractalStores() {
       return person.fractalStores;
+    },
+    get fractalPrinters() {
+      return person.fractalPrinters;
     },
     transfers: person.transfers,
     get printerStorages() {
@@ -372,18 +498,47 @@
     void session.readSetup().then(() => session.read());
   });
 
+  // True once a person left this document, which a new one replaces. It is
+  // never reset, so nothing is drawn again for the next person here.
+  let leaving = $state(false);
+  // True while the storage an earlier person left is being cleared.
+  let clearing = $state(false);
+
+  // A person who signs in on a browser another person used last, or one with
+  // no recorded person, finds what the earlier person stored cleared before
+  // any signed-in screen is drawn. No module has run in this document yet, so
+  // it needs no new one. This runs once per document: a switch of person
+  // inside it is handled below.
+  let personChecked = false;
+  $effect.pre(() => {
+    if (personChecked || session.status !== 'signed-in') return;
+    const id = session.principal?.id;
+    if (id === undefined) return;
+    personChecked = true;
+    if (lastPerson() === id) return;
+    clearing = true;
+    void forgetEarlierPerson(id).then(() => {
+      clearing = false;
+    });
+  });
+
   // One person's data is never drawn for the next, and neither are the
   // modules admitted for them. This runs before the work below starts again
   // for the new person.
   forgetEachPerson(session, () => {
-    forgetThePerson({
+    // Nothing of this document is drawn again. On a switch the next person is
+    // recorded first, so their document does not clear again.
+    leaving = true;
+    if (session.principal !== undefined) rememberPerson(session.principal.id);
+    const refused = session.ended === 'refused';
+    void forgetThePerson({
       stores: person,
       loader,
-      router,
-      home:
-        session.ended === 'refused'
-          ? addressAfterExpiry(PATHS.home, router.path, router.search)
-          : PATHS.home,
+      home: refused
+        ? addressAfterExpiry(PATHS.home, router.path, router.search)
+        : PATHS.home,
+      refused,
+      load: startPage,
     });
     maintenance.reset();
   });
@@ -415,7 +570,12 @@
   // Nothing is fetched until there is a session to fetch it with. When
   // another person signs in from another tab, this runs again for them.
   whileSignedIn(session, () => {
-    void settings.read();
+    // The read on mount answers for everybody: this joins it while it is out,
+    // and tries again only when it failed.
+    void (async () => {
+      if (!settings.asked) await readSettings();
+      if (settings.error !== undefined) await readSettings();
+    })();
     void appVersion.load();
     // The bell names a printer asking to join by its model.
     void deviceModels.read();
@@ -466,8 +626,6 @@
 
   // The issuer sends the browser back to `/`, so the address the sign-in was
   // carrying waits in sessionStorage across the round trip.
-  const RETURN_KEY = 'pcl.signin.return';
-
   const signInThroughProvider = (): void => {
     signInFailure = undefined;
     try {
@@ -500,6 +658,25 @@
     if (address !== undefined) router.replace(address);
   });
 </script>
+
+<!-- The screen, inside the app shell or inside the embed frame. -->
+{#snippet screen()}
+  <!-- A screen that throws leaves the navigation standing, and going to
+       another page draws it afresh. -->
+  {#key Screen}
+    <svelte:boundary onerror={screenFailed}>
+      <PersonScreen
+        person={session.principal?.id}
+        diagnostics={settings.diagnostics}
+      >
+        <Screen {ctx} />
+      </PersonScreen>
+      {#snippet failed()}
+        <div class="mx-auto max-w-md p-8">{@render crashPanel()}</div>
+      {/snippet}
+    </svelte:boundary>
+  {/key}
+{/snippet}
 
 {#snippet crashPanel()}
   <div class="flex flex-col gap-4">
@@ -542,8 +719,11 @@
 {/snippet}
 
 <svelte:boundary onerror={logCrash}>
-  {#if !session.setupAsked || session.status === 'unknown'}
-    <!-- Neither question has been answered yet. -->
+  {#if !session.setupAsked || session.status === 'unknown' || (useServerAppearance && !settings.asked)}
+    <!-- Neither question has been answered yet, or the language and the
+         theme of this deployment are not known yet. -->
+  {:else if leaving || clearing}
+    <!-- A new document is loading, or the storage is being cleared. -->
   {:else if firstRun}
     <FirstRun
       flow={setupFlow}
@@ -555,6 +735,11 @@
       onfinish={async (
         credentials: { username: string; password: string } | undefined,
       ) => {
+        // The first run restarted the server with its new settings, and the
+        // page did not reload: the title, the language, the printer address
+        // and the rest are read again before the frame draws. They are read
+        // before signing in, so a read that fails is tried again at sign-in.
+        await readSettings();
         if (credentials !== undefined) {
           await session.signIn(credentials.username, credentials.password);
         }
@@ -562,26 +747,36 @@
         await session.read();
       }}
     />
+  {:else if session.status === 'signed-out' && bridge !== undefined && hostOf(window)?.name === 'app'}
+    <EmbedFrame><AppWaiting stale={slicerStale} /></EmbedFrame>
+  {:else if session.status === 'signed-out' && bridge !== undefined}
+    <EmbedFrame><SlicerWaiting stale={slicerStale} /></EmbedFrame>
   {:else if session.status === 'signed-out'}
     <SignInScreen
       {host}
-      ended={session.ended}
+      instanceName={settings.title}
+      ended={session.ended === 'never' && endedBefore
+        ? 'refused'
+        : session.ended}
       busy={session.busy}
-      failure={signInFailure}
+      failure={signInFailure ?? (session.cookieLost ? 'cookie' : undefined)}
       error={session.error}
       redirectProvider={session.redirectProvider}
       onRedirect={signInThroughProvider}
       onSignIn={(username: string, password: string) => {
+        signInFailure = undefined;
         void session.signIn(username, password);
       }}
     />
   {:else if !listed}
     <!-- The listing is in flight. -->
+  {:else if embedded}
+    <EmbedFrame>{@render screen()}</EmbedFrame>
   {:else}
     <AppShell
       productName={settings.title}
       navItems={withModuleNav(
-        routes(settings.dashboards),
+        routes(settings.dashboards, printersEntry),
         moduleNav(person.modules.pages),
       )}
       navGroups={navGroups()}
@@ -600,9 +795,14 @@
       sends={person.sends}
       principal={session.principal?.name ?? session.principal?.id}
       principalDetail={session.principal?.email}
-      onSignOut={() => {
-        void session.signOut();
-      }}
+      onSignOut={offersSignOut
+        ? () => {
+            void session.signOut().then(() => {
+              const shownBy = hostOf(window);
+              if (shownBy?.name === 'app') shownBy.post({ action: 'LOGOUT' });
+            });
+          }
+        : undefined}
     >
       {#snippet banner()}
         {#if settings.safeMode !== undefined}
@@ -620,21 +820,7 @@
           />
         {/if}
       {/snippet}
-      <!-- A screen that throws leaves the navigation standing, and going to
-           another page draws it afresh. -->
-      {#key Screen}
-        <svelte:boundary onerror={screenFailed}>
-          <PersonScreen
-            person={session.principal?.id}
-            diagnostics={settings.diagnostics}
-          >
-            <Screen {ctx} />
-          </PersonScreen>
-          {#snippet failed()}
-            <div class="mx-auto max-w-md p-8">{@render crashPanel()}</div>
-          {/snippet}
-        </svelte:boundary>
-      {/key}
+      {@render screen()}
     </AppShell>
   {/if}
 

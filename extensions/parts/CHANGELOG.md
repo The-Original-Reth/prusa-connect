@@ -4,6 +4,62 @@ What changed in this module, newest first. The top heading is the version
 `module.yaml` declares and the version this process reports to the host, and
 `changelog_test.go` fails when the three differ.
 
+## 0.3.15 - 2026-12-11
+
+### Changed
+
+- New folder sits in the page header beside New part, so it stays in reach when the folder tree is hidden on a narrow page.
+
+## 0.3.14 - 2026-12-11
+
+### Fixed
+
+- The page calls the module's routes under the namespace the module is installed under. Before, a copy installed under another namespace, such as a fork, sent them to `com.github.aux.prusa3d.parts`.
+
+## 0.3.13 - 2026-12-10
+
+### Changed
+
+- The open tab of a part now rides in the address, so Back returns to the tab a person left rather than to Overview.
+
+## 0.3.12 - 2026-12-10
+
+### Changed
+
+- Clicking a file's name opens its page in Storage instead of downloading the file. The download icon still downloads it.
+
+### Fixed
+
+- The hover underline of a file name stays whole. The old offset drew it below the clipped part of the name, where it vanished.
+
+## 0.3.11 - 2026-12-09
+
+### Fixed
+
+- A new version can take two files whose names differ only in case, such as `Hook.stl` and `hook.stl`. It now keeps the later one, as a drop onto a folder does. It no longer fails the second upload on a storage that ignores case.
+
+## 0.3.10 - 2026-12-09
+
+### Changed
+
+- Built with Go 1.27.5.
+
+## 0.3.9 - 2026-11-24
+
+### Changed
+
+- A file over the server's upload limit is refused before it is sent, and the message names the limit.
+
+## 0.3.8 - 2026-11-17
+
+### Changed
+
+- The page takes the Ember look of the web app. On a narrow page the folder tree folds above the listing, behind a toggle.
+
+### Fixed
+
+- The page no longer asks for the picture of a print file that carries none, so no request ends in a 404. Each file version records whether the storage found a thumbnail in it.
+
 ## 0.3.7 - 2026-11-16
 
 ### Changed

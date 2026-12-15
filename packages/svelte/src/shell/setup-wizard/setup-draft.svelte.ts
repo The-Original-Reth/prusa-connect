@@ -31,6 +31,7 @@ interface Kept {
   mqttOn: boolean;
   mqttUrl: string;
   mqttUser: string;
+  mqttRead: boolean;
   encryption: Encryption;
   historyOn: boolean;
   historyRetention: string;
@@ -112,6 +113,7 @@ const EMPTY: Kept = {
   mqttOn: false,
   mqttUrl: '',
   mqttUser: '',
+  mqttRead: false,
   encryption: { ...NO_ENCRYPTION },
   historyOn: true,
   historyRetention: '168h',
@@ -230,6 +232,7 @@ const keptOf = (raw: string | null): Kept => {
     mqttOn: read.mqttOn === true,
     mqttUrl: textOf(read.mqttUrl, ''),
     mqttUser: textOf(read.mqttUser, ''),
+    mqttRead: read.mqttRead === true,
     encryption: encryptionOf(read.encryption),
     historyOn: read.historyOn !== false,
     historyRetention: textOf(read.historyRetention, EMPTY.historyRetention),
@@ -402,6 +405,15 @@ export class SetupDraft {
 
   set mqttUser(mqttUser: string) {
     this.#keep({ mqttUser });
+  }
+
+  /** Whether the person allowed the sink to read every printer. */
+  get mqttRead(): boolean {
+    return this.#kept.mqttRead;
+  }
+
+  set mqttRead(mqttRead: boolean) {
+    this.#keep({ mqttRead });
   }
 
   /** The broker's password waits beside the other secrets, in this tab. */

@@ -50,7 +50,7 @@
     {#each DASHBOARD_TEMPLATES as template (template)}
       <div
         data-part="template"
-        class="relative flex flex-col gap-2 rounded-md border border-border p-2 hover:bg-accent has-aria-checked:border-selected has-aria-checked:bg-selected/10"
+        class="relative flex flex-col gap-2 rounded-md border border-border p-2 hover:bg-accent has-aria-checked:border-control-on has-aria-checked:bg-selected/10 has-aria-checked:ring-1 has-aria-checked:ring-control-on"
       >
         <TemplatePicture {template} />
         <span class="flex items-center gap-2">
