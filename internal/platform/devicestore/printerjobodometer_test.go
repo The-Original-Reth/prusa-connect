@@ -7,14 +7,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func ptr[T any](value T) *T { return &value }
-
 // withReading is a running print carrying one odometer reading: the end, the
 // id, and the start when start is true.
 func withReading(job PrinterJob, value float64, id int64, start bool) PrinterJob {
-	job.OdometerEnd, job.OdometerID = ptr(value), ptr(id)
+	job.OdometerEnd, job.OdometerID = new(value), new(id)
 	if start {
-		job.OdometerStart = ptr(value)
+		job.OdometerStart = new(value)
 	}
 
 	return job
@@ -115,7 +113,8 @@ func TestAPrintFileKeepsTheNewestSend(t *testing.T) {
 		require.True(t, held)
 		require.InDelta(t, 48140, found.FilamentMM, 0.001)
 
-		_, held, err = store.PrintFileAt(t.Context(), "p-alpha", "/usb/MOD~1545.BGC", "Gridfinity Case_0.4n_PETG.bgcode")
+		_, held, err = store.PrintFileAt(t.Context(), "p-alpha", "/usb/MOD~1545.BGC",
+			"Gridfinity Case_0.4n_PETG.bgcode")
 		require.NoError(t, err)
 		require.False(t, held, "a name matched the end of a longer one")
 	})

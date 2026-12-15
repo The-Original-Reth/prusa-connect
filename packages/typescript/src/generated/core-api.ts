@@ -4789,13 +4789,13 @@ export interface components {
              * @description How far the print had got when this row was last written, in whole percent. A print that finished reads 100 and one that was interrupted keeps the figure it was interrupted at.
              */
             progress: number;
-            /** @description What the slicer said about the whole print, read from the file when this server sent it to the machine. It is absent for a file the machine got another way, because a machine tells this server nothing about what is inside its files. */
-            slicer?: components["schemas"]["JobSlicer"];
             /**
              * Format: int64
              * @description The file's length in bytes, as the machine reported it with the path. With the shown name it names the file: a page passes it to the picture and to the print start, so a file of another length at the path is not shown and not started. Absent for a machine that reports none and for a print recorded before this server kept it.
              */
             size?: number;
+            /** @description What the slicer said about the whole print, read from the file when this server sent it to the machine. It is absent for a file the machine got another way, because a machine tells this server nothing about what is inside its files. */
+            slicer?: components["schemas"]["JobSlicer"];
             /**
              * Format: date-time
              * @description When this server first saw the print.

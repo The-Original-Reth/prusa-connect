@@ -15,6 +15,10 @@ import { startLocale } from '../lib/i18n';
 
 startLocale(['en']);
 
+// A live view starts by itself in the app. These tests cover what a person's
+// press on play does, so the page has it off (printer-cameras/autoplay.ts).
+document.documentElement.dataset.cameraAutoplay = 'off';
+
 // A setup file runs once for each test file, and this collects Chromium's
 // garbage on every tenth call (packages/svelte/src/test/chromium-gc.ts).
 afterAll(collectChromiumGarbage);

@@ -29,25 +29,25 @@ func TestAJobRowCarriesTheOdometer(t *testing.T) {
 			name: "a print that has just begun is measured from here",
 			tree: map[string]string{"/state": `"PRINTING"`, "/job/id": `506`, "/job/time_printing": `12`,
 				"/tools/0/odometer_e": `1000.5`, "/tools/0/odometer_id": `3`},
-			end: ptrTo(1000.5), start: ptrTo(1000.5), id: 3,
+			end: new(1000.5), start: new(1000.5), id: 3,
 		},
 		{
 			name: "a first report carrying the print before's time is not a start",
 			tree: map[string]string{"/state": `"PRINTING"`, "/job/id": `506`, "/job/time_printing": `29000`,
 				"/tools/0/odometer_e": `1000.5`, "/tools/0/odometer_id": `3`},
-			end: ptrTo(1000.5), id: 3,
+			end: new(1000.5), id: 3,
 		},
 		{
 			name: "a machine with no printing time is read by its progress",
 			tree: map[string]string{"/state": `"PRINTING"`, "/job/id": `506`, "/job/progress": `0`,
 				"/tools/0/odometer_e": `40`},
-			end: ptrTo(40.0), start: ptrTo(40.0), id: 0,
+			end: new(40.0), start: new(40.0), id: 0,
 		},
 		{
 			name: "a print that has ended carries its last reading and no start",
 			tree: map[string]string{"/state": `"FINISHED"`, "/job/id": `506`, "/job/time_printing": `5`,
 				"/tools/0/odometer_e": `1800`, "/tools/0/odometer_id": `3`},
-			end: ptrTo(1800.0), id: 3,
+			end: new(1800.0), id: 3,
 		},
 		{
 			name: "a machine with no odometer",
@@ -78,15 +78,13 @@ func TestAJobRowCarriesTheOdometer(t *testing.T) {
 	}
 }
 
-func ptrTo(value float64) *float64 { return &value }
-
 // TestARenderedJobSaysItsMeasuredFilament puts the measured filament on the
 // wire, and leaves it out for a print with no start on the odometer.
 func TestARenderedJobSaysItsMeasuredFilament(t *testing.T) {
 	t.Parallel()
 
 	job := devicestore.PrinterJob{JobID: "print-1", DeviceID: "p-alpha", Started: startedAtInApp,
-		OdometerStart: ptrTo(100), OdometerEnd: ptrTo(350.25)}
+		OdometerStart: new(100.0), OdometerEnd: new(350.25)}
 
 	rendered := jobRender(job)
 	require.NotNil(t, rendered.FilamentUsedMM)

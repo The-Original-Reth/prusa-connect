@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
@@ -160,4 +160,42 @@ it('asks, and raises nothing, for a picture moved to a camera with no still yet'
   await settle();
 
   await expect.element(state()).toHaveTextContent('fine');
+});
+
+// The setup file turns this off for every other test (autoplay.ts).
+describe('a live view that starts by itself', () => {
+  const autoplay = (): void => {
+    const { dataset } = document.documentElement;
+    delete dataset.cameraAutoplay;
+    onTestFinished(() => {
+      dataset.cameraAutoplay = 'off';
+    });
+  };
+  const play = () =>
+    page.getByRole('button', { name: `Play ${camera.name} live` });
+  const stop = () => page.getByRole('button', { name: `Stop ${camera.name}` });
+
+  it('plays without a press, and stays stopped once a person stops it', async () => {
+    autoplay();
+    await render(Probe, {
+      props: { camera, pictures: { still: LOADS, live: LOADS } },
+    });
+    await expect.element(stop()).toBeVisible();
+
+    await stop().click();
+    await expect.element(play()).toBeVisible();
+    await settle();
+
+    await expect.element(play()).toBeVisible();
+  });
+
+  it('waits for a press on a page that turns it off', async () => {
+    await render(Probe, {
+      props: { camera, pictures: { still: LOADS, live: LOADS } },
+    });
+    await expect.element(play()).toBeVisible();
+    await settle();
+
+    await expect.element(play()).toBeVisible();
+  });
 });

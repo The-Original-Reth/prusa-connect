@@ -1,7 +1,8 @@
 <!--
   One camera's picture: its still frame and its live view over it, which
-  starts by itself once the camera can stream. Play sits in the middle of the picture while the camera
-  can stream, and stop in a corner while it does. The Cameras tab, the
+  starts by itself once the camera can stream, unless the page turns that off
+  (autoplay.ts). Play sits in the middle of the picture while the camera can
+  stream, and stop in a corner while it does. The Cameras tab, the
   printer's Now tab, the dashboard's camera tile and the printer list's camera
   view all draw a camera this way.
 -->
@@ -15,6 +16,7 @@
   import { AspectRatio, Button } from '../../primitives';
   import type { CameraPictures, CameraWatch } from './types';
   import WebrtcView from './webrtc-view.svelte';
+  import { camerasAutoplay } from './autoplay';
   import { cameraTools } from './camera-tools.svelte';
   import { turnClasses } from './turn';
   const tools = cameraTools();
@@ -146,7 +148,7 @@
   // a view that fails is not started again until somebody presses play.
   let autoplayed = false;
   $effect(() => {
-    if (autoplayed || !livable || !camera.serving) return;
+    if (autoplayed || !livable || !camera.serving || !camerasAutoplay()) return;
     autoplayed = true;
     if (!playing) playing = true;
   });
